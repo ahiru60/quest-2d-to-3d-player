@@ -9,5 +9,7 @@ EditorBuildSettings:
     path: Assets/Scenes/QuestCinema.unity
     guid: bdfb1ac9f0d2b524e81486b79fa9534d
   m_configObjects:
+    com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 5fd347dacf5d7354da0ecc27463d5211, type: 2}
     com.unity.xr.openxr.settings4: {fileID: 11400000, guid: c493f1b5272bd9640bae7c79a5ed66cb, type: 2}

@@ -1,0 +1,17 @@
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\GAToUnityCallbacks.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\MacroEnd.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\MacroHeaderBegin.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\MacroSourceBegin.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGAApplication.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGAConfiguration.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGADebug.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGAEvents.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGAInput.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGASoftKeyboard.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGASoftKeyboardCallbacks.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGATypes.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UGAVersion.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UnityToGACallbacks.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UnityToGAConfigurationCallbacks.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UnityToGAKeyEventCallbacks.h
+D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\UnityToGAMotionEventCallbacks.h

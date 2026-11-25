@@ -93,6 +93,7 @@ def export_depth_anything_v2(out_dir: Path, size: int, fp16: bool) -> None:
         do_constant_folding=True,
         input_names=["rgb"],
         output_names=["depth"],
+        dynamo=False,
     )
     print(f"[DAv2] Saved: {fp32_path} ({fp32_path.stat().st_size / 1e6:.2f} MB)")
 
@@ -119,6 +120,7 @@ def export_midas_small(out_dir: Path, size: int, fp16: bool) -> None:
         do_constant_folding=True,
         input_names=["rgb"],
         output_names=["depth"],
+        dynamo=False,
     )
     print(f"[MiDaS] Saved: {fp32_path} ({fp32_path.stat().st_size / 1e6:.2f} MB)")
 

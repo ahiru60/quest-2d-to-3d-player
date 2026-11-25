@@ -39,8 +39,11 @@
 crashlytics-build.properties
 sysinfo.txt
 
-# Python / ONNX tooling
+# Python / ONNX tooling & large model binaries
 .venv/
 __pycache__/
 *.pyc
+*.onnx
 tools/depth_models/.venv/
+tools/depth_models/fp32_backup/
+tools/depth_models/fp16_ort/
