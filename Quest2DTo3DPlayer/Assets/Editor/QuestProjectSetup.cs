@@ -30,10 +30,10 @@ namespace Quest2DTo3D.Editor
     {
         private const string ScenePath = "Assets/Scenes/QuestCinema.unity";
         private const string MaterialPath = "Assets/Materials/StereoCinemaScreen.mat";
-        private const string MidasFp16Path = "Assets/Models/midas_small_256_fp16.onnx";
-        private const string MidasFp32Path = "Assets/Models/midas_small_256.onnx";
-        private const string Da2Fp16Path = "Assets/Models/depth_anything_v2_small_280_fp16.onnx";
-        private const string Da2Fp32Path = "Assets/Models/depth_anything_v2_small_280.onnx";
+        private const string Midas160Path = "Assets/Models/midas_small_160.onnx";
+        private const string Midas128Path = "Assets/Models/midas_small_128.onnx";
+        private const string Midas256Path = "Assets/Models/midas_small_256.onnx";
+        private const string Da2Path = "Assets/Models/depth_anything_v2_small_280.onnx";
         private const string ApkOutputPath = "Builds/Quest2DTo3DPlayer.apk";
 
         [MenuItem("Quest 2D-to-3D/1. Configure Meta Quest & Build VR Cinema Scene")]
@@ -255,16 +255,16 @@ namespace Quest2DTo3D.Editor
 
         private static void WireOnnxModels(DepthEstimator estimator)
         {
-            ModelAsset midas = AssetDatabase.LoadAssetAtPath<ModelAsset>(MidasFp16Path)
-                               ?? AssetDatabase.LoadAssetAtPath<ModelAsset>(MidasFp32Path);
-            ModelAsset da2 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Da2Fp16Path)
-                             ?? AssetDatabase.LoadAssetAtPath<ModelAsset>(Da2Fp32Path);
+            ModelAsset m160 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Midas160Path);
+            ModelAsset m128 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Midas128Path);
+            ModelAsset m256 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Midas256Path);
+            ModelAsset da2 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Da2Path);
 
             var so = new SerializedObject(estimator);
-            if (midas != null)
-                so.FindProperty("midasSmallModel").objectReferenceValue = midas;
-            if (da2 != null)
-                so.FindProperty("depthAnythingV2SmallModel").objectReferenceValue = da2;
+            if (m160 != null) so.FindProperty("midas160Model").objectReferenceValue = m160;
+            if (m128 != null) so.FindProperty("midas128Model").objectReferenceValue = m128;
+            if (m256 != null) so.FindProperty("midas256Model").objectReferenceValue = m256;
+            if (da2 != null) so.FindProperty("depthAnythingV2Model").objectReferenceValue = da2;
             so.ApplyModifiedPropertiesWithoutUndo();
         }
 
