@@ -44,6 +44,7 @@ sysinfo.txt
 __pycache__/
 *.pyc
 *.onnx
+*.sentis
 tools/depth_models/.venv/
 tools/depth_models/fp32_backup/
 tools/depth_models/fp16_ort/

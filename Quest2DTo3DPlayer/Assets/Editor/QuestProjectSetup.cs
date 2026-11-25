@@ -30,10 +30,8 @@ namespace Quest2DTo3D.Editor
     {
         private const string ScenePath = "Assets/Scenes/QuestCinema.unity";
         private const string MaterialPath = "Assets/Materials/StereoCinemaScreen.mat";
-        private const string Midas160Path = "Assets/Models/midas_small_160.onnx";
-        private const string Midas128Path = "Assets/Models/midas_small_128.onnx";
-        private const string Midas256Path = "Assets/Models/midas_small_256.onnx";
-        private const string Da2Path = "Assets/Models/depth_anything_v2_small_280.onnx";
+        private const string SourceOnnxDir = "Assets/Models/SourceOnnx";
+        private const string SentisDir = "Assets/Models/Sentis";
         private const string ApkOutputPath = "Builds/Quest2DTo3DPlayer.apk";
 
         [MenuItem("Quest 2D-to-3D/1. Configure Meta Quest & Build VR Cinema Scene")]
@@ -253,18 +251,41 @@ namespace Quest2DTo3D.Editor
             Debug.Log($"[QuestProjectSetup] Saved VR Cinema scene (6DoF Head + Quest Controller Rays + Visible HUD + Live Demo) to {ScenePath}.");
         }
 
+        private static ModelAsset EnsureFloat16SentisAsset(string baseName)
+        {
+            Directory.CreateDirectory(Path.Combine(Application.dataPath, "Models", "Sentis"));
+            string sentisAssetPath = $"{SentisDir}/{baseName}_fp16.sentis";
+            string onnxAssetPath = $"{SourceOnnxDir}/{baseName}.onnx";
+
+            ModelAsset existing = AssetDatabase.LoadAssetAtPath<ModelAsset>(sentisAssetPath);
+            if (existing != null)
+                return existing;
+
+            ModelAsset onnxAsset = AssetDatabase.LoadAssetAtPath<ModelAsset>(onnxAssetPath);
+            if (onnxAsset == null)
+            {
+                Debug.LogWarning($"[QuestProjectSetup] Missing source ONNX: {onnxAssetPath}");
+                return null;
+            }
+
+            Debug.Log($"[QuestProjectSetup] Pre-quantizing {onnxAssetPath} -> Float16 .sentis ({sentisAssetPath})...");
+            Model runtimeModel = ModelLoader.Load(onnxAsset);
+            ModelQuantizer.QuantizeWeights(QuantizationType.Float16, ref runtimeModel);
+            ModelWriter.Save(sentisAssetPath, runtimeModel);
+            AssetDatabase.ImportAsset(sentisAssetPath, ImportAssetOptions.ForceUpdate);
+            return AssetDatabase.LoadAssetAtPath<ModelAsset>(sentisAssetPath);
+        }
+
         private static void WireOnnxModels(DepthEstimator estimator)
         {
-            ModelAsset m160 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Midas160Path);
-            ModelAsset m128 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Midas128Path);
-            ModelAsset m256 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Midas256Path);
-            ModelAsset da2 = AssetDatabase.LoadAssetAtPath<ModelAsset>(Da2Path);
+            ModelAsset m160x96 = EnsureFloat16SentisAsset("midas_160x96");
+            ModelAsset m224x128 = EnsureFloat16SentisAsset("midas_224x128");
+            ModelAsset dav2 = EnsureFloat16SentisAsset("dav2_224x126");
 
             var so = new SerializedObject(estimator);
-            if (m160 != null) so.FindProperty("midas160Model").objectReferenceValue = m160;
-            if (m128 != null) so.FindProperty("midas128Model").objectReferenceValue = m128;
-            if (m256 != null) so.FindProperty("midas256Model").objectReferenceValue = m256;
-            if (da2 != null) so.FindProperty("depthAnythingV2Model").objectReferenceValue = da2;
+            if (m160x96 != null) so.FindProperty("midas160x96Model").objectReferenceValue = m160x96;
+            if (m224x128 != null) so.FindProperty("midas224x128Model").objectReferenceValue = m224x128;
+            if (dav2 != null) so.FindProperty("dav2_224x126Model").objectReferenceValue = dav2;
             so.ApplyModifiedPropertiesWithoutUndo();
         }
 

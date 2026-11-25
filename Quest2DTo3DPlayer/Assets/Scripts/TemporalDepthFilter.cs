@@ -3,15 +3,18 @@ using UnityEngine;
 namespace Quest2DTo3D
 {
     /// <summary>
-    /// Applies motion-adaptive EMA temporal smoothing + RGB-guided joint-bilateral edge filtering
-    /// using true zero-copy ping-pong RenderTexture swapping (1 filter pass + 1 low-res RGB history blit).
+    /// High-resolution (512x288 16:9) RGB-Guided Joint-Bilateral Upsampler + Motion-Adaptive Temporal EMA.
+    /// Upsamples fast 160x96 / 224x128 depth maps to razor-sharp 512x288 edges snapped to the 1080p RGB frame.
     /// </summary>
     public class TemporalDepthFilter : MonoBehaviour
     {
         [SerializeField] private Shader temporalSmoothingShader;
-        [SerializeField, Range(0.05f, 1.0f)] private float smoothingAlpha = 0.25f;
-        [SerializeField, Range(0.5f, 20.0f)] private float motionSensitivity = 8.0f;
-        [SerializeField, Range(0.0f, 1.0f)] private float bilateralStrength = 0.65f;
+        [SerializeField] private int outputWidth = 512;
+        [SerializeField] private int outputHeight = 288;
+        [SerializeField, Range(0.05f, 1.0f)] private float smoothingAlpha = 0.45f;
+        [SerializeField, Range(0.5f, 20.0f)] private float motionSensitivity = 10.0f;
+        [SerializeField, Range(0.0f, 1.0f)] private float bilateralStrength = 0.90f;
+        [SerializeField, Range(0.8f, 2.0f)] private float depthContrast = 1.28f;
 
         public RenderTexture SmoothedDepthTexture => _currSmoothedRT;
 
@@ -34,6 +37,7 @@ namespace Quest2DTo3D
         private static readonly int AlphaId = Shader.PropertyToID("_SmoothingAlpha");
         private static readonly int MotionSensId = Shader.PropertyToID("_MotionSensitivity");
         private static readonly int BilateralId = Shader.PropertyToID("_BilateralStrength");
+        private static readonly int ContrastId = Shader.PropertyToID("_DepthContrast");
 
         private void Awake()
         {
@@ -58,7 +62,7 @@ namespace Quest2DTo3D
             if (rawDepthRT == null || currentRgbTex == null || _filterMaterial == null)
                 return rawDepthRT;
 
-            EnsureTextures(rawDepthRT.width, rawDepthRT.height);
+            EnsureTextures(outputWidth, outputHeight);
 
             if (!_hasInitializedHistory)
             {
@@ -76,14 +80,11 @@ namespace Quest2DTo3D
             _filterMaterial.SetFloat(AlphaId, smoothingAlpha);
             _filterMaterial.SetFloat(MotionSensId, motionSensitivity);
             _filterMaterial.SetFloat(BilateralId, bilateralStrength);
+            _filterMaterial.SetFloat(ContrastId, depthContrast);
 
-            // Render smoothed result into _currSmoothedRT
             Graphics.Blit(rawDepthRT, _currSmoothedRT, _filterMaterial);
-
-            // Update low-res RGB history (matches depth resolution, e.g. 256x256 -> <0.05ms)
             Graphics.Blit(currentRgbTex, _prevRgbRT);
 
-            // True zero-copy ping-pong swap (avoids extra depth blit!)
             RenderTexture result = _currSmoothedRT;
             (_currSmoothedRT, _prevSmoothedRT) = (_prevSmoothedRT, _currSmoothedRT);
             return result;
@@ -103,7 +104,8 @@ namespace Quest2DTo3D
 
             _currSmoothedRT = CreateRT(width, height, RenderTextureFormat.RHalf, "SmoothedDepthRT_A");
             _prevSmoothedRT = CreateRT(width, height, RenderTextureFormat.RHalf, "SmoothedDepthRT_B");
-            _prevRgbRT = CreateRT(width, height, RenderTextureFormat.ARGB32, "PrevRgbHistoryRT");
+            // Keep RGB history at 256x144 for <0.03ms motion delta lookup
+            _prevRgbRT = CreateRT(256, 144, RenderTextureFormat.ARGB32, "PrevRgbHistoryRT");
             _hasInitializedHistory = false;
         }
 
@@ -111,6 +113,8 @@ namespace Quest2DTo3D
         {
             var rt = new RenderTexture(w, h, 0, fmt)
             {
+                useMipMap = false,
+                autoGenerateMips = false,
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp,
                 name = rtName

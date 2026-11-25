@@ -4,11 +4,12 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
     {
         _CurrDepthTex ("Current Raw Depth", 2D) = "gray" {}
         _PrevDepthTex ("Previous Smoothed Depth", 2D) = "gray" {}
-        _CurrRgbTex ("Current RGB Frame", 2D) = "black" {}
+        _CurrRgbTex ("Current High-Res RGB Frame", 2D) = "black" {}
         _PrevRgbTex ("Previous RGB Frame", 2D) = "black" {}
-        _SmoothingAlpha ("Base EMA Alpha (lower = smoother)", Range(0.05, 1.0)) = 0.25
-        _MotionSensitivity ("Motion / Scene-Cut Rejection", Range(0.5, 20.0)) = 8.0
-        _BilateralStrength ("Edge-Aware Bilateral Strength", Range(0.0, 1.0)) = 0.65
+        _SmoothingAlpha ("Base EMA Alpha (higher = snappier)", Range(0.05, 1.0)) = 0.45
+        _MotionSensitivity ("Motion / Scene-Cut Rejection", Range(0.5, 20.0)) = 10.0
+        _BilateralStrength ("RGB-Guided Edge Upsampling", Range(0.0, 1.0)) = 0.90
+        _DepthContrast ("Depth Contrast Clarity", Range(0.8, 2.0)) = 1.28
     }
 
     SubShader
@@ -18,7 +19,7 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
 
         Pass
         {
-            Name "TemporalAndBilateralPass"
+            Name "HighResBilateralAndTemporalPass"
 
             HLSLPROGRAM
             #pragma vertex Vert
@@ -55,6 +56,7 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
                 float _SmoothingAlpha;
                 float _MotionSensitivity;
                 float _BilateralStrength;
+                float _DepthContrast;
             CBUFFER_END
 
             Varyings Vert(Attributes IN)
@@ -73,49 +75,53 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
             half4 Frag(Varyings IN) : SV_Target
             {
                 float2 uv = IN.uv;
-                float2 texel = _CurrDepthTex_TexelSize.xy;
+                // Sample radius matches the low-res depth texel so 9-tap joint-bilateral upsamples cleanly to 512x288!
+                float2 dTexel = _CurrDepthTex_TexelSize.xy;
 
-                // 1. Fast 5-tap joint-bilateral filter guided by RGB luma to snap depth edges cleanly
                 float3 centerRgb = SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, uv).rgb;
                 float centerLuma = Luminance709(centerRgb);
                 float centerDepth = SAMPLE_TEXTURE2D(_CurrDepthTex, sampler_CurrDepthTex, uv).r;
 
+                // 1. 9-tap RGB-Guided Joint-Bilateral Upsampler (snaps 160x96 depth edges cleanly onto 1080p RGB edges!)
                 float accumDepth = centerDepth;
                 float accumWeight = 1.0;
 
                 if (_BilateralStrength > 0.001)
                 {
-                    const float2 offsets[4] = {
-                        float2( 1.0,  0.0),
-                        float2(-1.0,  0.0),
-                        float2( 0.0,  1.0),
-                        float2( 0.0, -1.0)
+                    const float2 offsets[8] = {
+                        float2( 1.0,  0.0), float2(-1.0,  0.0),
+                        float2( 0.0,  1.0), float2( 0.0, -1.0),
+                        float2( 1.0,  1.0), float2(-1.0,  1.0),
+                        float2( 1.0, -1.0), float2(-1.0, -1.0)
                     };
 
                     [unroll]
-                    for (int i = 0; i < 4; i++)
+                    for (int i = 0; i < 8; i++)
                     {
-                        float2 sampleUv = uv + offsets[i] * texel * 1.5;
+                        float2 sampleUv = saturate(uv + offsets[i] * dTexel);
                         float sampleDepth = SAMPLE_TEXTURE2D(_CurrDepthTex, sampler_CurrDepthTex, sampleUv).r;
-                        float sampleLuma = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, sampleUv).rgb);
-                        float lumaDiff = abs(sampleLuma - centerLuma);
-                        // High weight when RGB matches (same object), near-zero across sharp RGB edges
-                        float edgeWeight = exp(-lumaDiff * 18.0) * _BilateralStrength;
+                        float3 sampleRgb = SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, sampleUv).rgb;
+                        float colorDist = length(sampleRgb - centerRgb);
+                        // Strong Gaussian RGB-edge affinity: zero bleed across foreground/background silhouettes!
+                        float edgeWeight = exp(-colorDist * colorDist * 28.0) * _BilateralStrength;
                         accumDepth += sampleDepth * edgeWeight;
                         accumWeight += edgeWeight;
                     }
                 }
 
-                float filteredCurrDepth = accumDepth / accumWeight;
+                float upsampledDepth = accumDepth / accumWeight;
 
-                // 2. Motion-adaptive EMA temporal smoothing (eliminates flicker without ghost trails)
+                // 2. Depth Clarity S-Curve (enhances foreground/background separation & removes washed-out gray haze)
+                float centered = (upsampledDepth - 0.5) * _DepthContrast + 0.5;
+                float clearDepth = saturate(centered);
+
+                // 3. Motion-Adaptive Temporal EMA (eliminates flicker without ghost trails)
                 float prevDepth = SAMPLE_TEXTURE2D(_PrevDepthTex, sampler_PrevDepthTex, uv).r;
                 float prevLuma = Luminance709(SAMPLE_TEXTURE2D(_PrevRgbTex, sampler_PrevRgbTex, uv).rgb);
                 float motion = abs(centerLuma - prevLuma);
 
-                // Static regions use _SmoothingAlpha; moving edges & hard scene cuts snap to 1.0
                 float adaptiveAlpha = saturate(_SmoothingAlpha + motion * _MotionSensitivity);
-                float smoothedDepth = lerp(prevDepth, filteredCurrDepth, adaptiveAlpha);
+                float smoothedDepth = lerp(prevDepth, clearDepth, adaptiveAlpha);
 
                 return half4(smoothedDepth, smoothedDepth, smoothedDepth, 1.0);
             }

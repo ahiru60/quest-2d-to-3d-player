@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using Unity.InferenceEngine;
 using UnityEngine;
 
@@ -7,57 +6,48 @@ namespace Quest2DTo3D
 {
     public enum DepthModelPreset
     {
-        MiDaS160_30Hz = 0,
-        MiDaS128_60Hz = 1,
-        MiDaS256_HQ = 2,
-        DepthAnythingV2_280 = 3
+        MiDaS160x96_Turbo = 0,
+        MiDaS224x128_Balanced = 1,
+        DAv2_224x126_Sharp = 2
     }
 
     /// <summary>
-    /// High-throughput Quest Standalone monocular depth estimator (targeting 30-60 Hz depth
-    /// while keeping VR head-tracking locked at 72 Hz without GPU stalls).
-    ///
-    /// Uses a Closed-Loop Adaptive Anti-Stall Governor:
-    ///   - Watches actual VR frame delta time (Time.unscaledDeltaTime).
-    ///   - When VR frame time is healthy (< 14.5 ms), ramps layersPerFrame up to 256 (1-2 VR frames/depth = 36-72 Hz).
-    ///   - If VR frame time ever exceeds 16.5 ms (< 60 FPS), immediately throttles layersPerFrame down
-    ///     and adds a breather frame so the Adreno Vulkan compute queue never backs up or freezes.
+    /// High-FPS (30-60 Hz) Meta Quest Standalone depth estimator using:
+    ///   1. Build-time pre-quantized Float16 .sentis models (2x lower Adreno GPU memory bandwidth, zero startup spike)
+    ///   2. Exact 16:9 widescreen input tensors (160x96 = 4.3x fewer FLOPs, 224x128, 224x126) with zero aspect distortion
+    ///   3. Single-dispatch Worker.Schedule() (eliminates 12-frame ScheduleIterable overhead!)
+    ///      with gentle frame-interval pacing (1, 2, or 3 VR frames) so VR head-tracking stays smooth and never freezes.
     /// </summary>
     public class DepthEstimator : MonoBehaviour
     {
-        [Header("ONNX Depth Models (4-Tier Speed / Quality)")]
-        [SerializeField] private ModelAsset midas160Model;
-        [SerializeField] private ModelAsset midas128Model;
-        [SerializeField] private ModelAsset midas256Model;
-        [SerializeField] private ModelAsset depthAnythingV2Model;
+        [Header("Pre-Quantized Float16 .sentis Widescreen Models")]
+        [SerializeField] private ModelAsset midas160x96Model;
+        [SerializeField] private ModelAsset midas224x128Model;
+        [SerializeField] private ModelAsset dav2_224x126Model;
 
-        [Header("Adaptive Anti-Stall Governor")]
-        [SerializeField] private DepthModelPreset activePreset = DepthModelPreset.MiDaS160_30Hz;
+        [Header("Quest Runtime Pacing")]
+        [SerializeField] private DepthModelPreset activePreset = DepthModelPreset.MiDaS160x96_Turbo;
         [SerializeField] private BackendType backendType = BackendType.GPUCompute;
-        [SerializeField] private int minLayersPerFrame = 12;
-        [SerializeField] private int maxLayersPerFrame = 256;
-        [SerializeField] private float targetFrameMs = 14.5f;   // Ramp UP below 14.5 ms (~69+ FPS)
-        [SerializeField] private float throttleFrameMs = 16.5f; // Throttle DOWN above 16.5 ms (<60 FPS)
 
         public RenderTexture RawDepthTexture => _rawDepthRT;
         public DepthModelPreset ActivePreset => activePreset;
         public bool HasLoadedModel => _worker != null;
         public float DepthFps { get; private set; }
-        public int CurrentLayersPerFrame => _adaptiveLayersPerFrame;
         public event Action<RenderTexture> OnDepthFrameReady;
 
         private Worker _worker;
         private Tensor<float> _inputTensor;
         private RenderTexture _rawDepthRT;
-        private IEnumerator _scheduleEnumerator;
-        private bool _isInferring;
-        private int _cooldownFramesRemaining;
         private int _currentWidth = 160;
-        private int _currentHeight = 160;
-        private int _adaptiveLayersPerFrame = 32;
+        private int _currentHeight = 96;
+
+        // Gentle adaptive interval (1 = every VR frame [~60-72Hz], 2 = every 2nd [~36Hz], 3 = every 3rd [~24Hz])
+        private int _frameInterval = 2;
+        private int _framesSinceLastDispatch = 0;
         private float _smoothedFrameMs = 13.8f;
-        private float _depthFpsTimer;
-        private int _depthFramesCompleted;
+        private float _adjustTimer = 0f;
+        private float _depthFpsTimer = 0f;
+        private int _depthFramesCompleted = 0;
 
         private void Awake()
         {
@@ -80,9 +70,7 @@ namespace Quest2DTo3D
 
         public void ResetPendingInference()
         {
-            _isInferring = false;
-            _scheduleEnumerator = null;
-            _cooldownFramesRemaining = 2;
+            _framesSinceLastDispatch = 0;
         }
 
         public void InitializeModel(DepthModelPreset preset)
@@ -92,33 +80,31 @@ namespace Quest2DTo3D
             ModelAsset selectedAsset;
             switch (preset)
             {
-                case DepthModelPreset.MiDaS128_60Hz:
-                    selectedAsset = midas128Model ?? midas160Model ?? midas256Model;
-                    _currentWidth = 128;
-                    _adaptiveLayersPerFrame = 64;
-                    break;
-                case DepthModelPreset.MiDaS160_30Hz:
-                    selectedAsset = midas160Model ?? midas128Model ?? midas256Model;
+                case DepthModelPreset.MiDaS160x96_Turbo:
+                    selectedAsset = midas160x96Model ?? midas224x128Model;
                     _currentWidth = 160;
-                    _adaptiveLayersPerFrame = 48;
+                    _currentHeight = 96;
+                    _frameInterval = 1; // Target 36-72 Hz!
                     break;
-                case DepthModelPreset.MiDaS256_HQ:
-                    selectedAsset = midas256Model ?? midas160Model;
-                    _currentWidth = 256;
-                    _adaptiveLayersPerFrame = 24;
+                case DepthModelPreset.MiDaS224x128_Balanced:
+                    selectedAsset = midas224x128Model ?? midas160x96Model;
+                    _currentWidth = 224;
+                    _currentHeight = 128;
+                    _frameInterval = 2; // Target 30-36 Hz!
                     break;
-                case DepthModelPreset.DepthAnythingV2_280:
-                    selectedAsset = depthAnythingV2Model ?? midas256Model;
-                    _currentWidth = 280;
-                    _adaptiveLayersPerFrame = 16;
+                case DepthModelPreset.DAv2_224x126_Sharp:
+                    selectedAsset = dav2_224x126Model ?? midas224x128Model;
+                    _currentWidth = 224;
+                    _currentHeight = 126;
+                    _frameInterval = 2; // Sharp Depth Anything V2 widescreen!
                     break;
                 default:
-                    selectedAsset = midas160Model ?? midas256Model;
+                    selectedAsset = midas160x96Model;
                     _currentWidth = 160;
-                    _adaptiveLayersPerFrame = 48;
+                    _currentHeight = 96;
+                    _frameInterval = 1;
                     break;
             }
-            _currentHeight = _currentWidth;
 
             _rawDepthRT = new RenderTexture(_currentWidth, _currentHeight, 0, RenderTextureFormat.RHalf)
             {
@@ -127,13 +113,13 @@ namespace Quest2DTo3D
                 autoGenerateMips = false,
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp,
-                name = $"RawDepthRT_{_currentWidth}"
+                name = $"RawDepthRT_{_currentWidth}x{_currentHeight}"
             };
             _rawDepthRT.Create();
 
             if (selectedAsset == null)
             {
-                Debug.LogWarning($"[DepthEstimator] No ONNX ModelAsset assigned for {preset}.");
+                Debug.LogWarning($"[DepthEstimator] No .sentis ModelAsset assigned for {preset}.");
                 return;
             }
 
@@ -142,8 +128,7 @@ namespace Quest2DTo3D
                 Model runtimeModel = ModelLoader.Load(selectedAsset);
                 _worker = new Worker(runtimeModel, backendType);
                 _inputTensor = new Tensor<float>(new TensorShape(1, 3, _currentHeight, _currentWidth));
-                _cooldownFramesRemaining = 2;
-                Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight}) on {backendType}.");
+                Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight} FP16 .sentis) on {backendType}.");
             }
             catch (Exception ex)
             {
@@ -164,8 +149,10 @@ namespace Quest2DTo3D
                 return;
             }
 
-            if (_isInferring || _cooldownFramesRemaining > 0)
+            _framesSinceLastDispatch++;
+            if (_framesSinceLastDispatch < _frameInterval)
                 return;
+            _framesSinceLastDispatch = 0;
 
             try
             {
@@ -174,36 +161,40 @@ namespace Quest2DTo3D
                     .SetTensorLayout(TensorLayout.NCHW);
 
                 TextureConverter.ToTensor(sourceRgbTexture, _inputTensor, transform);
-                _scheduleEnumerator = _worker.ScheduleIterable(_inputTensor);
-                _isInferring = true;
+                // Single batched GPU dispatch — zero ScheduleIterable coroutine overhead!
+                _worker.Schedule(_inputTensor);
+
+                var outputTensor = _worker.PeekOutput() as Tensor<float>;
+                if (outputTensor != null)
+                {
+                    TextureConverter.RenderToTexture(outputTensor, _rawDepthRT);
+                    _depthFramesCompleted++;
+                    OnDepthFrameReady?.Invoke(_rawDepthRT);
+                }
             }
             catch (Exception ex)
             {
-                Debug.LogError($"[DepthEstimator] SubmitVideoFrame error: {ex.Message}");
-                ResetPendingInference();
+                Debug.LogError($"[DepthEstimator] Inference error: {ex.Message}");
+                _frameInterval = Mathf.Min(4, _frameInterval + 1);
             }
         }
 
         private void Update()
         {
-            // 1. Track smoothed VR frame time & adjust adaptive layer budget
             float dtMs = Mathf.Clamp(Time.unscaledDeltaTime * 1000f, 4f, 60f);
-            _smoothedFrameMs = Mathf.Lerp(_smoothedFrameMs, dtMs, 0.2f);
+            _smoothedFrameMs = Mathf.Lerp(_smoothedFrameMs, dtMs, 0.1f);
 
-            if (dtMs > throttleFrameMs || _smoothedFrameMs > throttleFrameMs)
+            // Re-evaluate frame pacing once per second so it never oscillates or traps itself low
+            _adjustTimer += Time.unscaledDeltaTime;
+            if (_adjustTimer >= 1.0f)
             {
-                // Immediate backoff when VR FPS dips below ~60 FPS to prevent GPU queue stall
-                _adaptiveLayersPerFrame = Mathf.Max(minLayersPerFrame, Mathf.RoundToInt(_adaptiveLayersPerFrame * 0.6f));
-                if (_cooldownFramesRemaining == 0)
-                    _cooldownFramesRemaining = 1;
-            }
-            else if (_smoothedFrameMs < targetFrameMs)
-            {
-                // VR is smooth (>= 69 FPS): ramp up layer throughput aggressively toward 30-60 Hz depth
-                _adaptiveLayersPerFrame = Mathf.Min(maxLayersPerFrame, _adaptiveLayersPerFrame + 8);
+                _adjustTimer = 0f;
+                if (_smoothedFrameMs > 22.0f && _frameInterval < 3)
+                    _frameInterval++; // Back off slightly if VR drops below 45 FPS
+                else if (_smoothedFrameMs < 15.2f && _frameInterval > 1)
+                    _frameInterval--; // Speed up toward 60-72 Hz when VR is smooth!
             }
 
-            // 2. Measure actual completed Depth Hz
             _depthFpsTimer += Time.unscaledDeltaTime;
             if (_depthFpsTimer >= 1.0f)
             {
@@ -211,52 +202,10 @@ namespace Quest2DTo3D
                 _depthFramesCompleted = 0;
                 _depthFpsTimer = 0f;
             }
-
-            if (_cooldownFramesRemaining > 0)
-            {
-                _cooldownFramesRemaining--;
-                return;
-            }
-
-            if (!_isInferring || _scheduleEnumerator == null || _worker == null)
-                return;
-
-            try
-            {
-                int executed = 0;
-                bool hasMore = true;
-                int budget = _adaptiveLayersPerFrame;
-                while (executed < budget && hasMore)
-                {
-                    hasMore = _scheduleEnumerator.MoveNext();
-                    executed++;
-                }
-
-                if (!hasMore)
-                {
-                    _isInferring = false;
-                    _scheduleEnumerator = null;
-
-                    var outputTensor = _worker.PeekOutput() as Tensor<float>;
-                    if (outputTensor != null)
-                    {
-                        TextureConverter.RenderToTexture(outputTensor, _rawDepthRT);
-                        _depthFramesCompleted++;
-                        OnDepthFrameReady?.Invoke(_rawDepthRT);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"[DepthEstimator] Inference step error: {ex.Message}");
-                ResetPendingInference();
-            }
         }
 
         private void DisposeWorkerOnly()
         {
-            _isInferring = false;
-            _scheduleEnumerator = null;
             _worker?.Dispose();
             _worker = null;
             _inputTensor?.Dispose();

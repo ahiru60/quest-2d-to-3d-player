@@ -418,7 +418,7 @@ namespace Quest2DTo3D
         public void SetModelPreset(int presetIndex)
         {
             _temporalFilter.ResetHistory();
-            _depthEstimator.SwitchModel((DepthModelPreset)Mathf.Clamp(presetIndex, 0, 3));
+            _depthEstimator.SwitchModel((DepthModelPreset)Mathf.Clamp(presetIndex, 0, 2));
         }
 
         public void ApplyShaderParameters()

@@ -38,7 +38,7 @@ namespace Quest2DTo3D
         private int _fpsFrames;
 
         private static readonly string[] ViewModeNames = { "VR 3D", "SBS", "Depth", "Anaglyph" };
-        private static readonly string[] ModelNames = { "MiDaS 160 (30Hz)", "MiDaS 128 (60Hz)", "MiDaS 256 (HQ)", "DAv2 280 (Ultra)" };
+        private static readonly string[] ModelNames = { "MiDaS 160x96 Turbo", "MiDaS 224x128 HD", "DAv2 224x126 Sharp" };
 
         private void Start()
         {
