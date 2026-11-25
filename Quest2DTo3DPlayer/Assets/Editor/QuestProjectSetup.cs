@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
-using TMPro;
 using Unity.InferenceEngine;
 using UnityEditor;
 using UnityEditor.Build;
@@ -9,7 +7,6 @@ using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEditor.XR.Management;
 using UnityEditor.XR.Management.Metadata;
-using UnityEditor.XR.OpenXR.Features;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
@@ -26,7 +23,8 @@ namespace Quest2DTo3D.Editor
     /// <summary>
     /// Configures Unity 6 Android/Meta Quest Standalone Player Settings (ARM64, IL2CPP, Vulkan,
     /// OpenXR + Meta Quest Support, Single-Pass Instanced Stereo, Min API 29, Linear Color Space),
-    /// builds the VR Cinema scene with World-Space HUD, wires ONNX depth models, and builds the Quest APK.
+    /// builds the VR Cinema scene with 6DoF Head + Quest Touch Controller Rays & World-Space HUD,
+    /// wires ONNX depth models, and builds the Quest APK.
     /// </summary>
     public static class QuestProjectSetup
     {
@@ -54,11 +52,8 @@ namespace Quest2DTo3D.Editor
         {
             ConfigureAll();
 
-            // Ensure Android is active build target
             if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.Android)
-            {
                 EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android);
-            }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ApkOutputPath) ?? "Builds");
 
@@ -92,7 +87,6 @@ namespace Quest2DTo3D.Editor
             PlayerSettings.productName = "Quest 2D-to-3D Player";
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.quest2dto3d.player");
 
-            // Meta Quest Standalone requirements
             PlayerSettings.colorSpace = ColorSpace.Linear;
             PlayerSettings.stereoRenderingPath = StereoRenderingPath.Instancing;
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
@@ -100,19 +94,13 @@ namespace Quest2DTo3D.Editor
             PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel29;
             PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
 
-            // Vulkan preferred for Quest GPUCompute Inference + URP Single-Pass Instanced
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLES3 });
-
-            // Allow reading local video files from /sdcard/Movies
             PlayerSettings.Android.forceSDCardPermission = true;
-
-            Debug.Log("[QuestProjectSetup] Configured Android PlayerSettings for Meta Quest (ARM64, IL2CPP, Vulkan, Linear, Single-Pass Instanced).");
         }
 
         public static void ConfigureAndroidOpenXR()
         {
-            // 1. Ensure XRGeneralSettingsPerBuildTarget exists and enable OpenXRLoader for Android
             var buildTargetSettings = XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Android);
             if (buildTargetSettings == null)
             {
@@ -126,9 +114,7 @@ namespace Quest2DTo3D.Editor
                 }
 
                 if (!perTarget.HasSettingsForBuildTarget(BuildTargetGroup.Android))
-                {
                     perTarget.CreateDefaultManagerSettingsForBuildTarget(BuildTargetGroup.Android);
-                }
                 buildTargetSettings = perTarget.SettingsForBuildTarget(BuildTargetGroup.Android);
             }
 
@@ -142,7 +128,6 @@ namespace Quest2DTo3D.Editor
                 EditorUtility.SetDirty(buildTargetSettings);
             }
 
-            // 2. Configure OpenXR Android render mode + Meta Quest Support + Touch Controller profiles
             OpenXRSettings openXrAndroid = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
             if (openXrAndroid != null)
             {
@@ -171,8 +156,6 @@ namespace Quest2DTo3D.Editor
 
                 EditorUtility.SetDirty(openXrAndroid);
             }
-
-            Debug.Log("[QuestProjectSetup] Enabled Android OpenXR Loader, Single-Pass Instanced Stereo, Meta Quest Support, and Quest Touch controller profiles.");
         }
 
         public static void BuildQuestCinemaScene()
@@ -183,21 +166,25 @@ namespace Quest2DTo3D.Editor
 
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
-            // Dark cinema ambient lighting
+            // Subtle cinema ambient environment
             RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.06f, 0.06f, 0.08f, 1f);
+            RenderSettings.ambientLight = new Color(0.08f, 0.09f, 0.12f, 1f);
             RenderSettings.skybox = null;
 
-            // EventSystem for VR / Editor UI interaction
             var eventSysGo = new GameObject("EventSystem");
             eventSysGo.AddComponent<EventSystem>();
-            var inputUiType = Type.GetType("UnityEngine.InputSystem.UI.InputSystemUIInputModule, Unity.InputSystem");
-            if (inputUiType != null)
-                eventSysGo.AddComponent(inputUiType);
-            else
-                eventSysGo.AddComponent<StandaloneInputModule>();
+            eventSysGo.AddComponent<StandaloneInputModule>();
 
-            // XR Origin / Viewer Rig
+            // Subtle dark theater floor so spatial 6DoF movement is immediately felt
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            floor.name = "CinemaFloor";
+            floor.transform.position = new Vector3(0f, 0f, 2f);
+            floor.transform.localScale = new Vector3(2f, 1f, 2f);
+            var floorMat = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Standard"));
+            floorMat.color = new Color(0.05f, 0.055f, 0.075f, 1f);
+            floor.GetComponent<MeshRenderer>().sharedMaterial = floorMat;
+
+            // XR Origin with direct 6DoF Head + Left/Right Quest Controller Laser Rig
             var xrOrigin = new GameObject("XR Origin (Quest)");
             var cameraOffset = new GameObject("Camera Offset");
             cameraOffset.transform.SetParent(xrOrigin.transform, false);
@@ -208,14 +195,16 @@ namespace Quest2DTo3D.Editor
             camGo.transform.SetParent(cameraOffset.transform, false);
             var cam = camGo.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.02f, 0.02f, 0.03f, 1f);
+            cam.backgroundColor = new Color(0.02f, 0.025f, 0.04f, 1f);
             cam.nearClipPlane = 0.05f;
             cam.farClipPlane = 100f;
             camGo.AddComponent<AudioListener>();
 
-            var tpdType = Type.GetType("UnityEngine.InputSystem.XR.TrackedPoseDriver, Unity.InputSystem");
-            if (tpdType != null)
-                camGo.AddComponent(tpdType);
+            // Direct OpenXR 6DoF head + controller ray rig
+            var rig = cameraOffset.AddComponent<QuestHeadAndControllerRig>();
+            var rigSo = new SerializedObject(rig);
+            rigSo.FindProperty("headCameraTransform").objectReferenceValue = camGo.transform;
+            rigSo.ApplyModifiedPropertiesWithoutUndo();
 
             // Stereo Material
             Shader stereoShader = Shader.Find("Quest2DTo3D/StereoViewSynthesis");
@@ -228,7 +217,7 @@ namespace Quest2DTo3D.Editor
 
             // Curved VR Cinema Screen + 2D-to-3D Pipeline
             var screenGo = new GameObject("CurvedCinemaScreen");
-            screenGo.transform.position = new Vector3(0f, 1.65f, 0f);
+            screenGo.transform.position = new Vector3(0f, 1.85f, 0f);
             var screenMesh = screenGo.AddComponent<CurvedCinemaScreen>();
             screenMesh.RebuildMesh();
 
@@ -250,13 +239,13 @@ namespace Quest2DTo3D.Editor
             so.FindProperty("stereoMaterial").objectReferenceValue = stereoMat;
             so.ApplyModifiedPropertiesWithoutUndo();
 
-            // World-Space VR Cinema HUD positioned comfortably below the screen
+            // World-Space VR Cinema HUD with crisp LegacyRuntime.ttf Text + BoxColliders for Quest controller laser raycasts!
             BuildWorldSpaceHud(controller, depthEstimator, cam);
 
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
 
-            Debug.Log($"[QuestProjectSetup] Saved VR Cinema scene (with HUD & ONNX wiring) to {ScenePath}.");
+            Debug.Log($"[QuestProjectSetup] Saved VR Cinema scene (6DoF Head + Quest Controller Rays + Visible HUD + Live Demo) to {ScenePath}.");
         }
 
         private static void WireOnnxModels(DepthEstimator estimator)
@@ -268,15 +257,9 @@ namespace Quest2DTo3D.Editor
 
             var so = new SerializedObject(estimator);
             if (midas != null)
-            {
                 so.FindProperty("midasSmallModel").objectReferenceValue = midas;
-                Debug.Log($"[QuestProjectSetup] Wired MiDaS Small ONNX model: {AssetDatabase.GetAssetPath(midas)}");
-            }
             if (da2 != null)
-            {
                 so.FindProperty("depthAnythingV2SmallModel").objectReferenceValue = da2;
-                Debug.Log($"[QuestProjectSetup] Wired Depth Anything V2 Small ONNX model: {AssetDatabase.GetAssetPath(da2)}");
-            }
             so.ApplyModifiedPropertiesWithoutUndo();
         }
 
@@ -285,9 +268,11 @@ namespace Quest2DTo3D.Editor
             DepthEstimator depthEstimator,
             Camera worldCamera)
         {
+            Font uiFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
             var canvasGo = new GameObject("CinemaHUD_Canvas");
-            canvasGo.transform.position = new Vector3(0f, 0.72f, 2.4f);
-            canvasGo.transform.rotation = Quaternion.Euler(14f, 0f, 0f);
+            canvasGo.transform.position = new Vector3(0f, 0.88f, 2.35f);
+            canvasGo.transform.rotation = Quaternion.Euler(16f, 0f, 0f);
             canvasGo.transform.localScale = Vector3.one * 0.0018f;
 
             var canvas = canvasGo.AddComponent<Canvas>();
@@ -297,38 +282,41 @@ namespace Quest2DTo3D.Editor
             canvasGo.AddComponent<GraphicRaycaster>();
 
             var canvasRt = canvasGo.GetComponent<RectTransform>();
-            canvasRt.sizeDelta = new Vector2(880f, 280f);
+            canvasRt.sizeDelta = new Vector2(960f, 300f);
 
-            // Translucent dark glass background
             var bg = canvasGo.AddComponent<Image>();
-            bg.color = new Color(0.07f, 0.08f, 0.11f, 0.88f);
+            bg.color = new Color(0.08f, 0.10f, 0.14f, 0.92f);
 
             var hud = canvasGo.AddComponent<CinemaHudController>();
 
             // Status bar
-            var statusLabel = CreateText("StatusLabel", canvasGo.transform, "Quest 2D-to-3D  |  Ready", 24,
-                new Vector2(0f, 108f), new Vector2(820f, 36f), TextAlignmentOptions.Center);
+            var statusLabel = CreateText("StatusLabel", canvasGo.transform, uiFont,
+                "Quest 2D-to-3D  |  Live 2D Demo  |  MiDaS Small", 24,
+                new Vector2(0f, 118f), new Vector2(900f, 38f), TextAnchor.MiddleCenter);
 
-            // Top row buttons: Play/Pause, View Mode, Model Switcher
-            var playBtn = CreateButton("PlayPauseButton", canvasGo.transform, "Play / Pause",
-                new Vector2(-270f, 52f), new Vector2(230f, 48f), out _);
-            var modeBtn = CreateButton("ViewModeButton", canvasGo.transform, "Mode: VR Stereo",
-                new Vector2(0f, 52f), new Vector2(250f, 48f), out var modeLabel);
-            var modelBtn = CreateButton("ModelSwitchButton", canvasGo.transform, "Model: MiDaS Small",
-                new Vector2(275f, 52f), new Vector2(250f, 48f), out var modelLabel);
+            // Top row buttons (with BoxColliders so Quest laser rays hit them!)
+            var playBtn = CreateButton("PlayPauseButton", canvasGo.transform, uiFont, "Play / Pause",
+                new Vector2(-340f, 56f), new Vector2(205f, 52f), out _);
+            var nextBtn = CreateButton("NextVideoButton", canvasGo.transform, uiFont, "Source: Demo",
+                new Vector2(-115f, 56f), new Vector2(215f, 52f), out var sourceLabel);
+            var modeBtn = CreateButton("ViewModeButton", canvasGo.transform, uiFont, "Mode: VR 3D",
+                new Vector2(115f, 56f), new Vector2(215f, 52f), out var modeLabel);
+            var modelBtn = CreateButton("ModelSwitchButton", canvasGo.transform, uiFont, "Model: MiDaS",
+                new Vector2(340f, 56f), new Vector2(215f, 52f), out var modelLabel);
 
-            // Sliders: 3D Depth Strength, Convergence, Temporal Smoothing
-            var depthSlider = CreateLabeledSlider("DepthStrengthSlider", canvasGo.transform, "3D Depth Strength",
-                new Vector2(0f, -12f), 0f, 0.06f, 0.025f, out var depthValLabel);
-            var convSlider = CreateLabeledSlider("ConvergenceSlider", canvasGo.transform, "Convergence",
-                new Vector2(0f, -62f), 0f, 1f, 0.5f, out var convValLabel);
-            var smoothSlider = CreateLabeledSlider("SmoothingSlider", canvasGo.transform, "Temporal Smoothing",
-                new Vector2(0f, -112f), 0.05f, 1f, 0.25f, out var smoothValLabel);
+            // Sliders (with BoxColliders for smooth trigger drag!)
+            var depthSlider = CreateLabeledSlider("DepthStrengthSlider", canvasGo.transform, uiFont, "3D Depth Strength",
+                new Vector2(0f, -12f), 0f, 0.06f, 0.032f, out var depthValLabel);
+            var convSlider = CreateLabeledSlider("ConvergenceSlider", canvasGo.transform, uiFont, "Convergence",
+                new Vector2(0f, -66f), 0f, 1f, 0.5f, out var convValLabel);
+            var smoothSlider = CreateLabeledSlider("SmoothingSlider", canvasGo.transform, uiFont, "Temporal Smoothing",
+                new Vector2(0f, -120f), 0.05f, 1f, 0.25f, out var smoothValLabel);
 
             var hudSo = new SerializedObject(hud);
             hudSo.FindProperty("playerController").objectReferenceValue = playerController;
             hudSo.FindProperty("depthEstimator").objectReferenceValue = depthEstimator;
             hudSo.FindProperty("playPauseButton").objectReferenceValue = playBtn;
+            hudSo.FindProperty("nextVideoButton").objectReferenceValue = nextBtn;
             hudSo.FindProperty("viewModeButton").objectReferenceValue = modeBtn;
             hudSo.FindProperty("modelSwitchButton").objectReferenceValue = modelBtn;
             hudSo.FindProperty("depthStrengthSlider").objectReferenceValue = depthSlider;
@@ -340,27 +328,31 @@ namespace Quest2DTo3D.Editor
             hudSo.FindProperty("smoothingValueLabel").objectReferenceValue = smoothValLabel;
             hudSo.FindProperty("viewModeLabel").objectReferenceValue = modeLabel;
             hudSo.FindProperty("modelSwitchLabel").objectReferenceValue = modelLabel;
+            hudSo.FindProperty("sourceLabel").objectReferenceValue = sourceLabel;
             hudSo.ApplyModifiedPropertiesWithoutUndo();
         }
 
-        private static TMP_Text CreateText(string name, Transform parent, string text, float fontSize,
-            Vector2 anchoredPos, Vector2 size, TextAlignmentOptions align)
+        private static Text CreateText(string name, Transform parent, Font font, string text, int fontSize,
+            Vector2 anchoredPos, Vector2 size, TextAnchor align)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var rt = go.AddComponent<RectTransform>();
             rt.anchoredPosition = anchoredPos;
             rt.sizeDelta = size;
-            var tmp = go.AddComponent<TextMeshProUGUI>();
-            tmp.text = text;
-            tmp.fontSize = fontSize;
-            tmp.alignment = align;
-            tmp.color = new Color(0.92f, 0.94f, 0.98f, 1f);
-            return tmp;
+            var uiText = go.AddComponent<Text>();
+            uiText.font = font;
+            uiText.text = text;
+            uiText.fontSize = fontSize;
+            uiText.alignment = align;
+            uiText.color = new Color(0.95f, 0.97f, 1.0f, 1f);
+            uiText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            uiText.verticalOverflow = VerticalWrapMode.Overflow;
+            return uiText;
         }
 
-        private static Button CreateButton(string name, Transform parent, string label,
-            Vector2 anchoredPos, Vector2 size, out TMP_Text labelTmp)
+        private static Button CreateButton(string name, Transform parent, Font font, string label,
+            Vector2 anchoredPos, Vector2 size, out Text labelText)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -369,52 +361,59 @@ namespace Quest2DTo3D.Editor
             rt.sizeDelta = size;
 
             var img = go.AddComponent<Image>();
-            img.color = new Color(0.18f, 0.24f, 0.36f, 1f);
+            img.color = new Color(0.18f, 0.28f, 0.44f, 1f);
 
             var btn = go.AddComponent<Button>();
             btn.targetGraphic = img;
 
-            labelTmp = CreateText("Label", go.transform, label, 20, Vector2.zero, size, TextAlignmentOptions.Center);
+            var col = go.AddComponent<BoxCollider>();
+            col.size = new Vector3(size.x, size.y, 6f);
+
+            labelText = CreateText("Label", go.transform, font, label, 20, Vector2.zero, size, TextAnchor.MiddleCenter);
             return btn;
         }
 
-        private static Slider CreateLabeledSlider(string name, Transform parent, string title,
-            Vector2 anchoredPos, float min, float max, float initial, out TMP_Text valueTmp)
+        private static Slider CreateLabeledSlider(string name, Transform parent, Font font, string title,
+            Vector2 anchoredPos, float min, float max, float initial, out Text valueText)
         {
             var row = new GameObject(name + "_Row");
             row.transform.SetParent(parent, false);
             var rowRt = row.AddComponent<RectTransform>();
             rowRt.anchoredPosition = anchoredPos;
-            rowRt.sizeDelta = new Vector2(820f, 38f);
+            rowRt.sizeDelta = new Vector2(880f, 44f);
 
-            CreateText("Title", row.transform, title, 20, new Vector2(-280f, 0f), new Vector2(240f, 34f), TextAlignmentOptions.Left);
+            CreateText("Title", row.transform, font, title, 21, new Vector2(-300f, 0f), new Vector2(250f, 38f), TextAnchor.MiddleLeft);
 
             var sliderGo = new GameObject(name);
             sliderGo.transform.SetParent(row.transform, false);
             var sliderRt = sliderGo.AddComponent<RectTransform>();
             sliderRt.anchoredPosition = new Vector2(30f, 0f);
-            sliderRt.sizeDelta = new Vector2(440f, 24f);
+            sliderRt.sizeDelta = new Vector2(460f, 34f);
+
+            // Collider for Quest VR controller ray drag
+            var col = sliderGo.AddComponent<BoxCollider>();
+            col.size = new Vector3(460f, 38f, 8f);
 
             var bgGo = new GameObject("Background");
             bgGo.transform.SetParent(sliderGo.transform, false);
             var bgRt = bgGo.AddComponent<RectTransform>();
-            bgRt.anchorMin = new Vector2(0f, 0.25f);
-            bgRt.anchorMax = new Vector2(1f, 0.75f);
+            bgRt.anchorMin = new Vector2(0f, 0.3f);
+            bgRt.anchorMax = new Vector2(1f, 0.7f);
             bgRt.sizeDelta = Vector2.zero;
-            bgGo.AddComponent<Image>().color = new Color(0.22f, 0.25f, 0.32f, 1f);
+            bgGo.AddComponent<Image>().color = new Color(0.24f, 0.28f, 0.36f, 1f);
 
             var fillArea = new GameObject("Fill Area");
             fillArea.transform.SetParent(sliderGo.transform, false);
             var fillAreaRt = fillArea.AddComponent<RectTransform>();
-            fillAreaRt.anchorMin = new Vector2(0f, 0.25f);
-            fillAreaRt.anchorMax = new Vector2(1f, 0.75f);
+            fillAreaRt.anchorMin = new Vector2(0f, 0.3f);
+            fillAreaRt.anchorMax = new Vector2(1f, 0.7f);
             fillAreaRt.sizeDelta = Vector2.zero;
 
             var fill = new GameObject("Fill");
             fill.transform.SetParent(fillArea.transform, false);
             var fillRt = fill.AddComponent<RectTransform>();
             fillRt.sizeDelta = Vector2.zero;
-            fill.AddComponent<Image>().color = new Color(0.24f, 0.62f, 0.98f, 1f);
+            fill.AddComponent<Image>().color = new Color(0.24f, 0.66f, 1.0f, 1f);
 
             var handleArea = new GameObject("Handle Slide Area");
             handleArea.transform.SetParent(sliderGo.transform, false);
@@ -426,7 +425,7 @@ namespace Quest2DTo3D.Editor
             var handle = new GameObject("Handle");
             handle.transform.SetParent(handleArea.transform, false);
             var handleRt = handle.AddComponent<RectTransform>();
-            handleRt.sizeDelta = new Vector2(22f, 22f);
+            handleRt.sizeDelta = new Vector2(24f, 28f);
             var handleImg = handle.AddComponent<Image>();
             handleImg.color = Color.white;
 
@@ -438,8 +437,8 @@ namespace Quest2DTo3D.Editor
             slider.maxValue = max;
             slider.value = initial;
 
-            valueTmp = CreateText("Value", row.transform, $"{initial:F2}", 20,
-                new Vector2(330f, 0f), new Vector2(110f, 34f), TextAlignmentOptions.Right);
+            valueText = CreateText("Value", row.transform, font, $"{initial:F2}", 21,
+                new Vector2(355f, 0f), new Vector2(110f, 38f), TextAnchor.MiddleRight);
 
             return slider;
         }
