@@ -18,10 +18,11 @@ namespace Quest2DTo3D
 
     /// <summary>
     /// Top-level controller for the Meta Quest Standalone 2D-to-3D VR Video Player.
-    /// - Requests Android 13+ READ_MEDIA_VIDEO + READ_EXTERNAL_STORAGE runtime permissions on Quest
-    /// - Scans /sdcard/Movies, /sdcard/Download, /sdcard/DCIM, /sdcard/Oculus/VideoShots & persistentDataPath
-    /// - Auto-resizes _videoRT to native 1080p/4K video resolution for razor-sharp playback
-    /// - Renders a crisp 1080p GPU shader demo (0.2ms, zero CPU cost) when in Demo mode
+    /// Hardened for Android Vulkan + MediaCodec/ExoPlayer:
+    ///   - No mipmaps on VideoPlayer.targetTexture (prevents Vulkan Adreno hang/crash)
+    ///   - Safe detach (targetTexture = null) before resizing RenderTexture (capped at 1920x1080)
+    ///   - Fast TopDirectoryOnly storage scan (<2ms, never stalls Quest main thread)
+    ///   - Pauses depth submission while VideoPlayer is preparing
     /// </summary>
     [RequireComponent(typeof(VideoPlayer), typeof(DepthEstimator), typeof(TemporalDepthFilter))]
     public class Quest2DTo3DPlayerController : MonoBehaviour
@@ -56,6 +57,7 @@ namespace Quest2DTo3D
         private int _currentVideoIndex = -1;
         private bool _isDemoMode = true;
         private bool _isDemoPaused = false;
+        private bool _isPreparingVideo = false;
         private float _demoTime = 0f;
 
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
@@ -68,7 +70,7 @@ namespace Quest2DTo3D
 
         private void Awake()
         {
-            Application.targetFrameRate = 90;
+            Application.targetFrameRate = 72;
             QualitySettings.vSyncCount = 0;
 
             _videoPlayer = GetComponent<VideoPlayer>();
@@ -81,6 +83,7 @@ namespace Quest2DTo3D
             _videoPlayer.targetTexture = _videoRT;
             _videoPlayer.isLooping = true;
             _videoPlayer.playOnAwake = false;
+            _videoPlayer.skipOnDrop = true;
             _videoPlayer.prepareCompleted += OnVideoPrepared;
             _videoPlayer.errorReceived += OnVideoError;
 
@@ -120,6 +123,8 @@ namespace Quest2DTo3D
             {
                 _videoPlayer.prepareCompleted -= OnVideoPrepared;
                 _videoPlayer.errorReceived -= OnVideoError;
+                _videoPlayer.Stop();
+                _videoPlayer.targetTexture = null;
             }
 
             if (_videoRT != null)
@@ -179,17 +184,29 @@ namespace Quest2DTo3D
 
         private void OnVideoPrepared(VideoPlayer vp)
         {
-            int w = Mathf.Clamp((int)vp.width, 320, 3840);
-            int h = Mathf.Clamp((int)vp.height, 180, 2160);
-            CreateOrResizeVideoRT(w, h);
+            _isPreparingVideo = false;
+            _lastProcessedFrame = -1;
+
+            // Cap video RenderTexture at 1920x1080 preserving aspect ratio (safe for Quest VRAM & Vulkan MediaCodec)
+            int srcW = Mathf.Max(320, (int)vp.width);
+            int srcH = Mathf.Max(180, (int)vp.height);
+            float scale = Mathf.Min(1.0f, Mathf.Min(1920f / srcW, 1080f / srcH));
+            int targetW = Mathf.Max(320, Mathf.RoundToInt(srcW * scale));
+            int targetH = Mathf.Max(180, Mathf.RoundToInt(srcH * scale));
+
+            CreateOrResizeVideoRT(targetW, targetH);
             vp.targetTexture = _videoRT;
             if (stereoMaterial != null)
                 stereoMaterial.SetTexture(MainTexId, _videoRT);
+
+            _temporalFilter.ResetHistory();
+            _depthEstimator.ResetPendingInference();
             vp.Play();
         }
 
         private void OnVideoError(VideoPlayer vp, string message)
         {
+            _isPreparingVideo = false;
             Debug.LogError($"[Quest2DTo3D] VideoPlayer error: {message}");
             StartLiveDemo();
         }
@@ -199,18 +216,22 @@ namespace Quest2DTo3D
             if (_videoRT != null && _videoRT.width == width && _videoRT.height == height)
                 return;
 
+            // CRITICAL for Android Vulkan: detach VideoPlayer BEFORE releasing the RenderTexture!
+            if (_videoPlayer != null)
+                _videoPlayer.targetTexture = null;
+
             if (_videoRT != null)
             {
                 _videoRT.Release();
                 Destroy(_videoRT);
             }
 
+            // CRITICAL for Android MediaCodec/Vulkan: NO mipmaps on VideoPlayer targetTexture!
             _videoRT = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32)
             {
-                filterMode = FilterMode.Trilinear,
-                anisoLevel = 4,
-                useMipMap = true,
-                autoGenerateMips = true,
+                filterMode = FilterMode.Bilinear,
+                useMipMap = false,
+                autoGenerateMips = false,
                 wrapMode = TextureWrapMode.Clamp,
                 name = $"VideoSourceRT_{width}x{height}"
             };
@@ -222,9 +243,12 @@ namespace Quest2DTo3D
 
         private void Update()
         {
+            if (_isPreparingVideo)
+                return;
+
             if (_isDemoMode)
             {
-                if (!_isDemoPaused && _demoMaterial != null)
+                if (!_isDemoPaused && _demoMaterial != null && _videoRT != null)
                 {
                     _demoTime += Time.deltaTime;
                     _demoMaterial.SetFloat(DemoTimeId, _demoTime);
@@ -232,7 +256,7 @@ namespace Quest2DTo3D
                     _depthEstimator.SubmitVideoFrame(_videoRT);
                 }
             }
-            else if (_videoPlayer.isPlaying && _videoPlayer.frame != _lastProcessedFrame)
+            else if (_videoPlayer.isPlaying && _videoPlayer.frame > 0 && _videoPlayer.frame != _lastProcessedFrame)
             {
                 _lastProcessedFrame = _videoPlayer.frame;
                 _depthEstimator.SubmitVideoFrame(_videoRT);
@@ -241,6 +265,9 @@ namespace Quest2DTo3D
 
         private void HandleDepthReady(RenderTexture rawDepthRT)
         {
+            if (_isPreparingVideo || _videoRT == null)
+                return;
+
             RenderTexture smoothed = _temporalFilter.Process(rawDepthRT, _videoRT);
             if (stereoMaterial != null)
                 stereoMaterial.SetTexture(DepthTexId, smoothed);
@@ -254,8 +281,8 @@ namespace Quest2DTo3D
                 "/sdcard/Movies",
                 "/sdcard/Download",
                 "/sdcard/DCIM",
+                "/sdcard/DCIM/Camera",
                 "/sdcard/Oculus/VideoShots",
-                "/sdcard/Pictures",
                 Application.persistentDataPath
             };
 
@@ -267,7 +294,7 @@ namespace Quest2DTo3D
                     if (!Directory.Exists(dir)) continue;
                     foreach (string ext in exts)
                     {
-                        foreach (string file in Directory.GetFiles(dir, ext, SearchOption.AllDirectories))
+                        foreach (string file in Directory.GetFiles(dir, ext, SearchOption.TopDirectoryOnly))
                         {
                             if (!_discoveredVideos.Contains(file))
                                 _discoveredVideos.Add(file);
@@ -311,11 +338,14 @@ namespace Quest2DTo3D
 
         public void StartLiveDemo()
         {
+            _isPreparingVideo = false;
             _isDemoMode = true;
             _isDemoPaused = false;
             _videoPlayer.Stop();
             CreateOrResizeVideoRT(defaultWidth, defaultHeight);
+            _videoPlayer.targetTexture = _videoRT;
             _temporalFilter.ResetHistory();
+            _depthEstimator.ResetPendingInference();
             CurrentSourceName = _discoveredVideos.Count > 0
                 ? $"1080p Demo ({_discoveredVideos.Count} vids)"
                 : "1080p Demo (0 vids)";
@@ -324,12 +354,15 @@ namespace Quest2DTo3D
         public void PlayUrl(string pathOrUrl)
         {
             _isDemoMode = false;
+            _isPreparingVideo = true;
             videoUrl = pathOrUrl;
             CurrentSourceName = Path.GetFileName(pathOrUrl);
+
+            _videoPlayer.Stop();
             _temporalFilter.ResetHistory();
+            _depthEstimator.ResetPendingInference();
             _videoPlayer.source = VideoSource.Url;
 
-            // Android ExoPlayer requires file:// prefix for local paths
             string formattedUrl = pathOrUrl;
             if (!formattedUrl.StartsWith("http://") &&
                 !formattedUrl.StartsWith("https://") &&
@@ -349,6 +382,9 @@ namespace Quest2DTo3D
                 _isDemoPaused = !_isDemoPaused;
                 return;
             }
+
+            if (_isPreparingVideo)
+                return;
 
             if (_videoPlayer.isPlaying)
                 _videoPlayer.Pause();

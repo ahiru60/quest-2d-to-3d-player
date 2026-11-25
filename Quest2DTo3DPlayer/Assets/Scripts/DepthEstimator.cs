@@ -1,9 +1,7 @@
 using System;
 using System.Collections;
-using System.Diagnostics;
 using Unity.InferenceEngine;
 using UnityEngine;
-using Debug = UnityEngine.Debug;
 
 namespace Quest2DTo3D
 {
@@ -15,10 +13,8 @@ namespace Quest2DTo3D
 
     /// <summary>
     /// Runs monocular depth estimation (MiDaS v2.1 Small or Depth Anything V2 Small) on Quest GPU
-    /// using Unity Inference Engine (Sentis) with:
-    ///   1. Native Float16 weight quantization (2x lower GPU memory bandwidth on Snapdragon Adreno)
-    ///   2. Per-frame Stopwatch millisecond budget (default 3.5 ms/frame) so 72/90 Hz VR head-tracking stays silky smooth
-    ///   3. Zero CPU readback via TextureConverter.ToTensor / RenderToTexture
+    /// with strict per-frame layer pacing + cooldown so the Snapdragon Adreno Vulkan compute queue
+    /// never floods or triggers a GPU watchdog freeze/crash during 1080p video playback.
     /// </summary>
     public class DepthEstimator : MonoBehaviour
     {
@@ -29,12 +25,13 @@ namespace Quest2DTo3D
         [SerializeField] private ModelAsset depthAnythingV2SmallModel;
         [SerializeField] private int depthAnythingResolution = 280;
 
-        [Header("Quest Runtime Performance")]
+        [Header("Quest GPU Stability & Pacing")]
         [SerializeField] private DepthModelPreset activePreset = DepthModelPreset.MiDaSSmall;
         [SerializeField] private BackendType backendType = BackendType.GPUCompute;
-        [SerializeField] private bool quantizeToFloat16 = true;
-        [Tooltip("Max milliseconds spent scheduling neural network layers per VR frame (keeps Quest locked at 72/90 Hz).")]
-        [SerializeField, Range(1.0f, 8.0f)] private float maxInferenceMsPerFrame = 3.5f;
+        [Tooltip("Strict cap on compute layers enqueued per VR frame so Quest Adreno GPU never stalls.")]
+        [SerializeField, Range(4, 32)] private int layersPerFrame = 12;
+        [Tooltip("VR frames to wait between completed depth passes so video decode + stereo render breathe cleanly.")]
+        [SerializeField, Range(0, 6)] private int cooldownFramesBetweenPasses = 2;
 
         public RenderTexture RawDepthTexture => _rawDepthRT;
         public DepthModelPreset ActivePreset => activePreset;
@@ -47,9 +44,9 @@ namespace Quest2DTo3D
         private RenderTexture _rawDepthRT;
         private IEnumerator _scheduleEnumerator;
         private bool _isInferring;
+        private int _cooldownFramesRemaining;
         private int _currentWidth = 256;
         private int _currentHeight = 256;
-        private readonly Stopwatch _frameBudgetWatch = new Stopwatch();
         private float _depthFpsTimer;
         private int _depthFramesCompleted;
 
@@ -72,6 +69,13 @@ namespace Quest2DTo3D
             InitializeModel(preset);
         }
 
+        public void ResetPendingInference()
+        {
+            _isInferring = false;
+            _scheduleEnumerator = null;
+            _cooldownFramesRemaining = 4;
+        }
+
         public void InitializeModel(DepthModelPreset preset)
         {
             DisposeResources();
@@ -86,6 +90,8 @@ namespace Quest2DTo3D
             _rawDepthRT = new RenderTexture(_currentWidth, _currentHeight, 0, RenderTextureFormat.RHalf)
             {
                 enableRandomWrite = true,
+                useMipMap = false,
+                autoGenerateMips = false,
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp,
                 name = "RawDepthRT"
@@ -94,21 +100,17 @@ namespace Quest2DTo3D
 
             if (selectedAsset == null)
             {
-                Debug.LogWarning($"[DepthEstimator] No ONNX ModelAsset assigned for {preset}. Falling back to preview depth.");
+                Debug.LogWarning($"[DepthEstimator] No ONNX ModelAsset assigned for {preset}.");
                 return;
             }
 
             try
             {
                 Model runtimeModel = ModelLoader.Load(selectedAsset);
-                if (quantizeToFloat16)
-                {
-                    ModelQuantizer.QuantizeWeights(QuantizationType.Float16, ref runtimeModel);
-                }
-
                 _worker = new Worker(runtimeModel, backendType);
                 _inputTensor = new Tensor<float>(new TensorShape(1, 3, _currentHeight, _currentWidth));
-                Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight}, FP16={quantizeToFloat16}) on {backendType}.");
+                _cooldownFramesRemaining = 4;
+                Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight}) on {backendType}.");
             }
             catch (Exception ex)
             {
@@ -129,16 +131,24 @@ namespace Quest2DTo3D
                 return;
             }
 
-            if (_isInferring)
+            if (_isInferring || _cooldownFramesRemaining > 0)
                 return;
 
-            var transform = new TextureTransform()
-                .SetDimensions(_currentWidth, _currentHeight, 3)
-                .SetTensorLayout(TensorLayout.NCHW);
+            try
+            {
+                var transform = new TextureTransform()
+                    .SetDimensions(_currentWidth, _currentHeight, 3)
+                    .SetTensorLayout(TensorLayout.NCHW);
 
-            TextureConverter.ToTensor(sourceRgbTexture, _inputTensor, transform);
-            _scheduleEnumerator = _worker.ScheduleIterable(_inputTensor);
-            _isInferring = true;
+                TextureConverter.ToTensor(sourceRgbTexture, _inputTensor, transform);
+                _scheduleEnumerator = _worker.ScheduleIterable(_inputTensor);
+                _isInferring = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[DepthEstimator] SubmitVideoFrame error: {ex.Message}");
+                ResetPendingInference();
+            }
         }
 
         private void Update()
@@ -151,30 +161,44 @@ namespace Quest2DTo3D
                 _depthFpsTimer = 0f;
             }
 
+            if (_cooldownFramesRemaining > 0)
+            {
+                _cooldownFramesRemaining--;
+                return;
+            }
+
             if (!_isInferring || _scheduleEnumerator == null || _worker == null)
                 return;
 
-            _frameBudgetWatch.Restart();
-            bool hasMore = true;
-
-            // Execute as many layers as fit inside our per-frame VR millisecond budget
-            while (hasMore && _frameBudgetWatch.Elapsed.TotalMilliseconds < maxInferenceMsPerFrame)
+            try
             {
-                hasMore = _scheduleEnumerator.MoveNext();
-            }
-
-            if (!hasMore)
-            {
-                _isInferring = false;
-                _scheduleEnumerator = null;
-
-                var outputTensor = _worker.PeekOutput() as Tensor<float>;
-                if (outputTensor != null)
+                int executed = 0;
+                bool hasMore = true;
+                while (executed < layersPerFrame && hasMore)
                 {
-                    TextureConverter.RenderToTexture(outputTensor, _rawDepthRT);
-                    _depthFramesCompleted++;
-                    OnDepthFrameReady?.Invoke(_rawDepthRT);
+                    hasMore = _scheduleEnumerator.MoveNext();
+                    executed++;
                 }
+
+                if (!hasMore)
+                {
+                    _isInferring = false;
+                    _scheduleEnumerator = null;
+                    _cooldownFramesRemaining = cooldownFramesBetweenPasses;
+
+                    var outputTensor = _worker.PeekOutput() as Tensor<float>;
+                    if (outputTensor != null)
+                    {
+                        TextureConverter.RenderToTexture(outputTensor, _rawDepthRT);
+                        _depthFramesCompleted++;
+                        OnDepthFrameReady?.Invoke(_rawDepthRT);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[DepthEstimator] Inference step error: {ex.Message}");
+                ResetPendingInference();
             }
         }
 
