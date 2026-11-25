@@ -231,12 +231,17 @@ namespace Quest2DTo3D.Editor
             var depthEstimator = screenGo.AddComponent<DepthEstimator>();
             WireOnnxModels(depthEstimator);
 
-            screenGo.AddComponent<TemporalDepthFilter>();
+            var temporalFilter = screenGo.AddComponent<TemporalDepthFilter>();
+            var tfSo = new SerializedObject(temporalFilter);
+            tfSo.FindProperty("temporalSmoothingShader").objectReferenceValue = Shader.Find("Quest2DTo3D/TemporalDepthSmoothing");
+            tfSo.ApplyModifiedPropertiesWithoutUndo();
+
             var controller = screenGo.AddComponent<Quest2DTo3DPlayerController>();
 
             var so = new SerializedObject(controller);
             so.FindProperty("screenRenderer").objectReferenceValue = renderer;
             so.FindProperty("stereoMaterial").objectReferenceValue = stereoMat;
+            so.FindProperty("demoSceneShader").objectReferenceValue = Shader.Find("Quest2DTo3D/Demo2DScene");
             so.ApplyModifiedPropertiesWithoutUndo();
 
             // World-Space VR Cinema HUD with crisp LegacyRuntime.ttf Text + BoxColliders for Quest controller laser raycasts!

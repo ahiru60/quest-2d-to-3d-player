@@ -4,8 +4,8 @@ using UnityEngine.UI;
 namespace Quest2DTo3D
 {
     /// <summary>
-    /// World-Space VR Cinema HUD controller using guaranteed built-in UnityEngine.UI.Text (LegacyRuntime.ttf).
-    /// Drives Play/Pause, Next Video / Demo, 3D Depth Strength, Convergence, Temporal Smoothing, View Mode, and Model Switcher.
+    /// World-Space VR Cinema HUD controller using built-in UnityEngine.UI.Text (LegacyRuntime.ttf).
+    /// Displays both VR Display FPS and Depth Estimation Hz separately.
     /// </summary>
     public class CinemaHudController : MonoBehaviour
     {
@@ -38,7 +38,7 @@ namespace Quest2DTo3D
         private int _fpsFrames;
 
         private static readonly string[] ViewModeNames = { "VR 3D", "SBS", "Depth", "Anaglyph" };
-        private static readonly string[] ModelNames = { "MiDaS Small", "DepthAnything V2" };
+        private static readonly string[] ModelNames = { "MiDaS FP16", "DAv2 FP16" };
 
         private void Start()
         {
@@ -81,18 +81,17 @@ namespace Quest2DTo3D
             _fpsTimer += Time.unscaledDeltaTime;
             if (_fpsTimer >= 0.5f)
             {
-                float fps = _fpsFrames / _fpsTimer;
+                float vrFps = _fpsFrames / _fpsTimer;
                 _fpsFrames = 0;
                 _fpsTimer = 0f;
 
                 if (statusLabel != null)
                 {
-                    string modelState = depthEstimator != null && depthEstimator.HasLoadedModel
-                        ? ModelNames[_currentModelIndex]
-                        : "Preview Depth";
+                    float depthHz = depthEstimator != null ? depthEstimator.DepthFps : 0f;
                     string src = playerController != null ? playerController.CurrentSourceName : "Demo";
-                    statusLabel.text = $"Quest 2D-to-3D  |  {src}  |  {modelState}  |  {fps:F0} FPS";
+                    statusLabel.text = $"{src}  |  VR: {vrFps:F0} FPS  |  Depth: {depthHz:F1} Hz";
                 }
+                RefreshButtonLabels();
             }
         }
 
@@ -156,7 +155,9 @@ namespace Quest2DTo3D
             if (modelSwitchLabel != null)
                 modelSwitchLabel.text = $"Model: {ModelNames[_currentModelIndex]}";
             if (sourceLabel != null && playerController != null)
-                sourceLabel.text = $"Source: {playerController.CurrentSourceName}";
+                sourceLabel.text = playerController.DiscoveredVideoCount > 0
+                    ? $"Next Video ({playerController.DiscoveredVideoCount})"
+                    : "Scan Videos";
         }
     }
 }

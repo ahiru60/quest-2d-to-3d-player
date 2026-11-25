@@ -6,7 +6,7 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
         _DepthTex ("Smoothed Depth (Near=1, Far=0)", 2D) = "gray" {}
         _DepthStrength ("3D Disparity Strength", Range(0.0, 0.08)) = 0.025
         _Convergence ("Zero-Parallax Convergence", Range(0.0, 1.0)) = 0.5
-        _RaymarchSteps ("Epipolar Raymarch Steps", Range(1, 8)) = 6
+        _RaymarchSteps ("Epipolar Raymarch Steps", Range(1, 8)) = 4
         [KeywordEnum(VR_Stereo, SBS_Preview, Depth_Debug, Anaglyph_Preview)] _ViewMode ("View Mode", Float) = 0
         _InvertDepth ("Invert Depth", Float) = 0
     }

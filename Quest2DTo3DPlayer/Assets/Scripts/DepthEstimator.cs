@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
 using Unity.InferenceEngine;
 using UnityEngine;
+using Debug = UnityEngine.Debug;
 
 namespace Quest2DTo3D
 {
@@ -13,27 +15,31 @@ namespace Quest2DTo3D
 
     /// <summary>
     /// Runs monocular depth estimation (MiDaS v2.1 Small or Depth Anything V2 Small) on Quest GPU
-    /// using Unity Inference Engine (Sentis) with zero CPU readback and frame-sliced scheduling
-    /// so 72/90 Hz VR head-tracking never stalls.
+    /// using Unity Inference Engine (Sentis) with:
+    ///   1. Native Float16 weight quantization (2x lower GPU memory bandwidth on Snapdragon Adreno)
+    ///   2. Per-frame Stopwatch millisecond budget (default 3.5 ms/frame) so 72/90 Hz VR head-tracking stays silky smooth
+    ///   3. Zero CPU readback via TextureConverter.ToTensor / RenderToTexture
     /// </summary>
     public class DepthEstimator : MonoBehaviour
     {
-        [Header("ONNX Depth Models (Exported via tools/depth_models/export_models.py)")]
+        [Header("ONNX Depth Models")]
         [SerializeField] private ModelAsset midasSmallModel;
         [SerializeField] private int midasResolution = 256;
 
         [SerializeField] private ModelAsset depthAnythingV2SmallModel;
         [SerializeField] private int depthAnythingResolution = 280;
 
-        [Header("Quest Runtime Settings")]
+        [Header("Quest Runtime Performance")]
         [SerializeField] private DepthModelPreset activePreset = DepthModelPreset.MiDaSSmall;
         [SerializeField] private BackendType backendType = BackendType.GPUCompute;
-        [Tooltip("Number of neural network layers executed per VR frame to keep head-tracking at 72/90 Hz.")]
-        [SerializeField, Range(4, 64)] private int layersPerFrame = 16;
+        [SerializeField] private bool quantizeToFloat16 = true;
+        [Tooltip("Max milliseconds spent scheduling neural network layers per VR frame (keeps Quest locked at 72/90 Hz).")]
+        [SerializeField, Range(1.0f, 8.0f)] private float maxInferenceMsPerFrame = 3.5f;
 
         public RenderTexture RawDepthTexture => _rawDepthRT;
         public DepthModelPreset ActivePreset => activePreset;
         public bool HasLoadedModel => _worker != null;
+        public float DepthFps { get; private set; }
         public event Action<RenderTexture> OnDepthFrameReady;
 
         private Worker _worker;
@@ -43,6 +49,9 @@ namespace Quest2DTo3D
         private bool _isInferring;
         private int _currentWidth = 256;
         private int _currentHeight = 256;
+        private readonly Stopwatch _frameBudgetWatch = new Stopwatch();
+        private float _depthFpsTimer;
+        private int _depthFramesCompleted;
 
         private void Awake()
         {
@@ -85,18 +94,21 @@ namespace Quest2DTo3D
 
             if (selectedAsset == null)
             {
-                Debug.LogWarning($"[DepthEstimator] No ONNX ModelAsset assigned for {preset}. " +
-                                 "Run tools/depth_models/export_models.py and assign the .onnx file in Inspector. " +
-                                 "Falling back to synthetic gradient depth for shader preview.");
+                Debug.LogWarning($"[DepthEstimator] No ONNX ModelAsset assigned for {preset}. Falling back to preview depth.");
                 return;
             }
 
             try
             {
                 Model runtimeModel = ModelLoader.Load(selectedAsset);
+                if (quantizeToFloat16)
+                {
+                    ModelQuantizer.QuantizeWeights(QuantizationType.Float16, ref runtimeModel);
+                }
+
                 _worker = new Worker(runtimeModel, backendType);
                 _inputTensor = new Tensor<float>(new TensorShape(1, 3, _currentHeight, _currentWidth));
-                Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight}) on {backendType}.");
+                Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight}, FP16={quantizeToFloat16}) on {backendType}.");
             }
             catch (Exception ex)
             {
@@ -105,10 +117,6 @@ namespace Quest2DTo3D
             }
         }
 
-        /// <summary>
-        /// Submits a new 2D video frame (GPU RenderTexture) for asynchronous sliced inference.
-        /// Ignored if a previous inference pass is still in flight (naturally decouples 24-30 Hz depth from 90 Hz VR).
-        /// </summary>
         public void SubmitVideoFrame(Texture sourceRgbTexture)
         {
             if (sourceRgbTexture == null || _rawDepthRT == null)
@@ -116,7 +124,6 @@ namespace Quest2DTo3D
 
             if (_worker == null)
             {
-                // Fallback: copy RGB luma into raw depth so stereo shader can be previewed before models are exported
                 Graphics.Blit(sourceRgbTexture, _rawDepthRT);
                 OnDepthFrameReady?.Invoke(_rawDepthRT);
                 return;
@@ -136,15 +143,24 @@ namespace Quest2DTo3D
 
         private void Update()
         {
+            _depthFpsTimer += Time.unscaledDeltaTime;
+            if (_depthFpsTimer >= 1.0f)
+            {
+                DepthFps = _depthFramesCompleted / _depthFpsTimer;
+                _depthFramesCompleted = 0;
+                _depthFpsTimer = 0f;
+            }
+
             if (!_isInferring || _scheduleEnumerator == null || _worker == null)
                 return;
 
-            int executed = 0;
+            _frameBudgetWatch.Restart();
             bool hasMore = true;
-            while (executed < layersPerFrame && hasMore)
+
+            // Execute as many layers as fit inside our per-frame VR millisecond budget
+            while (hasMore && _frameBudgetWatch.Elapsed.TotalMilliseconds < maxInferenceMsPerFrame)
             {
                 hasMore = _scheduleEnumerator.MoveNext();
-                executed++;
             }
 
             if (!hasMore)
@@ -156,6 +172,7 @@ namespace Quest2DTo3D
                 if (outputTensor != null)
                 {
                     TextureConverter.RenderToTexture(outputTensor, _rawDepthRT);
+                    _depthFramesCompleted++;
                     OnDepthFrameReady?.Invoke(_rawDepthRT);
                 }
             }

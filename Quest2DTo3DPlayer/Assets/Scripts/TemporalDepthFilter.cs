@@ -4,7 +4,7 @@ namespace Quest2DTo3D
 {
     /// <summary>
     /// Applies motion-adaptive EMA temporal smoothing + RGB-guided joint-bilateral edge filtering
-    /// using ping-pong RenderTextures so depth maps don't flicker between frames on Quest.
+    /// using true zero-copy ping-pong RenderTexture swapping (1 filter pass + 1 low-res RGB history blit).
     /// </summary>
     public class TemporalDepthFilter : MonoBehaviour
     {
@@ -13,7 +13,7 @@ namespace Quest2DTo3D
         [SerializeField, Range(0.5f, 20.0f)] private float motionSensitivity = 8.0f;
         [SerializeField, Range(0.0f, 1.0f)] private float bilateralStrength = 0.65f;
 
-        public RenderTexture SmoothedDepthTexture => _smoothedDepthRT;
+        public RenderTexture SmoothedDepthTexture => _currSmoothedRT;
 
         public float SmoothingAlpha
         {
@@ -22,8 +22,8 @@ namespace Quest2DTo3D
         }
 
         private Material _filterMaterial;
-        private RenderTexture _smoothedDepthRT;
-        private RenderTexture _prevDepthRT;
+        private RenderTexture _currSmoothedRT;
+        private RenderTexture _prevSmoothedRT;
         private RenderTexture _prevRgbRT;
         private bool _hasInitializedHistory;
 
@@ -62,28 +62,31 @@ namespace Quest2DTo3D
 
             if (!_hasInitializedHistory)
             {
-                Graphics.Blit(rawDepthRT, _prevDepthRT);
+                Graphics.Blit(rawDepthRT, _prevSmoothedRT);
                 Graphics.Blit(currentRgbTex, _prevRgbRT);
-                Graphics.Blit(rawDepthRT, _smoothedDepthRT);
+                Graphics.Blit(rawDepthRT, _currSmoothedRT);
                 _hasInitializedHistory = true;
-                return _smoothedDepthRT;
+                return _currSmoothedRT;
             }
 
             _filterMaterial.SetTexture(CurrDepthId, rawDepthRT);
-            _filterMaterial.SetTexture(PrevDepthId, _prevDepthRT);
+            _filterMaterial.SetTexture(PrevDepthId, _prevSmoothedRT);
             _filterMaterial.SetTexture(CurrRgbId, currentRgbTex);
             _filterMaterial.SetTexture(PrevRgbId, _prevRgbRT);
             _filterMaterial.SetFloat(AlphaId, smoothingAlpha);
             _filterMaterial.SetFloat(MotionSensId, motionSensitivity);
             _filterMaterial.SetFloat(BilateralId, bilateralStrength);
 
-            Graphics.Blit(rawDepthRT, _smoothedDepthRT, _filterMaterial);
+            // Render smoothed result into _currSmoothedRT
+            Graphics.Blit(rawDepthRT, _currSmoothedRT, _filterMaterial);
 
-            // Swap / store history for next depth frame
-            Graphics.Blit(_smoothedDepthRT, _prevDepthRT);
+            // Update low-res RGB history (matches depth resolution, e.g. 256x256 -> <0.05ms)
             Graphics.Blit(currentRgbTex, _prevRgbRT);
 
-            return _smoothedDepthRT;
+            // True zero-copy ping-pong swap (avoids extra depth blit!)
+            RenderTexture result = _currSmoothedRT;
+            (_currSmoothedRT, _prevSmoothedRT) = (_prevSmoothedRT, _currSmoothedRT);
+            return result;
         }
 
         public void ResetHistory()
@@ -93,13 +96,13 @@ namespace Quest2DTo3D
 
         private void EnsureTextures(int width, int height)
         {
-            if (_smoothedDepthRT != null && _smoothedDepthRT.width == width && _smoothedDepthRT.height == height)
+            if (_currSmoothedRT != null && _currSmoothedRT.width == width && _currSmoothedRT.height == height)
                 return;
 
             ReleaseTextures();
 
-            _smoothedDepthRT = CreateRT(width, height, RenderTextureFormat.RHalf, "SmoothedDepthRT");
-            _prevDepthRT = CreateRT(width, height, RenderTextureFormat.RHalf, "PrevDepthRT");
+            _currSmoothedRT = CreateRT(width, height, RenderTextureFormat.RHalf, "SmoothedDepthRT_A");
+            _prevSmoothedRT = CreateRT(width, height, RenderTextureFormat.RHalf, "SmoothedDepthRT_B");
             _prevRgbRT = CreateRT(width, height, RenderTextureFormat.ARGB32, "PrevRgbHistoryRT");
             _hasInitializedHistory = false;
         }
@@ -118,8 +121,8 @@ namespace Quest2DTo3D
 
         private void ReleaseTextures()
         {
-            ReleaseRT(ref _smoothedDepthRT);
-            ReleaseRT(ref _prevDepthRT);
+            ReleaseRT(ref _currSmoothedRT);
+            ReleaseRT(ref _prevSmoothedRT);
             ReleaseRT(ref _prevRgbRT);
             _hasInitializedHistory = false;
         }
