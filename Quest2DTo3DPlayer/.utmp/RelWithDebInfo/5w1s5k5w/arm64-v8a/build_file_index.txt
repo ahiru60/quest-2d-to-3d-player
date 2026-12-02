@@ -1,2 +1,0 @@
-D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\CMakeLists.txt
-D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\src\main\cpp\GameActivity\CMakeLists.txt

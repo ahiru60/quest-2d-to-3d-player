@@ -1,1 +1,0 @@
-D:\1. Study\Projects\2d to 3d player\Quest2DTo3DPlayer\Library\Bee\Android\Prj\IL2CPP\Gradle\unityLibrary\build\intermediates\cxx\RelWithDebInfo\5w1s5k5w\obj\arm64-v8a

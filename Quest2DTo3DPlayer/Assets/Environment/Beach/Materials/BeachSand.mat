@@ -1,0 +1,71 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: BeachSand
+  m_Shader: {fileID: 4800000, guid: 8dbe53d66bc65044b8275da783535f1d, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 1
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _DryAO:
+        m_Texture: {fileID: 2800000, guid: afd88cc5e7901a54fa0075bfd27c1ac8, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _DryAlbedo:
+        m_Texture: {fileID: 2800000, guid: 614a10c504cbd274d91dba8edef621f6, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _DryNormal:
+        m_Texture: {fileID: 2800000, guid: 93347c2c929bc334aa43627fad99684d, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _DryRough:
+        m_Texture: {fileID: 2800000, guid: 4d2eb6ee951f9d4488d2f820c60cab0e, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _WetAO:
+        m_Texture: {fileID: 2800000, guid: 349eee053b56d29499d874f8869004b2, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _WetAlbedo:
+        m_Texture: {fileID: 2800000, guid: 8a21e1568d678d24a935c42fe70d7a67, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _WetNormal:
+        m_Texture: {fileID: 2800000, guid: ddfa1eacccd4b99489e801fcf73c22d5, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _WetRough:
+        m_Texture: {fileID: 2800000, guid: 71fc43aadc754624a8ddcd4c64f06973, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _AtmosphereDensity: 0.31
+    - _CoveCurvature: 0.01
+    - _NormalStrength: 1.27
+    - _ShoreBaseZ: 9.7
+    - _TileScale: 0.17
+    - _WetGloss: 1.44
+    m_Colors:
+    - _DryTint: {r: 1.02, g: 0.92, b: 0.8, a: 1}
+    - _HorizonFogColor: {r: 0.5632717, g: 0.67618304, b: 0.7923661, a: 1}
+    - _WetTint: {r: 0.45, g: 0.4, b: 0.35, a: 1}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1

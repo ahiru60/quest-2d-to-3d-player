@@ -2,45 +2,122 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
+using UnityEngine.InputSystem.XR;
+#endif
+using CommonUsages = UnityEngine.XR.CommonUsages;
 
 namespace Quest2DTo3D
 {
     /// <summary>
-    /// Self-contained OpenXR / Meta Quest 6DoF Head + Left/Right Touch Controller rig
-    /// with visible laser rays, hit dots, and direct World-Space uGUI Button & Slider interaction.
-    /// Uses UnityEngine.XR.InputDevices directly so tracking works reliably with zero missing InputAction bindings.
+    /// Self-contained OpenXR / Meta Quest 6DoF Head + Touch Controller + Hand Tracking rig.
+    /// Seamlessly switches between Quest Touch Controllers and bare-hand OpenXR Hand Tracking:
+    ///   - Index-Thumb Pinch: click UI buttons, drag sliders, tap/scroll web browser, type on VR keyboard, resize screen corners
+    ///   - Fist / Grasp (or Pinch on HUD/Screen): move HUD panels and Cinema Screen in 6DoF
+    ///   - Stabilized low-pass filtered hand aim rays with visual pinch reticle feedback
+    ///   - Full Unity Editor Mouse fallback for effortless desktop testing
     /// </summary>
     public class QuestHeadAndControllerRig : MonoBehaviour
     {
         [SerializeField] private Transform headCameraTransform;
-        [SerializeField] private float rayLength = 6.0f;
+        [SerializeField] private Quest2DTo3DPlayerController playerController;
+        [SerializeField] private float rayLength = 60.0f;
         [SerializeField] private float triggerThreshold = 0.55f;
+        [SerializeField] private float gripThreshold = 0.55f;
+        [SerializeField] private float pinchThreshold = 0.78f;
+        [SerializeField] private float pinchReleaseThreshold = 0.58f;
+        [SerializeField] private float graspThreshold = 0.78f;
+        [SerializeField] private float graspReleaseThreshold = 0.58f;
+        [SerializeField] private float controllerGripPitchFallbackDegrees = 38.0f;
+        [SerializeField] private float browserScrollSpeed = 3.2f;
+
+        private static readonly InputFeatureUsage<Vector3> PointerPositionUsage = new InputFeatureUsage<Vector3>("PointerPosition");
+        private static readonly InputFeatureUsage<Quaternion> PointerRotationUsage = new InputFeatureUsage<Quaternion>("PointerRotation");
 
         private class ControllerHand
         {
             public XRNode Node;
+            public bool IsLeft;
             public Transform Root;
             public LineRenderer Line;
             public GameObject Dot;
+            public GameObject HandOriginDot;
+            public bool UsingHandTracking;
+            public bool HasSeenPointerActivate;
+            public bool HasSmoothedPose;
+            public Vector3 SmoothedLocalPos;
+            public Quaternion SmoothedLocalRot;
             public bool WasTriggerDown;
+            public bool WasGripDown;
+            public bool WasSecondaryDown;
             public Slider ActiveSlider;
             public Button HoveredButton;
+            public HudDragHandle HoveredHudHandle;
+            public ScreenCornerGripHandle HoveredCornerGrip;
+            public ScreenMoveBarHandle HoveredScreenMoveBar;
+            public MovableHudPanel GrabbedHud;
+            public bool GrabbedHudWithGrip;
+            public ScreenCornerGripHandle ActiveCornerGrip;
+            public bool ActiveCornerWithGrip;
+            public CurvedCinemaScreen GrabbedScreen;
+            public ScreenMoveBarHandle ActiveScreenMoveBar;
+            public bool GrabbedWithGrip;
+            public bool IsBrowserPointerDown;
+            public Vector2 LastBrowserUv;
         }
 
         private ControllerHand _leftHand;
         private ControllerHand _rightHand;
-        private readonly List<XRNodeState> _nodeStates = new List<XRNodeState>();
+#if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
+        private bool _editorMouseDownOnBrowser;
+        private Vector2 _editorLastBrowserUv;
+        private Slider _editorActiveSlider;
+        private MovableHudPanel _editorGrabbedHud;
+        private bool _editorHudGrabbedWithRightClick;
+        private HudDragHandle _editorHoveredHudHandle;
+        private ScreenCornerGripHandle _editorHoveredCornerGrip;
+        private ScreenCornerGripHandle _editorActiveCornerGrip;
+        private ScreenMoveBarHandle _editorHoveredScreenMoveBar;
+        private ScreenMoveBarHandle _editorActiveScreenMoveBar;
+        private bool _editorScreenGrabbedWithRightClick;
+#endif
 
         private void Awake()
         {
             if (headCameraTransform == null && Camera.main != null)
                 headCameraTransform = Camera.main.transform;
+            if (playerController == null)
+                playerController = FindAnyObjectByType<Quest2DTo3DPlayerController>();
 
-            _leftHand = CreateHand(XRNode.LeftHand, "LeftControllerRay", new Color(0.35f, 0.78f, 1f, 0.9f));
-            _rightHand = CreateHand(XRNode.RightHand, "RightControllerRay", new Color(0.35f, 0.78f, 1f, 0.9f));
+            ConfigureDeviceTrackingOrigin();
+
+            _leftHand = CreateHand(XRNode.LeftHand, true, "LeftControllerRay", new Color(0.35f, 0.78f, 1f, 0.9f));
+            _rightHand = CreateHand(XRNode.RightHand, false, "RightControllerRay", new Color(0.35f, 0.78f, 1f, 0.9f));
         }
 
-        private ControllerHand CreateHand(XRNode node, string name, Color color)
+        private void OnDestroy()
+        {
+            ReleaseAllGrabs(_leftHand);
+            ReleaseAllGrabs(_rightHand);
+        }
+
+        private static void ConfigureDeviceTrackingOrigin()
+        {
+            var subsystems = new List<XRInputSubsystem>();
+            SubsystemManager.GetSubsystems(subsystems);
+            for (int i = 0; i < subsystems.Count; i++)
+            {
+                var sub = subsystems[i];
+                if (sub == null || !sub.running)
+                    continue;
+                if ((sub.GetSupportedTrackingOriginModes() & TrackingOriginModeFlags.Device) != 0)
+                    sub.TrySetTrackingOriginMode(TrackingOriginModeFlags.Device);
+            }
+        }
+
+        private ControllerHand CreateHand(XRNode node, bool isLeft, string name, Color color)
         {
             var go = new GameObject(name);
             go.transform.SetParent(transform, false);
@@ -48,8 +125,8 @@ namespace Quest2DTo3D
             var line = go.AddComponent<LineRenderer>();
             line.useWorldSpace = true;
             line.positionCount = 2;
-            line.startWidth = 0.004f;
-            line.endWidth = 0.002f;
+            line.startWidth = 0.0036f;
+            line.endWidth = 0.0018f;
             line.material = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
             line.material.color = color;
             line.startColor = color;
@@ -58,19 +135,32 @@ namespace Quest2DTo3D
             var dot = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             dot.name = name + "_Dot";
             Destroy(dot.GetComponent<Collider>());
-            dot.transform.localScale = Vector3.one * 0.018f;
+            dot.transform.localScale = Vector3.one * 0.016f;
             var dotMat = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
             dotMat.color = Color.white;
             dot.GetComponent<MeshRenderer>().sharedMaterial = dotMat;
             dot.SetActive(false);
 
-            return new ControllerHand
+            var originDot = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            originDot.name = name + "_HandPinchOrb";
+            Destroy(originDot.GetComponent<Collider>());
+            originDot.transform.localScale = Vector3.one * 0.018f;
+            var orbMat = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
+            orbMat.color = new Color(0.62f, 0.90f, 1.0f, 0.92f);
+            originDot.GetComponent<MeshRenderer>().sharedMaterial = orbMat;
+            originDot.SetActive(false);
+
+            var hand = new ControllerHand
             {
                 Node = node,
+                IsLeft = isLeft,
                 Root = go.transform,
                 Line = line,
-                Dot = dot
+                Dot = dot,
+                HandOriginDot = originDot
             };
+
+            return hand;
         }
 
         private void Update()
@@ -78,6 +168,9 @@ namespace Quest2DTo3D
             UpdateHeadPose();
             UpdateHand(_leftHand);
             UpdateHand(_rightHand);
+#if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
+            UpdateEditorMouseFallback();
+#endif
         }
 
         private void OnBeforeRender()
@@ -100,7 +193,6 @@ namespace Quest2DTo3D
             if (headCameraTransform == null)
                 return;
 
-            // Primary: XR InputDevices CenterEye (Meta Quest OpenXR)
             var hmd = InputDevices.GetDeviceAtXRNode(XRNode.CenterEye);
             if (!hmd.isValid)
                 hmd = InputDevices.GetDeviceAtXRNode(XRNode.Head);
@@ -121,91 +213,826 @@ namespace Quest2DTo3D
                 headCameraTransform.localRotation = rot;
         }
 
-        private void UpdateHand(ControllerHand hand)
+#if ENABLE_INPUT_SYSTEM
+        private static UnityEngine.InputSystem.InputDevice FindHandInteractionDevice(bool isLeft)
         {
+            var usage = isLeft ? UnityEngine.InputSystem.CommonUsages.LeftHand : UnityEngine.InputSystem.CommonUsages.RightHand;
+            var devices = InputSystem.devices;
+            for (int i = 0; i < devices.Count; i++)
+            {
+                var dev = devices[i];
+                if (dev == null || !dev.enabled || !dev.added)
+                    continue;
+                string layout = dev.layout;
+                if (layout != "HandInteraction" && layout != "MetaAimHand")
+                    continue;
+
+                var usages = dev.usages;
+                for (int u = 0; u < usages.Count; u++)
+                {
+                    if (usages[u] == usage)
+                        return dev;
+                }
+            }
+            return null;
+        }
+
+        private static UnityEngine.InputSystem.InputDevice FindPhysicalControllerDevice(bool isLeft)
+        {
+            var usage = isLeft ? UnityEngine.InputSystem.CommonUsages.LeftHand : UnityEngine.InputSystem.CommonUsages.RightHand;
+            var devices = InputSystem.devices;
+            for (int i = 0; i < devices.Count; i++)
+            {
+                var dev = devices[i];
+                if (dev == null || !dev.enabled || !dev.added)
+                    continue;
+                // Only real physical VR controllers (OculusTouch, QuestTouchPlus, QuestTouchPro) inherit XRControllerWithRumble
+                // AND expose a trigger control. This strictly excludes HandInteraction, HandCommonPoses, and PalmPose!
+                if (!(dev is XRControllerWithRumble))
+                    continue;
+                if (dev.TryGetChildControl<AxisControl>("trigger") == null &&
+                    dev.TryGetChildControl<ButtonControl>("triggerPressed") == null)
+                    continue;
+
+                var usages = dev.usages;
+                for (int u = 0; u < usages.Count; u++)
+                {
+                    if (usages[u] == usage)
+                        return dev;
+                }
+            }
+            return null;
+        }
+
+        private static bool TryReadPoseFromDevice(
+            UnityEngine.InputSystem.InputDevice dev,
+            out Vector3 pos,
+            out Quaternion rot,
+            out bool isAimPose)
+        {
+            pos = Vector3.zero;
+            rot = Quaternion.identity;
+            isAimPose = false;
+
+            // 1. Nested PoseControl "pointer/position" & "pointer/rotation" (OpenXR HandInteraction & TouchPlus/OculusTouch aim pose!)
+            var nestedPos = dev.TryGetChildControl<Vector3Control>("pointer/position");
+            var nestedRot = dev.TryGetChildControl<QuaternionControl>("pointer/rotation");
+            if (nestedPos != null && nestedRot != null)
+            {
+                var nestedTracked = dev.TryGetChildControl<ButtonControl>("pointer/isTracked");
+                if (nestedTracked == null || nestedTracked.isPressed)
+                {
+                    Vector3 ap = nestedPos.ReadValue();
+                    Quaternion ar = nestedRot.ReadValue();
+                    if ((ar.x * ar.x + ar.y * ar.y + ar.z * ar.z + ar.w * ar.w) > 0.01f && ap.sqrMagnitude > 0.00001f)
+                    {
+                        pos = ap;
+                        rot = ar;
+                        isAimPose = true;
+                        return true;
+                    }
+                }
+            }
+
+            // 2. Top-level XRSDK compat "pointerPosition" & "pointerRotation"
+            var pPos = dev.TryGetChildControl<Vector3Control>("pointerPosition");
+            var pRot = dev.TryGetChildControl<QuaternionControl>("pointerRotation");
+            if (pPos != null && pRot != null)
+            {
+                Vector3 ap = pPos.ReadValue();
+                Quaternion ar = pRot.ReadValue();
+                if ((ar.x * ar.x + ar.y * ar.y + ar.z * ar.z + ar.w * ar.w) > 0.01f && ap.sqrMagnitude > 0.00001f)
+                {
+                    pos = ap;
+                    rot = ar;
+                    isAimPose = true;
+                    return true;
+                }
+            }
+
+            // 3. Fallback: devicePosition & deviceRotation (grip/wrist pose)
+            var dPos = dev.TryGetChildControl<Vector3Control>("devicePosition");
+            var dRot = dev.TryGetChildControl<QuaternionControl>("deviceRotation");
+            if (dPos != null && dRot != null)
+            {
+                Vector3 dp = dPos.ReadValue();
+                Quaternion dr = dRot.ReadValue();
+                if ((dr.x * dr.x + dr.y * dr.y + dr.z * dr.z + dr.w * dr.w) > 0.01f && dp.sqrMagnitude > 0.00001f)
+                {
+                    pos = dp;
+                    rot = dr;
+                    isAimPose = false;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TrySamplePhysicalControllerFromInputSystem(
+            bool isLeft,
+            out Vector3 localPos,
+            out Quaternion localRot,
+            out bool triggerDown,
+            out float triggerStrength,
+            out bool gripDown,
+            out bool secondaryDown,
+            out Vector2 thumbstick)
+        {
+            localPos = Vector3.zero;
+            localRot = Quaternion.identity;
+            triggerDown = false;
+            triggerStrength = 0f;
+            gripDown = false;
+            secondaryDown = false;
+            thumbstick = Vector2.zero;
+
+            var ctrl = FindPhysicalControllerDevice(isLeft);
+            if (ctrl == null)
+                return false;
+
+            var trackedCtrl = ctrl.TryGetChildControl<ButtonControl>("isTracked");
+            if (trackedCtrl == null || !trackedCtrl.isPressed)
+                return false;
+
+            var trackingStateCtrl = ctrl.TryGetChildControl<IntegerControl>("trackingState");
+            if (trackingStateCtrl != null && trackingStateCtrl.ReadValue() == 0)
+                return false;
+
+            if (!TryReadPoseFromDevice(ctrl, out localPos, out localRot, out bool gotAim))
+                return false;
+
+            if (!gotAim && Mathf.Abs(controllerGripPitchFallbackDegrees) > 0.1f)
+                localRot = localRot * Quaternion.Euler(controllerGripPitchFallbackDegrees, 0f, 0f);
+
+            var trigAxis = ctrl.TryGetChildControl<AxisControl>("trigger");
+            if (trigAxis != null)
+            {
+                triggerStrength = Mathf.Clamp01(trigAxis.ReadValue());
+                if (triggerStrength > triggerThreshold)
+                    triggerDown = true;
+            }
+            var trigBtn = ctrl.TryGetChildControl<ButtonControl>("triggerPressed");
+            if (trigBtn != null && trigBtn.isPressed)
+            {
+                triggerDown = true;
+                triggerStrength = 1f;
+            }
+            var primBtn = ctrl.TryGetChildControl<ButtonControl>("primaryButton");
+            if (primBtn != null && primBtn.isPressed)
+                triggerDown = true;
+
+            var gripAxis = ctrl.TryGetChildControl<AxisControl>("grip");
+            if (gripAxis != null && gripAxis.ReadValue() > gripThreshold)
+                gripDown = true;
+            var gripBtn = ctrl.TryGetChildControl<ButtonControl>("gripPressed");
+            if (gripBtn != null && gripBtn.isPressed)
+                gripDown = true;
+
+            var secBtn = ctrl.TryGetChildControl<ButtonControl>("secondaryButton");
+            if (secBtn != null && secBtn.isPressed)
+                secondaryDown = true;
+
+            var stickCtrl = ctrl.TryGetChildControl<Vector2Control>("thumbstick")
+                            ?? ctrl.TryGetChildControl<Vector2Control>("primary2DAxis");
+            if (stickCtrl != null)
+                thumbstick = stickCtrl.ReadValue();
+
+            return true;
+        }
+#endif
+
+        private bool TrySampleHandOrControllerInput(
+            ControllerHand hand,
+            out Vector3 localPos,
+            out Quaternion localRot,
+            out bool triggerDown,
+            out float pinchStrength,
+            out bool gripDown,
+            out bool secondaryDown,
+            out Vector2 thumbstick,
+            out bool isHandTracking)
+        {
+            localPos = Vector3.zero;
+            localRot = Quaternion.identity;
+            triggerDown = false;
+            pinchStrength = 0f;
+            gripDown = false;
+            secondaryDown = false;
+            thumbstick = Vector2.zero;
+            isHandTracking = false;
+
+#if ENABLE_INPUT_SYSTEM
+            // 1. PRIORITY: Physical Touch Controller (if actively tracked in InputSystem).
+            // Checking physical controller FIRST prevents Quest's multimodal/stale HandInteraction device
+            // from hijacking rays and swallowing trigger clicks when switching from hands back to controllers!
+            if (TrySamplePhysicalControllerFromInputSystem(
+                    hand.IsLeft,
+                    out localPos,
+                    out localRot,
+                    out triggerDown,
+                    out pinchStrength,
+                    out gripDown,
+                    out secondaryDown,
+                    out thumbstick))
+            {
+                isHandTracking = false;
+                return true;
+            }
+
+            // 2. OpenXR Hand Interaction Profile (when bare hands are tracked and controllers are set down)
+            var handDev = FindHandInteractionDevice(hand.IsLeft);
+            if (handDev != null)
+            {
+                var trackedCtrl = handDev.TryGetChildControl<ButtonControl>("isTracked");
+                var ptrTrackedCtrl = handDev.TryGetChildControl<ButtonControl>("pointer/isTracked");
+                bool handTracked = (trackedCtrl != null && trackedCtrl.isPressed) ||
+                                   (ptrTrackedCtrl != null && ptrTrackedCtrl.isPressed);
+                if (handTracked && TryReadPoseFromDevice(handDev, out Vector3 hPos, out Quaternion hRot, out _))
+                {
+                    isHandTracking = true;
+                    localPos = hPos;
+                    localRot = hRot;
+
+                    // Read all standard OpenXR hand pinch/select controls without letting aimReady swallow downward-HUD clicks
+                    var aimActValCtrl = handDev.TryGetChildControl<AxisControl>("pointerActivateValue");
+                    var aimActBtnCtrl = handDev.TryGetChildControl<ButtonControl>("pointerActivated");
+                    var pinchValCtrl = handDev.TryGetChildControl<AxisControl>("pinchValue")
+                                       ?? handDev.TryGetChildControl<AxisControl>("pinchStrengthIndex");
+                    var selectValCtrl = handDev.TryGetChildControl<AxisControl>("selectValue");
+                    var graspValCtrl = handDev.TryGetChildControl<AxisControl>("graspValue")
+                                       ?? handDev.TryGetChildControl<AxisControl>("pinchStrengthMiddle");
+
+                    float aimActVal = aimActValCtrl != null ? Mathf.Clamp01(aimActValCtrl.ReadValue()) : 0f;
+                    bool aimActBtn = aimActBtnCtrl != null && aimActBtnCtrl.isPressed;
+                    float rawPinchVal = pinchValCtrl != null ? Mathf.Clamp01(pinchValCtrl.ReadValue()) : 0f;
+                    float selectVal = selectValCtrl != null ? Mathf.Clamp01(selectValCtrl.ReadValue()) : 0f;
+
+                    // Use the strongest active pinch signal (pointerActivateValue is primary on Quest XR_EXT_hand_interaction)
+                    pinchStrength = aimActVal > 0.01f
+                        ? aimActVal
+                        : Mathf.Max(rawPinchVal, selectVal);
+
+                    float pressThresh = Mathf.Clamp(pinchThreshold, 0.55f, 0.95f);
+                    float releaseThresh = Mathf.Clamp(pinchReleaseThreshold, 0.35f, pressThresh - 0.05f);
+                    float effectivePinchThresh = hand.WasTriggerDown ? releaseThresh : pressThresh;
+
+                    triggerDown = (pinchStrength >= effectivePinchThresh) || aimActBtn;
+
+                    float graspStrength = graspValCtrl != null ? Mathf.Clamp01(graspValCtrl.ReadValue()) : 0f;
+                    float gPressThresh = Mathf.Clamp(graspThreshold, 0.55f, 0.95f);
+                    float gReleaseThresh = Mathf.Clamp(graspReleaseThreshold, 0.35f, gPressThresh - 0.05f);
+                    float effectiveGraspThresh = hand.WasGripDown ? gReleaseThresh : gPressThresh;
+                    gripDown = !triggerDown && graspStrength >= effectiveGraspThresh;
+                    return true;
+                }
+            }
+#endif
+
+            // 3. Fallback: Legacy XR InputDevices (only if InputSystem had neither controller nor hand tracked)
             var device = InputDevices.GetDeviceAtXRNode(hand.Node);
             if (!device.isValid)
+                return false;
+
+            if (device.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked) && !tracked)
+                return false;
+
+            isHandTracking = (device.characteristics & InputDeviceCharacteristics.HandTracking) != 0;
+
+            bool gotAimPose = false;
+            if (device.TryGetFeatureValue(PointerPositionUsage, out Vector3 xrAimPos) &&
+                device.TryGetFeatureValue(PointerRotationUsage, out Quaternion xrAimRot) &&
+                (xrAimRot.x * xrAimRot.x + xrAimRot.y * xrAimRot.y + xrAimRot.z * xrAimRot.z + xrAimRot.w * xrAimRot.w) > 0.01f)
             {
-                hand.Line.enabled = false;
-                hand.Dot.SetActive(false);
-                return;
+                localPos = xrAimPos;
+                localRot = xrAimRot;
+                gotAimPose = true;
             }
 
-            bool hasPos = device.TryGetFeatureValue(CommonUsages.devicePosition, out Vector3 localPos);
-            bool hasRot = device.TryGetFeatureValue(CommonUsages.deviceRotation, out Quaternion localRot);
-
-            if (!hasPos || !hasRot)
+            if (!gotAimPose)
             {
-                hand.Line.enabled = false;
-                hand.Dot.SetActive(false);
-                return;
+                bool hasPos = device.TryGetFeatureValue(CommonUsages.devicePosition, out localPos);
+                bool hasRot = device.TryGetFeatureValue(CommonUsages.deviceRotation, out localRot);
+                if (!hasPos || !hasRot)
+                    return false;
+
+                if (!isHandTracking && Mathf.Abs(controllerGripPitchFallbackDegrees) > 0.1f)
+                    localRot = localRot * Quaternion.Euler(controllerGripPitchFallbackDegrees, 0f, 0f);
             }
 
-            hand.Line.enabled = true;
-            hand.Root.localPosition = localPos;
-            hand.Root.localRotation = localRot;
-
-            Vector3 origin = hand.Root.position;
-            Vector3 dir = hand.Root.forward;
-
-            // Read trigger or primary button (works for Quest Touch trigger AND hand-tracking pinch)
-            bool triggerDown = false;
-            if (device.TryGetFeatureValue(CommonUsages.trigger, out float triggerVal) && triggerVal > triggerThreshold)
-                triggerDown = true;
+            if (device.TryGetFeatureValue(CommonUsages.trigger, out float triggerVal))
+            {
+                pinchStrength = Mathf.Clamp01(triggerVal);
+                if (triggerVal > triggerThreshold)
+                    triggerDown = true;
+            }
             if (device.TryGetFeatureValue(CommonUsages.triggerButton, out bool triggerBtn) && triggerBtn)
+            {
                 triggerDown = true;
+                pinchStrength = 1f;
+            }
             if (device.TryGetFeatureValue(CommonUsages.primaryButton, out bool aBtn) && aBtn)
                 triggerDown = true;
 
+            if (device.TryGetFeatureValue(CommonUsages.grip, out float gripVal) && gripVal > gripThreshold)
+                gripDown = true;
+            if (device.TryGetFeatureValue(CommonUsages.gripButton, out bool gripBtn) && gripBtn)
+                gripDown = true;
+
+            if (device.TryGetFeatureValue(CommonUsages.secondaryButton, out bool bBtn) && bBtn)
+                secondaryDown = true;
+
+            device.TryGetFeatureValue(CommonUsages.primary2DAxis, out thumbstick);
+            return true;
+        }
+
+        private void UpdateHand(ControllerHand hand)
+        {
+            if (!TrySampleHandOrControllerInput(
+                    hand,
+                    out Vector3 localPos,
+                    out Quaternion localRot,
+                    out bool triggerDown,
+                    out float pinchStrength,
+                    out bool gripDown,
+                    out bool secondaryDown,
+                    out Vector2 thumbstick,
+                    out bool isHandTracking))
+            {
+                ReleaseAllGrabs(hand);
+                CancelBrowserPointerIfActive(hand);
+                SetHoveredButton(hand, null);
+                SetHoveredHudHandle(hand, null);
+                SetHoveredCornerGrip(hand, null);
+                SetHoveredScreenMoveBar(hand, null);
+                hand.WasTriggerDown = false;
+                hand.WasGripDown = false;
+                hand.WasSecondaryDown = false;
+                hand.ActiveSlider = null;
+                hand.Line.enabled = false;
+                hand.Dot.SetActive(false);
+                if (hand.HandOriginDot != null) hand.HandOriginDot.SetActive(false);
+                hand.HasSmoothedPose = false;
+                hand.UsingHandTracking = false;
+                return;
+            }
+
+            // Cleanly reset all latched button/grab/hover state whenever switching between Hand Tracking and Touch Controller!
+            if (isHandTracking != hand.UsingHandTracking)
+            {
+                ReleaseAllGrabs(hand);
+                CancelBrowserPointerIfActive(hand);
+                SetHoveredButton(hand, null);
+                SetHoveredHudHandle(hand, null);
+                SetHoveredCornerGrip(hand, null);
+                SetHoveredScreenMoveBar(hand, null);
+                hand.ActiveSlider = null;
+                hand.WasTriggerDown = false;
+                hand.WasGripDown = false;
+                hand.WasSecondaryDown = false;
+                hand.HasSmoothedPose = false;
+                hand.HasSeenPointerActivate = false;
+            }
+
+            hand.UsingHandTracking = isHandTracking;
+
+            // Smooth hand aim ray to eliminate finger-pinch micro-jitter when clicking UI or typing on keyboard
+            if (isHandTracking)
+            {
+                if (!hand.HasSmoothedPose)
+                {
+                    hand.SmoothedLocalPos = localPos;
+                    hand.SmoothedLocalRot = localRot;
+                    hand.HasSmoothedPose = true;
+                }
+                else
+                {
+                    // Tighter damping while pinching so click position stays rock-steady during pinch release
+                    float posRate = pinchStrength > 0.35f ? 10f : 18f;
+                    float rotRate = pinchStrength > 0.35f ? 9f : 16f;
+                    float posT = 1f - Mathf.Exp(-posRate * Time.unscaledDeltaTime);
+                    float rotT = 1f - Mathf.Exp(-rotRate * Time.unscaledDeltaTime);
+                    hand.SmoothedLocalPos = Vector3.Lerp(hand.SmoothedLocalPos, localPos, posT);
+                    hand.SmoothedLocalRot = Quaternion.Slerp(hand.SmoothedLocalRot, localRot, rotT);
+                }
+
+                hand.Root.localPosition = hand.SmoothedLocalPos;
+                hand.Root.localRotation = hand.SmoothedLocalRot;
+            }
+            else
+            {
+                hand.HasSmoothedPose = false;
+                hand.Root.localPosition = localPos;
+                hand.Root.localRotation = localRot;
+            }
+
+            hand.Line.enabled = true;
+            hand.Line.startWidth = isHandTracking ? 0.0024f : 0.0038f;
+            hand.Line.endWidth = isHandTracking ? 0.0012f : 0.0018f;
+
+            Vector3 origin = hand.Root.position;
+            Vector3 dir = hand.Root.forward;
+            Ray handRay = new Ray(origin, dir);
+
+            // Show subtle glowing pinch orb at tracked hand aim origin
+            if (hand.HandOriginDot != null)
+            {
+                hand.HandOriginDot.SetActive(isHandTracking);
+                if (isHandTracking)
+                {
+                    hand.HandOriginDot.transform.position = origin;
+                    float orbScale = Mathf.Lerp(0.016f, 0.009f, pinchStrength);
+                    hand.HandOriginDot.transform.localScale = Vector3.one * orbScale;
+                }
+            }
+
             bool triggerJustPressed = triggerDown && !hand.WasTriggerDown;
             bool triggerJustReleased = !triggerDown && hand.WasTriggerDown;
+            bool gripJustPressed = gripDown && !hand.WasGripDown;
+            bool secondaryJustPressed = secondaryDown && !hand.WasSecondaryDown;
+
             hand.WasTriggerDown = triggerDown;
+            hand.WasGripDown = gripDown;
+            hand.WasSecondaryDown = secondaryDown;
+
+            // 1. Active Movable HUD drag
+            if (hand.GrabbedHud != null)
+            {
+                bool stillHolding = hand.GrabbedHudWithGrip ? gripDown : triggerDown;
+                if (stillHolding)
+                {
+                    hand.GrabbedHud.UpdateGrab(handRay, headCameraTransform, thumbstick, Time.unscaledDeltaTime);
+                    float distToHud = Vector3.Distance(origin, hand.GrabbedHud.transform.position);
+                    Vector3 grabEnd = origin + dir * Mathf.Clamp(distToHud, 0.6f, rayLength);
+                    hand.Line.SetPosition(0, origin);
+                    hand.Line.SetPosition(1, grabEnd);
+                    hand.Line.startColor = new Color(1.0f, 0.85f, 0.34f, 0.96f);
+                    hand.Dot.SetActive(true);
+                    hand.Dot.transform.position = grabEnd - dir * 0.01f;
+                    return;
+                }
+                else
+                {
+                    ReleaseGrabbedHud(hand);
+                }
+            }
+
+            // 2. Active 3D Screen Corner-Grip resize
+            if (hand.ActiveCornerGrip != null && hand.ActiveCornerGrip.Screen != null)
+            {
+                bool stillHolding = hand.ActiveCornerWithGrip ? gripDown : triggerDown;
+                if (stillHolding)
+                {
+                    hand.ActiveCornerGrip.Screen.UpdateCornerResize(handRay, headCameraTransform, Time.unscaledDeltaTime);
+                    Vector3 gripPos = hand.ActiveCornerGrip.transform.position;
+                    hand.Line.SetPosition(0, origin);
+                    hand.Line.SetPosition(1, gripPos);
+                    hand.Line.startColor = new Color(1.0f, 0.88f, 0.40f, 0.96f);
+                    hand.Dot.SetActive(true);
+                    hand.Dot.transform.position = gripPos - dir * 0.01f;
+                    return;
+                }
+                else
+                {
+                    ReleaseActiveCornerGrip(hand);
+                }
+            }
+
+            // 3. Active curved screen drag
+            if (hand.GrabbedScreen != null)
+            {
+                bool stillHolding = hand.GrabbedWithGrip ? gripDown : triggerDown;
+                if (secondaryJustPressed)
+                {
+                    if (playerController != null)
+                        playerController.RecenterScreen();
+                    else
+                        hand.GrabbedScreen.RecenterInFrontOfHead(headCameraTransform);
+                    ReleaseGrabbedScreen(hand);
+                }
+                else if (stillHolding)
+                {
+                    hand.GrabbedScreen.UpdateGrab(handRay, headCameraTransform, thumbstick, Time.unscaledDeltaTime);
+                    Vector3 screenCenter = hand.GrabbedScreen.GetScreenCenterWorld();
+                    float distToScreen = Vector3.Distance(origin, screenCenter);
+                    Vector3 grabEnd = origin + dir * Mathf.Clamp(distToScreen, 1.0f, rayLength);
+
+                    hand.Line.SetPosition(0, origin);
+                    hand.Line.SetPosition(1, grabEnd);
+                    hand.Line.startColor = new Color(1.0f, 0.82f, 0.28f, 0.95f);
+                    hand.Dot.SetActive(true);
+                    hand.Dot.transform.position = grabEnd - dir * 0.01f;
+                    return;
+                }
+                else
+                {
+                    ReleaseGrabbedScreen(hand);
+                }
+            }
 
             Vector3 endPoint = origin + dir * rayLength;
-            bool hitUi = false;
+            bool hitInteractable = false;
+            bool hitBrowserScreen = false;
+            bool browserActive = playerController != null && playerController.IsBrowserMode && playerController.BrowserBackend != null;
 
             if (Physics.Raycast(origin, dir, out RaycastHit hit, rayLength))
             {
                 endPoint = hit.point;
                 hand.Dot.SetActive(true);
                 hand.Dot.transform.position = hit.point - dir * 0.005f;
-                hitUi = true;
+                float dotScale = isHandTracking
+                    ? Mathf.Lerp(0.016f, 0.010f, pinchStrength)
+                    : 0.016f;
+                hand.Dot.transform.localScale = Vector3.one * dotScale;
 
-                // Handle Slider dragging
-                var slider = hit.collider.GetComponentInParent<Slider>();
-                if (slider != null)
+                // Priority A: Dedicated HUD Grab Bar Handle
+                var hudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
+                if (hudHandle != null && hudHandle.TargetPanel != null)
                 {
-                    if (triggerJustPressed)
-                        hand.ActiveSlider = slider;
+                    hitInteractable = true;
+                    SetHoveredButton(hand, null);
+                    SetHoveredCornerGrip(hand, null);
+                    SetHoveredScreenMoveBar(hand, null);
+                    SetHoveredHudHandle(hand, hudHandle);
+
+                    if ((triggerJustPressed || gripJustPressed) && !hudHandle.TargetPanel.IsBeingMoved)
+                    {
+                        hand.GrabbedHud = hudHandle.TargetPanel;
+                        hand.GrabbedHudWithGrip = gripJustPressed;
+                        hudHandle.TargetPanel.BeginGrab(handRay, headCameraTransform);
+                    }
                 }
-
-                // Handle Button clicks
-                var button = hit.collider.GetComponentInParent<Button>();
-                hand.HoveredButton = button;
-                if (button != null && triggerJustPressed)
+                else
                 {
-                    button.onClick?.Invoke();
+                    SetHoveredHudHandle(hand, null);
+
+                    // Priority B: External Screen Move Bar (outside bottom of screen)
+                    var screenMoveBar = hit.collider.GetComponentInParent<ScreenMoveBarHandle>();
+                    if (screenMoveBar != null && screenMoveBar.Screen != null && screenMoveBar.Screen.AllowRepositioning)
+                    {
+                        hitInteractable = true;
+                        SetHoveredButton(hand, null);
+                        SetHoveredCornerGrip(hand, null);
+                        SetHoveredScreenMoveBar(hand, screenMoveBar);
+
+                        if ((triggerJustPressed || gripJustPressed) && !screenMoveBar.Screen.IsBeingMoved)
+                        {
+                            CancelBrowserPointerIfActive(hand);
+                            hand.GrabbedScreen = screenMoveBar.Screen;
+                            hand.ActiveScreenMoveBar = screenMoveBar;
+                            hand.GrabbedWithGrip = gripJustPressed;
+                            screenMoveBar.SetDragging(true);
+                            screenMoveBar.Screen.BeginGrab(handRay, headCameraTransform);
+                        }
+                        else if (Mathf.Abs(thumbstick.y) > 0.14f || Mathf.Abs(thumbstick.x) > 0.16f)
+                        {
+                            screenMoveBar.Screen.AdjustDistanceAndScale(headCameraTransform, thumbstick, Time.unscaledDeltaTime);
+                        }
+                    }
+                    else
+                    {
+                        SetHoveredScreenMoveBar(hand, null);
+
+                        // Priority C: Interactive 3D Screen Corner Resize Grips
+                        var cornerGrip = hit.collider.GetComponentInParent<ScreenCornerGripHandle>();
+                        if (cornerGrip != null && cornerGrip.Screen != null)
+                        {
+                            hitInteractable = true;
+                            SetHoveredButton(hand, null);
+                            SetHoveredCornerGrip(hand, cornerGrip);
+
+                            if ((triggerJustPressed || gripJustPressed) && !cornerGrip.Screen.IsBeingMoved)
+                            {
+                                hand.ActiveCornerGrip = cornerGrip;
+                                hand.ActiveCornerWithGrip = gripJustPressed;
+                                cornerGrip.SetDragging(true);
+                                cornerGrip.Screen.BeginCornerResize(handRay, headCameraTransform);
+                            }
+                        }
+                        else
+                        {
+                            SetHoveredCornerGrip(hand, null);
+
+                            // Priority D: Sliders, Buttons, or Grip-anywhere Movable HUD
+                            var slider = hit.collider.GetComponentInParent<Slider>();
+                            var button = hit.collider.GetComponentInParent<Button>();
+                            var movableHud = hit.collider.GetComponentInParent<MovableHudPanel>();
+
+                            if (movableHud != null && gripJustPressed && !movableHud.IsBeingMoved)
+                            {
+                                hitInteractable = true;
+                                SetHoveredButton(hand, null);
+                                hand.GrabbedHud = movableHud;
+                                hand.GrabbedHudWithGrip = true;
+                                movableHud.BeginGrab(handRay, headCameraTransform);
+                            }
+                            else if (slider != null || button != null)
+                            {
+                                hitInteractable = true;
+                                if (slider != null && triggerJustPressed)
+                                    hand.ActiveSlider = slider;
+
+                                SetHoveredButton(hand, button);
+                                if (button != null && triggerJustPressed)
+                                    button.onClick?.Invoke();
+                            }
+                            else if (movableHud != null)
+                            {
+                                // Pointing at HUD panel glass background (Trigger/Pinch or Grip/Grasp moves HUD!)
+                                hitInteractable = true;
+                                SetHoveredButton(hand, null);
+                                if ((triggerJustPressed || gripJustPressed) && !movableHud.IsBeingMoved)
+                                {
+                                    hand.GrabbedHud = movableHud;
+                                    hand.GrabbedHudWithGrip = gripJustPressed;
+                                    movableHud.BeginGrab(handRay, headCameraTransform);
+                                }
+                            }
+                            else
+                            {
+                                SetHoveredButton(hand, null);
+
+                                // Priority E: Cinema Screen (Browser interaction only; screen moving is via external ScreenMoveBar!)
+                                var screen = hit.collider.GetComponentInParent<CurvedCinemaScreen>();
+                                if (screen != null && browserActive)
+                                {
+                                    hitInteractable = true;
+                                    hitBrowserScreen = true;
+                                    Vector2 uv = hit.textureCoord;
+                                    hand.LastBrowserUv = uv;
+
+                                    var browser = playerController.BrowserBackend;
+                                    if (triggerJustPressed)
+                                    {
+                                        hand.IsBrowserPointerDown = true;
+                                        browser.SendPointerDown(uv);
+                                    }
+                                    else if (triggerDown && hand.IsBrowserPointerDown)
+                                    {
+                                        browser.SendPointerMove(uv);
+                                    }
+                                    else if (triggerJustReleased && hand.IsBrowserPointerDown)
+                                    {
+                                        hand.IsBrowserPointerDown = false;
+                                        browser.SendPointerUp(uv);
+                                    }
+
+                                    if (Mathf.Abs(thumbstick.y) > 0.16f || Mathf.Abs(thumbstick.x) > 0.25f)
+                                    {
+                                        float sx = Mathf.Abs(thumbstick.x) > 0.25f ? thumbstick.x * browserScrollSpeed * Time.unscaledDeltaTime * 6f : 0f;
+                                        float sy = Mathf.Abs(thumbstick.y) > 0.16f ? thumbstick.y * browserScrollSpeed * Time.unscaledDeltaTime * 6f : 0f;
+                                        browser.SendScroll(uv, sx, sy);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             else
             {
                 hand.Dot.SetActive(false);
-                hand.HoveredButton = null;
+                SetHoveredButton(hand, null);
+                SetHoveredHudHandle(hand, null);
+                SetHoveredCornerGrip(hand, null);
+                SetHoveredScreenMoveBar(hand, null);
             }
 
-            // Continue dragging active slider smoothly even if ray drifts slightly off collider vertically
+            if (!hitBrowserScreen && hand.IsBrowserPointerDown)
+            {
+                if (!browserActive)
+                {
+                    hand.IsBrowserPointerDown = false;
+                }
+                else if (triggerJustReleased || !triggerDown)
+                {
+                    hand.IsBrowserPointerDown = false;
+                    playerController.BrowserBackend.SendPointerUp(hand.LastBrowserUv);
+                }
+            }
+
             if (hand.ActiveSlider != null && triggerDown)
-            {
-                UpdateSliderFromRay(hand.ActiveSlider, new Ray(origin, dir));
-            }
+                UpdateSliderFromRay(hand.ActiveSlider, handRay);
             if (triggerJustReleased)
-            {
                 hand.ActiveSlider = null;
-            }
 
             hand.Line.SetPosition(0, origin);
             hand.Line.SetPosition(1, endPoint);
-            hand.Line.startColor = hitUi ? Color.white : new Color(0.35f, 0.78f, 1f, 0.9f);
+            Color idleColor = isHandTracking
+                ? new Color(0.65f, 0.88f, 1.0f, 0.72f)
+                : new Color(0.35f, 0.78f, 1.0f, 0.90f);
+            Color activeColor = hitBrowserScreen
+                ? new Color(0.45f, 0.96f, 0.65f, 0.95f)
+                : (hitInteractable ? Color.white : idleColor);
+            if (isHandTracking && pinchStrength > 0.25f)
+                activeColor = Color.Lerp(activeColor, new Color(0.35f, 0.95f, 1.0f, 1.0f), pinchStrength);
+            hand.Line.startColor = activeColor;
+        }
+
+        private void SetHoveredButton(ControllerHand hand, Button newHovered)
+        {
+            if (hand.HoveredButton == newHovered)
+                return;
+
+            if (hand.HoveredButton != null)
+            {
+                bool otherHandHovering = (_leftHand != null && _leftHand != hand && _leftHand.HoveredButton == hand.HoveredButton) ||
+                                         (_rightHand != null && _rightHand != hand && _rightHand.HoveredButton == hand.HoveredButton);
+                if (!otherHandHovering)
+                    hand.HoveredButton.transform.localScale = Vector3.one;
+            }
+
+            hand.HoveredButton = newHovered;
+            if (newHovered != null)
+                newHovered.transform.localScale = Vector3.one * 1.045f;
+        }
+
+        private void SetHoveredHudHandle(ControllerHand hand, HudDragHandle newHovered)
+        {
+            if (hand.HoveredHudHandle == newHovered)
+                return;
+            if (hand.HoveredHudHandle != null)
+                hand.HoveredHudHandle.SetHovered(false);
+            hand.HoveredHudHandle = newHovered;
+            if (newHovered != null)
+                newHovered.SetHovered(true);
+        }
+
+        private void SetHoveredCornerGrip(ControllerHand hand, ScreenCornerGripHandle newHovered)
+        {
+            if (hand.HoveredCornerGrip == newHovered)
+                return;
+            if (hand.HoveredCornerGrip != null)
+                hand.HoveredCornerGrip.SetHovered(false);
+            hand.HoveredCornerGrip = newHovered;
+            if (newHovered != null)
+                newHovered.SetHovered(true);
+        }
+
+        private void SetHoveredScreenMoveBar(ControllerHand hand, ScreenMoveBarHandle newHovered)
+        {
+            if (hand.HoveredScreenMoveBar == newHovered)
+                return;
+            if (hand.HoveredScreenMoveBar != null)
+                hand.HoveredScreenMoveBar.SetHovered(false);
+            hand.HoveredScreenMoveBar = newHovered;
+            if (newHovered != null)
+                newHovered.SetHovered(true);
+        }
+
+        private void CancelBrowserPointerIfActive(ControllerHand hand)
+        {
+            if (hand.IsBrowserPointerDown)
+            {
+                hand.IsBrowserPointerDown = false;
+                if (playerController != null && playerController.BrowserBackend != null)
+                    playerController.BrowserBackend.SendPointerCancel(hand.LastBrowserUv);
+            }
+        }
+
+        private static void ReleaseAllGrabs(ControllerHand hand)
+        {
+            if (hand == null)
+                return;
+            ReleaseGrabbedScreen(hand);
+            ReleaseGrabbedHud(hand);
+            ReleaseActiveCornerGrip(hand);
+        }
+
+        private static void ReleaseGrabbedHud(ControllerHand hand)
+        {
+            if (hand.GrabbedHud != null)
+            {
+                hand.GrabbedHud.EndGrab();
+                hand.GrabbedHud = null;
+            }
+            hand.GrabbedHudWithGrip = false;
+        }
+
+        private static void ReleaseActiveCornerGrip(ControllerHand hand)
+        {
+            if (hand.ActiveCornerGrip != null)
+            {
+                hand.ActiveCornerGrip.SetDragging(false);
+                hand.ActiveCornerGrip.Screen?.EndCornerResize();
+                hand.ActiveCornerGrip = null;
+            }
+            hand.ActiveCornerWithGrip = false;
+        }
+
+        private static void ReleaseGrabbedScreen(ControllerHand hand)
+        {
+            if (hand.ActiveScreenMoveBar != null)
+            {
+                hand.ActiveScreenMoveBar.SetDragging(false);
+                hand.ActiveScreenMoveBar = null;
+            }
+            if (hand.GrabbedScreen != null)
+            {
+                hand.GrabbedScreen.EndGrab();
+                hand.GrabbedScreen = null;
+            }
+            hand.GrabbedWithGrip = false;
         }
 
         private static void UpdateSliderFromRay(Slider slider, Ray ray)
@@ -226,5 +1053,212 @@ namespace Quest2DTo3D
                 }
             }
         }
+
+#if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
+        private void UpdateEditorMouseFallback()
+        {
+            var mouse = UnityEngine.InputSystem.Mouse.current;
+            var cam = Camera.main;
+            if (mouse == null || cam == null)
+                return;
+
+            Vector2 mousePos = mouse.position.ReadValue();
+            Ray ray = cam.ScreenPointToRay(mousePos);
+
+            bool leftPressed = mouse.leftButton.wasPressedThisFrame;
+            bool leftHeld = mouse.leftButton.isPressed;
+            bool leftReleased = mouse.leftButton.wasReleasedThisFrame;
+
+            bool rightPressed = mouse.rightButton.wasPressedThisFrame;
+            bool rightHeld = mouse.rightButton.isPressed;
+            bool rightReleased = mouse.rightButton.wasReleasedThisFrame;
+
+            Vector2 scroll = mouse.scroll.ReadValue();
+            Transform head = headCameraTransform != null ? headCameraTransform : cam.transform;
+
+            // Active Editor HUD Drag
+            if (_editorGrabbedHud != null)
+            {
+                bool held = _editorHudGrabbedWithRightClick ? rightHeld : leftHeld;
+                if (held)
+                {
+                    _editorGrabbedHud.UpdateGrab(ray, head, new Vector2(0f, scroll.y * 0.08f), Time.unscaledDeltaTime);
+                    return;
+                }
+                else
+                {
+                    _editorGrabbedHud.EndGrab();
+                    _editorGrabbedHud = null;
+                }
+            }
+
+            // Active Editor Screen Move Bar Drag
+            if (_editorActiveScreenMoveBar != null && _editorActiveScreenMoveBar.Screen != null)
+            {
+                bool held = _editorScreenGrabbedWithRightClick ? rightHeld : leftHeld;
+                if (held)
+                {
+                    _editorActiveScreenMoveBar.Screen.UpdateGrab(ray, head, new Vector2(0f, scroll.y * 0.08f), Time.unscaledDeltaTime);
+                    return;
+                }
+                else
+                {
+                    _editorActiveScreenMoveBar.SetDragging(false);
+                    _editorActiveScreenMoveBar.Screen.EndGrab();
+                    _editorActiveScreenMoveBar = null;
+                }
+            }
+
+            // Active Editor Corner-Grip Resize
+            if (_editorActiveCornerGrip != null && _editorActiveCornerGrip.Screen != null)
+            {
+                if (leftHeld)
+                {
+                    _editorActiveCornerGrip.Screen.UpdateCornerResize(ray, head, Time.unscaledDeltaTime);
+                    return;
+                }
+                else
+                {
+                    _editorActiveCornerGrip.SetDragging(false);
+                    _editorActiveCornerGrip.Screen.EndCornerResize();
+                    _editorActiveCornerGrip = null;
+                }
+            }
+
+            bool browserActive = playerController != null && playerController.IsBrowserMode && playerController.BrowserBackend != null;
+
+            if (Physics.Raycast(ray, out RaycastHit hit, rayLength))
+            {
+                var hudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
+                if (_editorHoveredHudHandle != hudHandle)
+                {
+                    _editorHoveredHudHandle?.SetHovered(false);
+                    _editorHoveredHudHandle = hudHandle;
+                    _editorHoveredHudHandle?.SetHovered(true);
+                }
+
+                var screenMoveBar = hit.collider.GetComponentInParent<ScreenMoveBarHandle>();
+                if (_editorHoveredScreenMoveBar != screenMoveBar)
+                {
+                    _editorHoveredScreenMoveBar?.SetHovered(false);
+                    _editorHoveredScreenMoveBar = screenMoveBar;
+                    _editorHoveredScreenMoveBar?.SetHovered(true);
+                }
+
+                var cornerGrip = hit.collider.GetComponentInParent<ScreenCornerGripHandle>();
+                if (_editorHoveredCornerGrip != cornerGrip)
+                {
+                    _editorHoveredCornerGrip?.SetHovered(false);
+                    _editorHoveredCornerGrip = cornerGrip;
+                    _editorHoveredCornerGrip?.SetHovered(true);
+                }
+
+                if (hudHandle != null && hudHandle.TargetPanel != null && (leftPressed || rightPressed))
+                {
+                    _editorGrabbedHud = hudHandle.TargetPanel;
+                    _editorHudGrabbedWithRightClick = rightPressed;
+                    _editorGrabbedHud.BeginGrab(ray, head);
+                    return;
+                }
+
+                if (screenMoveBar != null && screenMoveBar.Screen != null && screenMoveBar.Screen.AllowRepositioning && (leftPressed || rightPressed))
+                {
+                    _editorActiveScreenMoveBar = screenMoveBar;
+                    _editorScreenGrabbedWithRightClick = rightPressed;
+                    _editorActiveScreenMoveBar.SetDragging(true);
+                    _editorActiveScreenMoveBar.Screen.BeginGrab(ray, head);
+                    return;
+                }
+
+                if (cornerGrip != null && cornerGrip.Screen != null && leftPressed)
+                {
+                    _editorActiveCornerGrip = cornerGrip;
+                    _editorActiveCornerGrip.SetDragging(true);
+                    _editorActiveCornerGrip.Screen.BeginCornerResize(ray, head);
+                    return;
+                }
+
+                var movableHud = hit.collider.GetComponentInParent<MovableHudPanel>();
+                if (movableHud != null && rightPressed)
+                {
+                    _editorGrabbedHud = movableHud;
+                    _editorHudGrabbedWithRightClick = true;
+                    _editorGrabbedHud.BeginGrab(ray, head);
+                    return;
+                }
+
+                var slider = hit.collider.GetComponentInParent<Slider>();
+                var button = hit.collider.GetComponentInParent<Button>();
+                if (slider != null || button != null)
+                {
+                    if (slider != null && leftPressed)
+                        _editorActiveSlider = slider;
+                    if (button != null && leftPressed)
+                        button.onClick?.Invoke();
+                }
+                else if (movableHud != null && leftPressed)
+                {
+                    _editorGrabbedHud = movableHud;
+                    _editorHudGrabbedWithRightClick = false;
+                    _editorGrabbedHud.BeginGrab(ray, head);
+                }
+                else if (browserActive && hit.collider.GetComponentInParent<CurvedCinemaScreen>() != null)
+                {
+                    Vector2 uv = hit.textureCoord;
+                    _editorLastBrowserUv = uv;
+                    var browser = playerController.BrowserBackend;
+
+                    if (leftPressed)
+                    {
+                        _editorMouseDownOnBrowser = true;
+                        browser.SendPointerDown(uv);
+                    }
+                    else if (leftHeld && _editorMouseDownOnBrowser)
+                    {
+                        browser.SendPointerMove(uv);
+                    }
+                    else if (leftReleased && _editorMouseDownOnBrowser)
+                    {
+                        _editorMouseDownOnBrowser = false;
+                        browser.SendPointerUp(uv);
+                    }
+
+                    if (Mathf.Abs(scroll.y) > 0.01f || Mathf.Abs(scroll.x) > 0.01f)
+                        browser.SendScroll(uv, scroll.x * 0.01f, scroll.y * 0.01f);
+                }
+            }
+            else
+            {
+                if (_editorHoveredHudHandle != null)
+                {
+                    _editorHoveredHudHandle.SetHovered(false);
+                    _editorHoveredHudHandle = null;
+                }
+                if (_editorHoveredCornerGrip != null)
+                {
+                    _editorHoveredCornerGrip.SetHovered(false);
+                    _editorHoveredCornerGrip = null;
+                }
+                if (_editorHoveredScreenMoveBar != null)
+                {
+                    _editorHoveredScreenMoveBar.SetHovered(false);
+                    _editorHoveredScreenMoveBar = null;
+                }
+            }
+
+            if (_editorActiveSlider != null && leftHeld)
+                UpdateSliderFromRay(_editorActiveSlider, ray);
+            if (leftReleased)
+            {
+                _editorActiveSlider = null;
+                if (_editorMouseDownOnBrowser)
+                {
+                    _editorMouseDownOnBrowser = false;
+                    if (browserActive)
+                        playerController.BrowserBackend.SendPointerUp(_editorLastBrowserUv);
+                }
+            }
+        }
+#endif
     }
 }

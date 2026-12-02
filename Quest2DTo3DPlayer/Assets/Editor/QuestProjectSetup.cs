@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using TMPro;
 using Unity.InferenceEngine;
 using UnityEditor;
 using UnityEditor.Build;
@@ -7,6 +8,7 @@ using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEditor.XR.Management;
 using UnityEditor.XR.Management.Metadata;
+using UnityEditor.XR.OpenXR.Features;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
@@ -15,6 +17,7 @@ using UnityEngine.UI;
 using UnityEngine.Video;
 using UnityEngine.XR.Management;
 using UnityEngine.XR.OpenXR;
+using UnityEngine.XR.OpenXR.Features;
 using UnityEngine.XR.OpenXR.Features.Interactions;
 using UnityEngine.XR.OpenXR.Features.MetaQuestSupport;
 
@@ -30,6 +33,7 @@ namespace Quest2DTo3D.Editor
     {
         private const string ScenePath = "Assets/Scenes/QuestCinema.unity";
         private const string MaterialPath = "Assets/Materials/StereoCinemaScreen.mat";
+        private const string GlassMaterialDir = "Assets/Materials/GlassUI";
         private const string SourceOnnxDir = "Assets/Models/SourceOnnx";
         private const string SentisDir = "Assets/Models/Sentis";
         private const string ApkOutputPath = "Builds/Quest2DTo3DPlayer.apk";
@@ -95,6 +99,7 @@ namespace Quest2DTo3D.Editor
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLES3 });
             PlayerSettings.Android.forceSDCardPermission = true;
+            PlayerSettings.allowUnsafeCode = true;
         }
 
         public static void ConfigureAndroidOpenXR()
@@ -126,16 +131,51 @@ namespace Quest2DTo3D.Editor
                 EditorUtility.SetDirty(buildTargetSettings);
             }
 
+            FeatureHelpers.RefreshFeatures(BuildTargetGroup.Android);
+
             OpenXRSettings openXrAndroid = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
             if (openXrAndroid != null)
             {
                 openXrAndroid.renderMode = OpenXRSettings.RenderMode.SinglePassInstanced;
+                // Disable depth submission to avoid extra stereo depth resolve bandwidth on Quest mobile GPU
+                openXrAndroid.depthSubmissionMode = OpenXRSettings.DepthSubmissionMode.None;
+
+                var perfFeature = openXrAndroid.GetFeature<UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings.XrPerformanceSettingsFeature>();
+                if (perfFeature != null)
+                {
+                    perfFeature.enabled = true;
+                    EditorUtility.SetDirty(perfFeature);
+                }
 
                 var questFeature = openXrAndroid.GetFeature<MetaQuestFeature>();
                 if (questFeature != null)
                 {
                     questFeature.enabled = true;
                     EditorUtility.SetDirty(questFeature);
+                }
+
+                // Keep Subsampled Foveated Rendering disabled so 4x MSAA stays crisp edge-to-edge on Quest
+                var foveatedFeature = openXrAndroid.GetFeature<FoveatedRenderingFeature>();
+                if (foveatedFeature != null)
+                {
+                    foveatedFeature.enabled = false;
+                    var fovSo = new SerializedObject(foveatedFeature);
+                    var subsampledProp = fovSo.FindProperty("enableSubsampledLayout");
+                    if (subsampledProp != null) subsampledProp.boolValue = false;
+                    var eyeTrackProp = fovSo.FindProperty("useEyeTracking");
+                    if (eyeTrackProp != null) eyeTrackProp.boolValue = false;
+                    var dynProp = fovSo.FindProperty("m_EnableDynamicFoveation");
+                    if (dynProp != null) dynProp.boolValue = false;
+                    fovSo.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(foveatedFeature);
+                }
+
+                // Enable 90 Hz display refresh rate request via XR_FB_display_refresh_rate
+                var refreshFeature = openXrAndroid.GetFeature<QuestDisplayRefreshRateFeature>();
+                if (refreshFeature != null)
+                {
+                    refreshFeature.enabled = true;
+                    EditorUtility.SetDirty(refreshFeature);
                 }
 
                 var touchPlus = openXrAndroid.GetFeature<MetaQuestTouchPlusControllerProfile>();
@@ -150,6 +190,28 @@ namespace Quest2DTo3D.Editor
                 {
                     oculusTouch.enabled = true;
                     EditorUtility.SetDirty(oculusTouch);
+                }
+
+                // Enable Meta Quest OpenXR Hand Tracking & Pinch/Grasp Interaction Profiles
+                var handInteraction = openXrAndroid.GetFeature<HandInteractionProfile>();
+                if (handInteraction != null)
+                {
+                    handInteraction.enabled = true;
+                    EditorUtility.SetDirty(handInteraction);
+                }
+
+                var handPoses = openXrAndroid.GetFeature<HandCommonPosesInteraction>();
+                if (handPoses != null)
+                {
+                    handPoses.enabled = true;
+                    EditorUtility.SetDirty(handPoses);
+                }
+
+                var palmPose = openXrAndroid.GetFeature<PalmPoseInteraction>();
+                if (palmPose != null)
+                {
+                    palmPose.enabled = false;
+                    EditorUtility.SetDirty(palmPose);
                 }
 
                 EditorUtility.SetDirty(openXrAndroid);
@@ -171,7 +233,9 @@ namespace Quest2DTo3D.Editor
 
             var eventSysGo = new GameObject("EventSystem");
             eventSysGo.AddComponent<EventSystem>();
-            eventSysGo.AddComponent<StandaloneInputModule>();
+            var inputModType = Type.GetType("UnityEngine.InputSystem.UI.InputSystemUIInputModule, Unity.InputSystem");
+            if (inputModType != null) eventSysGo.AddComponent(inputModType);
+            else eventSysGo.AddComponent<StandaloneInputModule>();
 
             // Subtle dark theater floor so spatial 6DoF movement is immediately felt
             var floor = GameObject.CreatePrimitive(PrimitiveType.Plane);
@@ -192,11 +256,18 @@ namespace Quest2DTo3D.Editor
             camGo.tag = "MainCamera";
             camGo.transform.SetParent(cameraOffset.transform, false);
             var cam = camGo.AddComponent<Camera>();
-            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.clearFlags = CameraClearFlags.Skybox;
             cam.backgroundColor = new Color(0.02f, 0.025f, 0.04f, 1f);
             cam.nearClipPlane = 0.05f;
-            cam.farClipPlane = 100f;
+            cam.farClipPlane = 380f;
+            cam.allowMSAA = true;
+            cam.allowHDR = true;
             camGo.AddComponent<AudioListener>();
+
+            // Photorealistic Tropical Sunset Beach VR Cinema Environment (togglable Beach <-> Dark Theater)
+            var beachEnvGo = new GameObject("BeachEnvironment");
+            var beachEnv = beachEnvGo.AddComponent<BeachEnvironmentController>();
+            BeachEnvironmentBuilder.BuildBeachInScene(beachEnvGo, beachEnv, floor, cam);
 
             // Direct OpenXR 6DoF head + controller ray rig
             var rig = cameraOffset.AddComponent<QuestHeadAndControllerRig>();
@@ -212,10 +283,17 @@ namespace Quest2DTo3D.Editor
                 stereoMat = new Material(stereoShader);
                 AssetDatabase.CreateAsset(stereoMat, MaterialPath);
             }
+            if (stereoMat != null)
+            {
+                stereoMat.SetFloat("_RaymarchSteps", 6f);
+                stereoMat.SetFloat("_Sharpness", 0.35f);
+                EditorUtility.SetDirty(stereoMat);
+            }
 
-            // Curved VR Cinema Screen + 2D-to-3D Pipeline
+            // Curved VR Cinema Screen + 2D-to-3D Pipeline (seated eye-level ergonomics: y = 1.68m reduces upward neck strain)
             var screenGo = new GameObject("CurvedCinemaScreen");
-            screenGo.transform.position = new Vector3(0f, 1.85f, 0f);
+            screenGo.transform.position = new Vector3(0f, 1.68f, 0f);
+            screenGo.AddComponent<MeshCollider>();
             var screenMesh = screenGo.AddComponent<CurvedCinemaScreen>();
             screenMesh.RebuildMesh();
 
@@ -242,8 +320,24 @@ namespace Quest2DTo3D.Editor
             so.FindProperty("demoSceneShader").objectReferenceValue = Shader.Find("Quest2DTo3D/Demo2DScene");
             so.ApplyModifiedPropertiesWithoutUndo();
 
-            // World-Space VR Cinema HUD with crisp LegacyRuntime.ttf Text + BoxColliders for Quest controller laser raycasts!
-            BuildWorldSpaceHud(controller, depthEstimator, cam);
+            // Wire playerController into VR controller rig for browser ray clicks & scrolling
+            var rigPlayerSo = new SerializedObject(rig);
+            rigPlayerSo.FindProperty("playerController").objectReferenceValue = controller;
+            rigPlayerSo.ApplyModifiedPropertiesWithoutUndo();
+
+            // World-Space VR Cinema HUD with visionOS Glass UI + TextMeshPro SDF + BoxColliders for Quest controller rays!
+            TMP_FontAsset sdfFont = EnsureTmpSdfFont();
+            BuildWorldSpaceHud(controller, depthEstimator, beachEnv, cam, sdfFont);
+
+            // World-Space In-App Browser Toolbar + VR QWERTY Keyboard (shown when Browser Mode is active)
+            var browserHudGo = new GameObject("BrowserHUD_Root");
+            var browserHud = browserHudGo.AddComponent<BrowserHudController>();
+            var browserHudSo = new SerializedObject(browserHud);
+            browserHudSo.FindProperty("playerController").objectReferenceValue = controller;
+            browserHudSo.FindProperty("worldCamera").objectReferenceValue = cam;
+            browserHudSo.FindProperty("visionOsGlassShader").objectReferenceValue = Shader.Find(VisionOsGlassStyle.ShaderName);
+            browserHudSo.FindProperty("uiFontAsset").objectReferenceValue = sdfFont;
+            browserHudSo.ApplyModifiedPropertiesWithoutUndo();
 
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
@@ -278,107 +372,246 @@ namespace Quest2DTo3D.Editor
 
         private static void WireOnnxModels(DepthEstimator estimator)
         {
+            ModelAsset m128x64 = EnsureFloat16SentisAsset("midas_128x64");
             ModelAsset m160x96 = EnsureFloat16SentisAsset("midas_160x96");
             ModelAsset m224x128 = EnsureFloat16SentisAsset("midas_224x128");
-            ModelAsset dav2 = EnsureFloat16SentisAsset("dav2_224x126");
 
             var so = new SerializedObject(estimator);
+            if (m128x64 != null) so.FindProperty("midas128x64Model").objectReferenceValue = m128x64;
             if (m160x96 != null) so.FindProperty("midas160x96Model").objectReferenceValue = m160x96;
             if (m224x128 != null) so.FindProperty("midas224x128Model").objectReferenceValue = m224x128;
-            if (dav2 != null) so.FindProperty("dav2_224x126Model").objectReferenceValue = dav2;
+            so.FindProperty("backendMode").enumValueIndex = (int)DepthBackendMode.NativeLiteRT_WithFallback;
+            so.FindProperty("activePreset").enumValueIndex = (int)DepthModelPreset.MiDaS160x96_Turbo;
             so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static Material EnsureGlassMaterialAsset(
+            string fileName,
+            Shader glassShader,
+            float width,
+            float height,
+            float cornerRadius,
+            float borderPx = 1.6f,
+            float rimIntensity = 0.58f,
+            float sheenIntensity = 0.22f,
+            float frostAmount = 0.018f,
+            float innerGlow = 0.14f)
+        {
+            if (glassShader == null)
+                return null;
+
+            Directory.CreateDirectory(Path.Combine(Application.dataPath, "Materials", "GlassUI"));
+            string assetPath = $"{GlassMaterialDir}/{fileName}.mat";
+            Material mat = AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+            if (mat == null)
+            {
+                mat = new Material(glassShader);
+                AssetDatabase.CreateAsset(mat, assetPath);
+            }
+            else if (mat.shader != glassShader)
+            {
+                mat.shader = glassShader;
+            }
+
+            VisionOsGlassStyle.ConfigureMaterial(mat, width, height, cornerRadius, borderPx, rimIntensity, sheenIntensity, frostAmount, innerGlow);
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        private static TMP_FontAsset EnsureTmpSdfFont()
+        {
+            const string tmpSettingsPath = "Assets/TextMesh Pro/Resources/TMP Settings.asset";
+            const string tmpFontPath = "Assets/TextMesh Pro/Resources/Fonts & Materials/LiberationSans SDF.asset";
+
+            if (!File.Exists(Path.Combine(Directory.GetCurrentDirectory(), tmpSettingsPath)) ||
+                !File.Exists(Path.Combine(Directory.GetCurrentDirectory(), tmpFontPath)))
+            {
+                string pkgPath = Path.GetFullPath("Packages/com.unity.ugui/Package Resources/TMP Essential Resources.unitypackage");
+                if (File.Exists(pkgPath))
+                {
+                    Debug.Log($"[QuestProjectSetup] Importing TMP Essential Resources for crisp SDF VR text: {pkgPath}");
+                    AssetDatabase.ImportPackage(pkgPath, interactive: false);
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                }
+                else
+                {
+                    Debug.LogWarning($"[QuestProjectSetup] TMP Essential Resources package not found at: {pkgPath}");
+                }
+            }
+
+            TMP_FontAsset font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(tmpFontPath);
+            if (font == null)
+                font = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
+            if (font == null && TMP_Settings.instance != null)
+                font = TMP_Settings.defaultFontAsset;
+            return font;
         }
 
         private static void BuildWorldSpaceHud(
             Quest2DTo3DPlayerController playerController,
             DepthEstimator depthEstimator,
-            Camera worldCamera)
+            BeachEnvironmentController beachEnvironment,
+            Camera worldCamera,
+            TMP_FontAsset uiFont)
         {
-            Font uiFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            Shader glassShader = Shader.Find(VisionOsGlassStyle.ShaderName);
+
+            Material deckMat = EnsureGlassMaterialAsset("GlassDeck", glassShader, 1180f, 414f, 34f, 2.0f, 0.65f, 0.24f, 0.018f, 0.16f);
+            Material statusCapsuleMat = EnsureGlassMaterialAsset("GlassStatusCapsule", glassShader, 1116f, 40f, 20f, 1.3f, 0.42f, 0.14f, 0.012f, 0.09f);
+            Material pillButtonMat = EnsureGlassMaterialAsset("GlassPillButton", glassShader, 136f, 50f, 25f, 1.6f, 0.60f, 0.22f, 0.016f, 0.14f);
+            Material compactPillMat = EnsureGlassMaterialAsset("GlassCompactPill", glassShader, 104f, 36f, 18f, 1.5f, 0.58f, 0.20f, 0.014f, 0.12f);
+            Material sliderTrackMat = EnsureGlassMaterialAsset("GlassSliderTrack", glassShader, 460f, 14f, 7f, 1.1f, 0.38f, 0.10f, 0.008f, 0.06f);
+            Material sliderFillMat = EnsureGlassMaterialAsset("GlassSliderFill", glassShader, 460f, 14f, 7f, 0.9f, 0.55f, 0.25f, 0.006f, 0.18f);
+            Material sliderKnobMat = EnsureGlassMaterialAsset("GlassSliderKnob", glassShader, 28f, 28f, 14f, 1.4f, 0.80f, 0.30f, 0.005f, 0.22f);
 
             var canvasGo = new GameObject("CinemaHUD_Canvas");
-            canvasGo.transform.position = new Vector3(0f, 0.88f, 2.35f);
-            canvasGo.transform.rotation = Quaternion.Euler(16f, 0f, 0f);
-            canvasGo.transform.localScale = Vector3.one * 0.0018f;
+            canvasGo.transform.position = new Vector3(0f, 0.70f, 2.12f);
+            canvasGo.transform.rotation = Quaternion.Euler(18f, 0f, 0f);
+            canvasGo.transform.localScale = Vector3.one * 0.00165f;
 
             var canvas = canvasGo.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.WorldSpace;
             canvas.worldCamera = worldCamera;
-            canvasGo.AddComponent<CanvasScaler>();
+            var scaler = canvasGo.AddComponent<CanvasScaler>();
+            scaler.dynamicPixelsPerUnit = 1f;
+            scaler.referencePixelsPerUnit = 100f;
             canvasGo.AddComponent<GraphicRaycaster>();
 
             var canvasRt = canvasGo.GetComponent<RectTransform>();
-            canvasRt.sizeDelta = new Vector2(960f, 300f);
+            canvasRt.sizeDelta = new Vector2(1180f, 414f);
 
             var bg = canvasGo.AddComponent<Image>();
-            bg.color = new Color(0.08f, 0.10f, 0.14f, 0.92f);
+            bg.color = VisionOsGlassStyle.PanelGlassBg;
+            bg.material = deckMat;
 
             var hud = canvasGo.AddComponent<CinemaHudController>();
 
-            // Status bar
-            var statusLabel = CreateText("StatusLabel", canvasGo.transform, uiFont,
-                "Quest 2D-to-3D  |  Live 2D Demo  |  MiDaS Small", 24,
-                new Vector2(0f, 118f), new Vector2(900f, 38f), TextAnchor.MiddleCenter);
+            // Recessed visionOS translucent status capsule
+            var statusCapsule = new GameObject("StatusCapsule");
+            statusCapsule.transform.SetParent(canvasGo.transform, false);
+            var statusCapRt = statusCapsule.AddComponent<RectTransform>();
+            statusCapRt.anchoredPosition = new Vector2(0f, 166f);
+            statusCapRt.sizeDelta = new Vector2(1116f, 40f);
+            var statusCapImg = statusCapsule.AddComponent<Image>();
+            statusCapImg.color = VisionOsGlassStyle.StatusCapsuleBg;
+            statusCapImg.material = statusCapsuleMat;
 
-            // Top row buttons (with BoxColliders so Quest laser rays hit them!)
+            var statusLabel = CreateText("StatusLabel", statusCapsule.transform, uiFont,
+                "Quest 2D-to-3D  |  1440p Spatial Cinema  |  MiDaS HD", 22f,
+                Vector2.zero, new Vector2(1080f, 36f), TextAlignmentOptions.Center);
+
+            // Top row visionOS glass pill buttons (8 evenly spaced capsules with BoxColliders)
             var playBtn = CreateButton("PlayPauseButton", canvasGo.transform, uiFont, "Play / Pause",
-                new Vector2(-340f, 56f), new Vector2(205f, 52f), out _);
+                new Vector2(-497f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillNeutralBg, out _);
             var nextBtn = CreateButton("NextVideoButton", canvasGo.transform, uiFont, "Source: Demo",
-                new Vector2(-115f, 56f), new Vector2(215f, 52f), out var sourceLabel);
+                new Vector2(-355f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillNeutralBg, out var sourceLabel);
+            var browserBtn = CreateButton("BrowserButton", canvasGo.transform, uiFont, "Web Browser",
+                new Vector2(-213f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillActiveBlueBg, out var browserLabel);
             var modeBtn = CreateButton("ViewModeButton", canvasGo.transform, uiFont, "Mode: VR 3D",
-                new Vector2(115f, 56f), new Vector2(215f, 52f), out var modeLabel);
+                new Vector2(-71f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillNeutralBg, out var modeLabel);
             var modelBtn = CreateButton("ModelSwitchButton", canvasGo.transform, uiFont, "Model: MiDaS",
-                new Vector2(340f, 56f), new Vector2(215f, 52f), out var modelLabel);
+                new Vector2(71f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillNeutralBg, out var modelLabel);
+            var autoConvBtn = CreateButton("AutoConvergenceButton", canvasGo.transform, uiFont, "Auto Conv: ON",
+                new Vector2(213f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillActiveTealBg, out var autoConvLabel);
+            var autoDepthBtn = CreateButton("AutoDepthButton", canvasGo.transform, uiFont, "Auto Depth: ON",
+                new Vector2(355f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillActiveTealBg, out var autoDepthLabel);
+            var handheldBtn = CreateButton("HandheldSmoothingButton", canvasGo.transform, uiFont, "Handheld: ON",
+                new Vector2(497f, 102f), new Vector2(136f, 50f), pillButtonMat, VisionOsGlassStyle.PillActiveTealBg, out var handheldLabel);
 
-            // Sliders (with BoxColliders for smooth trigger drag!)
+            // Subtle frosted hairline divider separating action pills from precision sliders
+            var divider = new GameObject("GlassDivider");
+            divider.transform.SetParent(canvasGo.transform, false);
+            var divRt = divider.AddComponent<RectTransform>();
+            divRt.anchoredPosition = new Vector2(0f, 64f);
+            divRt.sizeDelta = new Vector2(1108f, 2f);
+            divider.AddComponent<Image>().color = VisionOsGlassStyle.DividerLineColor;
+
+            // Sliders (5 sleek visionOS glass rows with BoxColliders for smooth trigger drag!)
             var depthSlider = CreateLabeledSlider("DepthStrengthSlider", canvasGo.transform, uiFont, "3D Depth Strength",
-                new Vector2(0f, -12f), 0f, 0.06f, 0.032f, out var depthValLabel);
+                new Vector2(0f, 32f), 0f, 0.06f, 0.032f, sliderTrackMat, sliderFillMat, sliderKnobMat, out var depthValLabel);
             var convSlider = CreateLabeledSlider("ConvergenceSlider", canvasGo.transform, uiFont, "Convergence",
-                new Vector2(0f, -66f), 0f, 1f, 0.5f, out var convValLabel);
+                new Vector2(0f, -12f), 0f, 1f, 0.5f, sliderTrackMat, sliderFillMat, sliderKnobMat, out var convValLabel);
             var smoothSlider = CreateLabeledSlider("SmoothingSlider", canvasGo.transform, uiFont, "Temporal Smoothing",
-                new Vector2(0f, -120f), 0.05f, 1f, 0.25f, out var smoothValLabel);
+                new Vector2(0f, -56f), 0.05f, 1f, 0.25f, sliderTrackMat, sliderFillMat, sliderKnobMat, out var smoothValLabel);
+            var curveSlider = CreateLabeledSlider("ScreenCurveSlider", canvasGo.transform, uiFont, "Screen Curve",
+                new Vector2(0f, -100f), 0f, 1f, 0.0f, sliderTrackMat, sliderFillMat, sliderKnobMat, out var curveValLabel);
+            var distSlider = CreateLabeledSlider("ScreenDistanceSlider", canvasGo.transform, uiFont, "Screen Distance",
+                new Vector2(0f, -144f), 1.5f, 40.0f, 4.5f, sliderTrackMat, sliderFillMat, sliderKnobMat, out var distValLabel);
+
+            // Right-side visionOS quick-toggle pills (Time of Day, Beach/Dark, Curved/Flat, Reset Distance/Pose)
+            var timeOfDayBtn = CreateButton("TimeOfDayButton", canvasGo.transform, uiFont, "Day",
+                new Vector2(506f, -12f), new Vector2(104f, 36f), compactPillMat, VisionOsGlassStyle.PillAmberBg, out var timeOfDayLabel);
+            var envToggleBtn = CreateButton("EnvironmentToggleButton", canvasGo.transform, uiFont, "Beach",
+                new Vector2(506f, -56f), new Vector2(104f, 36f), compactPillMat, VisionOsGlassStyle.PillActiveTealBg, out var envToggleLabel);
+            var flatToggleBtn = CreateButton("ScreenFlatToggleButton", canvasGo.transform, uiFont, "Curved",
+                new Vector2(506f, -100f), new Vector2(104f, 36f), compactPillMat, VisionOsGlassStyle.PillNeutralBg, out var flatToggleLabel);
+            var screenResetBtn = CreateButton("ScreenResetButton", canvasGo.transform, uiFont, "Reset",
+                new Vector2(506f, -144f), new Vector2(104f, 36f), compactPillMat, VisionOsGlassStyle.PillInactiveDarkBg, out _);
 
             var hudSo = new SerializedObject(hud);
             hudSo.FindProperty("playerController").objectReferenceValue = playerController;
             hudSo.FindProperty("depthEstimator").objectReferenceValue = depthEstimator;
+            hudSo.FindProperty("beachEnvironment").objectReferenceValue = beachEnvironment;
             hudSo.FindProperty("playPauseButton").objectReferenceValue = playBtn;
             hudSo.FindProperty("nextVideoButton").objectReferenceValue = nextBtn;
+            hudSo.FindProperty("browserButton").objectReferenceValue = browserBtn;
             hudSo.FindProperty("viewModeButton").objectReferenceValue = modeBtn;
             hudSo.FindProperty("modelSwitchButton").objectReferenceValue = modelBtn;
+            hudSo.FindProperty("autoConvergenceButton").objectReferenceValue = autoConvBtn;
+            hudSo.FindProperty("autoDepthButton").objectReferenceValue = autoDepthBtn;
+            hudSo.FindProperty("handheldSmoothingButton").objectReferenceValue = handheldBtn;
+            hudSo.FindProperty("timeOfDayButton").objectReferenceValue = timeOfDayBtn;
+            hudSo.FindProperty("environmentToggleButton").objectReferenceValue = envToggleBtn;
+            hudSo.FindProperty("screenFlatToggleButton").objectReferenceValue = flatToggleBtn;
+            hudSo.FindProperty("screenResetButton").objectReferenceValue = screenResetBtn;
             hudSo.FindProperty("depthStrengthSlider").objectReferenceValue = depthSlider;
             hudSo.FindProperty("convergenceSlider").objectReferenceValue = convSlider;
             hudSo.FindProperty("smoothingSlider").objectReferenceValue = smoothSlider;
+            hudSo.FindProperty("screenCurveSlider").objectReferenceValue = curveSlider;
+            hudSo.FindProperty("screenDistanceSlider").objectReferenceValue = distSlider;
             hudSo.FindProperty("statusLabel").objectReferenceValue = statusLabel;
             hudSo.FindProperty("depthValueLabel").objectReferenceValue = depthValLabel;
             hudSo.FindProperty("convergenceValueLabel").objectReferenceValue = convValLabel;
             hudSo.FindProperty("smoothingValueLabel").objectReferenceValue = smoothValLabel;
+            hudSo.FindProperty("screenCurveValueLabel").objectReferenceValue = curveValLabel;
+            hudSo.FindProperty("screenDistanceValueLabel").objectReferenceValue = distValLabel;
             hudSo.FindProperty("viewModeLabel").objectReferenceValue = modeLabel;
             hudSo.FindProperty("modelSwitchLabel").objectReferenceValue = modelLabel;
             hudSo.FindProperty("sourceLabel").objectReferenceValue = sourceLabel;
+            hudSo.FindProperty("browserButtonLabel").objectReferenceValue = browserLabel;
+            hudSo.FindProperty("autoConvergenceLabel").objectReferenceValue = autoConvLabel;
+            hudSo.FindProperty("autoDepthLabel").objectReferenceValue = autoDepthLabel;
+            hudSo.FindProperty("handheldSmoothingLabel").objectReferenceValue = handheldLabel;
+            hudSo.FindProperty("timeOfDayLabel").objectReferenceValue = timeOfDayLabel;
+            hudSo.FindProperty("environmentToggleLabel").objectReferenceValue = envToggleLabel;
+            hudSo.FindProperty("screenFlatToggleLabel").objectReferenceValue = flatToggleLabel;
             hudSo.ApplyModifiedPropertiesWithoutUndo();
         }
 
-        private static Text CreateText(string name, Transform parent, Font font, string text, int fontSize,
-            Vector2 anchoredPos, Vector2 size, TextAnchor align)
+        private static TMP_Text CreateText(string name, Transform parent, TMP_FontAsset font, string text, float fontSize,
+            Vector2 anchoredPos, Vector2 size, TextAlignmentOptions align)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var rt = go.AddComponent<RectTransform>();
             rt.anchoredPosition = anchoredPos;
             rt.sizeDelta = size;
-            var uiText = go.AddComponent<Text>();
-            uiText.font = font;
+            var uiText = go.AddComponent<TextMeshProUGUI>();
+            if (font != null)
+                uiText.font = font;
             uiText.text = text;
             uiText.fontSize = fontSize;
             uiText.alignment = align;
-            uiText.color = new Color(0.95f, 0.97f, 1.0f, 1f);
-            uiText.horizontalOverflow = HorizontalWrapMode.Overflow;
-            uiText.verticalOverflow = VerticalWrapMode.Overflow;
+            uiText.color = VisionOsGlassStyle.PrimaryTextColor;
+            uiText.textWrappingMode = TextWrappingModes.NoWrap;
+            uiText.overflowMode = TextOverflowModes.Overflow;
+            uiText.extraPadding = true;
+            uiText.raycastTarget = false;
             return uiText;
         }
 
-        private static Button CreateButton(string name, Transform parent, Font font, string label,
-            Vector2 anchoredPos, Vector2 size, out Text labelText)
+        private static Button CreateButton(string name, Transform parent, TMP_FontAsset font, string label,
+            Vector2 anchoredPos, Vector2 size, Material glassMaterial, Color bgColor, out TMP_Text labelText)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -387,7 +620,8 @@ namespace Quest2DTo3D.Editor
             rt.sizeDelta = size;
 
             var img = go.AddComponent<Image>();
-            img.color = new Color(0.18f, 0.28f, 0.44f, 1f);
+            img.color = bgColor;
+            img.material = glassMaterial;
 
             var btn = go.AddComponent<Button>();
             btn.targetGraphic = img;
@@ -395,25 +629,27 @@ namespace Quest2DTo3D.Editor
             var col = go.AddComponent<BoxCollider>();
             col.size = new Vector3(size.x, size.y, 6f);
 
-            labelText = CreateText("Label", go.transform, font, label, 20, Vector2.zero, size, TextAnchor.MiddleCenter);
+            labelText = CreateText("Label", go.transform, font, label, 18f, Vector2.zero, size, TextAlignmentOptions.Center);
             return btn;
         }
 
-        private static Slider CreateLabeledSlider(string name, Transform parent, Font font, string title,
-            Vector2 anchoredPos, float min, float max, float initial, out Text valueText)
+        private static Slider CreateLabeledSlider(string name, Transform parent, TMP_FontAsset font, string title,
+            Vector2 anchoredPos, float min, float max, float initial,
+            Material trackMat, Material fillMat, Material knobMat, out TMP_Text valueText)
         {
             var row = new GameObject(name + "_Row");
             row.transform.SetParent(parent, false);
             var rowRt = row.AddComponent<RectTransform>();
             rowRt.anchoredPosition = anchoredPos;
-            rowRt.sizeDelta = new Vector2(880f, 44f);
+            rowRt.sizeDelta = new Vector2(880f, 42f);
 
-            CreateText("Title", row.transform, font, title, 21, new Vector2(-300f, 0f), new Vector2(250f, 38f), TextAnchor.MiddleLeft);
+            var titleText = CreateText("Title", row.transform, font, title, 20f, new Vector2(-315f, 0f), new Vector2(240f, 36f), TextAlignmentOptions.MidlineLeft);
+            titleText.color = VisionOsGlassStyle.SecondaryTextColor;
 
             var sliderGo = new GameObject(name);
             sliderGo.transform.SetParent(row.transform, false);
             var sliderRt = sliderGo.AddComponent<RectTransform>();
-            sliderRt.anchoredPosition = new Vector2(30f, 0f);
+            sliderRt.anchoredPosition = new Vector2(20f, 0f);
             sliderRt.sizeDelta = new Vector2(460f, 34f);
 
             // Collider for Quest VR controller ray drag
@@ -423,23 +659,27 @@ namespace Quest2DTo3D.Editor
             var bgGo = new GameObject("Background");
             bgGo.transform.SetParent(sliderGo.transform, false);
             var bgRt = bgGo.AddComponent<RectTransform>();
-            bgRt.anchorMin = new Vector2(0f, 0.3f);
-            bgRt.anchorMax = new Vector2(1f, 0.7f);
+            bgRt.anchorMin = new Vector2(0f, 0.29f);
+            bgRt.anchorMax = new Vector2(1f, 0.71f);
             bgRt.sizeDelta = Vector2.zero;
-            bgGo.AddComponent<Image>().color = new Color(0.24f, 0.28f, 0.36f, 1f);
+            var bgImg = bgGo.AddComponent<Image>();
+            bgImg.color = VisionOsGlassStyle.SliderTrackBg;
+            bgImg.material = trackMat;
 
             var fillArea = new GameObject("Fill Area");
             fillArea.transform.SetParent(sliderGo.transform, false);
             var fillAreaRt = fillArea.AddComponent<RectTransform>();
-            fillAreaRt.anchorMin = new Vector2(0f, 0.3f);
-            fillAreaRt.anchorMax = new Vector2(1f, 0.7f);
+            fillAreaRt.anchorMin = new Vector2(0f, 0.29f);
+            fillAreaRt.anchorMax = new Vector2(1f, 0.71f);
             fillAreaRt.sizeDelta = Vector2.zero;
 
             var fill = new GameObject("Fill");
             fill.transform.SetParent(fillArea.transform, false);
             var fillRt = fill.AddComponent<RectTransform>();
             fillRt.sizeDelta = Vector2.zero;
-            fill.AddComponent<Image>().color = new Color(0.24f, 0.66f, 1.0f, 1f);
+            var fillImg = fill.AddComponent<Image>();
+            fillImg.color = VisionOsGlassStyle.SliderFillBg;
+            fillImg.material = fillMat;
 
             var handleArea = new GameObject("Handle Slide Area");
             handleArea.transform.SetParent(sliderGo.transform, false);
@@ -451,9 +691,10 @@ namespace Quest2DTo3D.Editor
             var handle = new GameObject("Handle");
             handle.transform.SetParent(handleArea.transform, false);
             var handleRt = handle.AddComponent<RectTransform>();
-            handleRt.sizeDelta = new Vector2(24f, 28f);
+            handleRt.sizeDelta = new Vector2(28f, 28f);
             var handleImg = handle.AddComponent<Image>();
-            handleImg.color = Color.white;
+            handleImg.color = VisionOsGlassStyle.SliderKnobBg;
+            handleImg.material = knobMat;
 
             var slider = sliderGo.AddComponent<Slider>();
             slider.fillRect = fillRt;
@@ -463,8 +704,8 @@ namespace Quest2DTo3D.Editor
             slider.maxValue = max;
             slider.value = initial;
 
-            valueText = CreateText("Value", row.transform, font, $"{initial:F2}", 21,
-                new Vector2(355f, 0f), new Vector2(110f, 38f), TextAnchor.MiddleRight);
+            valueText = CreateText("Value", row.transform, font, $"{initial:F2}", 20f,
+                new Vector2(362f, 0f), new Vector2(140f, 36f), TextAlignmentOptions.MidlineRight);
 
             return slider;
         }

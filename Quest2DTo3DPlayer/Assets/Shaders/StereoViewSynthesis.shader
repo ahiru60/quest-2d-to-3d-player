@@ -4,20 +4,26 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
     {
         _MainTex ("2D Video RGB", 2D) = "black" {}
         _DepthTex ("Smoothed Depth (Near=1, Far=0)", 2D) = "gray" {}
-        _DepthStrength ("3D Disparity Strength", Range(0.0, 0.08)) = 0.025
+        _DepthStrength ("3D Disparity Strength", Range(0.0, 0.08)) = 0.032
         _Convergence ("Zero-Parallax Convergence", Range(0.0, 1.0)) = 0.5
-        _RaymarchSteps ("Epipolar Raymarch Steps", Range(1, 8)) = 4
+        _RaymarchSteps ("Epipolar Raymarch Steps", Range(1, 8)) = 6
+        _Sharpness ("Contrast Adaptive Sharpening", Range(0.0, 1.0)) = 0.18
         [KeywordEnum(VR_Stereo, SBS_Preview, Depth_Debug, Anaglyph_Preview)] _ViewMode ("View Mode", Float) = 0
         _InvertDepth ("Invert Depth", Float) = 0
+        _CornerRadius ("Rounded Corner Radius", Range(0.0, 0.25)) = 0.052
+        _ScreenAspect ("Screen Aspect Ratio (W/H)", Float) = 1.7778
+        _BezelWidth ("Subtle Glass Rim Width", Range(0.0, 0.015)) = 0.0
+        _BezelColor ("Subtle Rim Tint", Color) = (0.72, 0.80, 0.92, 0.0)
+        _ScreenGlow ("Screen Highlight Glow (HDR)", Range(0.0, 0.8)) = 0.24
     }
 
     SubShader
     {
         Tags
         {
-            "RenderType" = "Opaque"
+            "RenderType" = "TransparentCutout"
             "RenderPipeline" = "UniversalPipeline"
-            "Queue" = "Geometry"
+            "Queue" = "AlphaTest"
         }
 
         Pass
@@ -26,6 +32,7 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
             Tags { "LightMode" = "UniversalForward" }
             Cull Back
             ZWrite On
+            AlphaToMask On
 
             HLSLPROGRAM
             #pragma vertex Vert
@@ -51,17 +58,25 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
+            float4 _MainTex_TexelSize;
 
             TEXTURE2D(_DepthTex);
             SAMPLER(sampler_DepthTex);
+            float4 _DepthTex_TexelSize;
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _MainTex_ST;
+                float4 _BezelColor;
                 float _DepthStrength;
                 float _Convergence;
                 float _RaymarchSteps;
+                float _Sharpness;
                 float _ViewMode;
                 float _InvertDepth;
+                float _CornerRadius;
+                float _ScreenAspect;
+                float _BezelWidth;
+                float _ScreenGlow;
             CBUFFER_END
 
             Varyings Vert(Attributes IN)
@@ -74,44 +89,124 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
                 return OUT;
             }
 
+            // Analytical aspect-corrected rounded rectangle SDF in normalized height space
+            inline float ComputeRoundedScreenSDF(float2 uv)
+            {
+                float aspect = max(_ScreenAspect, 0.25);
+                float2 halfExtents = float2(aspect * 0.5, 0.5);
+                float2 p = (uv - 0.5) * float2(aspect, 1.0);
+                float r = clamp(_CornerRadius, 0.0, min(halfExtents.x, halfExtents.y) * 0.95);
+                float2 q = abs(p) - (halfExtents - r);
+                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            }
+
+            // Lightweight 5-tap Contrast Adaptive Sharpening (CAS) with explicit screen-space derivatives
+            // and minification taper so minified VR video never amplifies aliasing or shimmer.
+            inline float3 SampleSharpenedMain(float2 uv, float2 ddxUv, float2 ddyUv, float strength)
+            {
+                float3 c = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, uv, ddxUv, ddyUv).rgb;
+                if (strength <= 0.001)
+                    return c;
+
+                // Measure screen-space texel footprint; taper sharpening down when minified (>1.25 video texels/pixel)
+                float2 texelsPerPixel = max(abs(ddxUv), abs(ddyUv)) * _MainTex_TexelSize.zw;
+                float minification = max(texelsPerPixel.x, texelsPerPixel.y);
+                float effectiveStrength = strength * (1.0 - smoothstep(1.15, 2.20, minification));
+                if (effectiveStrength <= 0.005)
+                    return c;
+
+                float2 ts = _MainTex_TexelSize.xy;
+                float3 n = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, saturate(uv + float2(0.0, ts.y)), ddxUv, ddyUv).rgb;
+                float3 s = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, saturate(uv - float2(0.0, ts.y)), ddxUv, ddyUv).rgb;
+                float3 e = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, saturate(uv + float2(ts.x, 0.0)), ddxUv, ddyUv).rgb;
+                float3 w = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, saturate(uv - float2(ts.x, 0.0)), ddxUv, ddyUv).rgb;
+
+                float3 minRgb = min(c, min(min(n, s), min(e, w)));
+                float3 maxRgb = max(c, max(max(n, s), max(e, w)));
+
+                float3 amp = saturate(min(minRgb, 1.0 - maxRgb) * rcp(max(maxRgb, 0.0001)));
+                amp = sqrt(amp);
+                float peak = -rcp(lerp(8.0, 5.0, saturate(effectiveStrength)));
+                float3 weight = amp * peak;
+
+                float3 sharpened = (c + (n + s + e + w) * weight) * rcp(1.0 + 4.0 * weight);
+                return saturate(sharpened);
+            }
+
             inline float SampleNormalizedDepth(float2 uv)
             {
                 float d = SAMPLE_TEXTURE2D(_DepthTex, sampler_DepthTex, saturate(uv)).r;
                 return _InvertDepth > 0.5 ? (1.0 - d) : d;
             }
 
-            // Multi-step epipolar depth-aware backward warp to minimize disocclusion tearing
-            float3 SynthesizeEyeColor(float2 baseUv, float eyeSign)
+            // Edge-preserving anti-aliased depth filter (fast 3-tap horizontal on mobile Quest, 5-tap 2D on PC)
+            inline float SampleAntiAliasedDepth(float2 uv)
             {
-                // eyeSign: -1.0 for Left Eye, +1.0 for Right Eye
-                int steps = clamp((int)_RaymarchSteps, 1, 8);
+                float2 dt = _DepthTex_TexelSize.xy * 0.90;
+                float dC = SampleNormalizedDepth(uv);
+                float dL = SampleNormalizedDepth(uv - float2(dt.x, 0.0));
+                float dR = SampleNormalizedDepth(uv + float2(dt.x, 0.0));
+
+                float wL = exp(-abs(dL - dC) * 8.0);
+                float wR = exp(-abs(dR - dC) * 8.0);
+
+                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                    float num = dC * 1.6 + (dL * wL + dR * wR) * 0.65;
+                    float den = 1.6 + (wL + wR) * 0.65;
+                    return num / den;
+                #else
+                    float dU = SampleNormalizedDepth(uv + float2(0.0, dt.y));
+                    float dD = SampleNormalizedDepth(uv - float2(0.0, dt.y));
+                    float wU = exp(-abs(dU - dC) * 8.0);
+                    float wD = exp(-abs(dD - dC) * 8.0);
+
+                    float num = dC * 1.6 + (dL * wL + dR * wR + dU * wU + dD * wD) * 0.65;
+                    float den = 1.6 + (wL + wR + wU + wD) * 0.65;
+                    return num / den;
+                #endif
+            }
+
+            // Epipolar parallax raymarch with anti-aliased depth, explicit geometric UV gradients & smooth disocclusion fill
+            float3 SynthesizeEyeColor(float2 baseUv, float2 ddxUv, float2 ddyUv, float eyeSign)
+            {
+                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                    int steps = clamp((int)_RaymarchSteps, 1, 4);
+                #else
+                    int steps = clamp((int)_RaymarchSteps, 1, 8);
+                #endif
                 float maxShift = _DepthStrength * eyeSign;
 
-                // Iterative fixed-point refinement along the horizontal epipolar line:
-                // finds the source pixel whose depth projects cleanly onto baseUv.
                 float2 warpedUv = baseUv;
-                float bestDepth = SampleNormalizedDepth(baseUv);
+                float minBgDepth = SampleNormalizedDepth(baseUv);
 
                 [loop]
                 for (int i = 0; i < steps; i++)
                 {
                     float d = SampleNormalizedDepth(warpedUv);
+                    minBgDepth = min(minBgDepth, d);
                     float disparity = (d - _Convergence) * maxShift;
                     float2 candidateUv = float2(baseUv.x + disparity, baseUv.y);
-                    // Prefer foreground (higher depth) occluders to prevent background bleed
-                    float candDepth = SampleNormalizedDepth(candidateUv);
-                    warpedUv = lerp(warpedUv, candidateUv, 0.65);
-                    bestDepth = max(bestDepth, candDepth);
+                    warpedUv = lerp(warpedUv, candidateUv, 0.56);
                 }
 
-                // Final foreground-biased disparity sample
-                float finalDepth = SampleNormalizedDepth(warpedUv);
+                // Final 2D edge-preserving AA depth sample eliminates silhouette stair-stepping
+                float finalDepth = SampleAntiAliasedDepth(warpedUv);
                 float2 finalUv = float2(saturate(baseUv.x + (finalDepth - _Convergence) * maxShift), baseUv.y);
+                float3 rgb = SampleSharpenedMain(finalUv, ddxUv, ddyUv, _Sharpness * 0.65);
 
-                // Subtle edge vignette fade at horizontal screen borders to hide clamped edge pixels
-                float borderMask = smoothstep(0.0, 0.015, finalUv.x) * smoothstep(1.0, 0.985, finalUv.x);
-                float3 rgb = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, finalUv).rgb;
-                return rgb * lerp(0.85, 1.0, borderMask);
+                // Smooth background-side disocclusion fill (using smooth geometric derivatives!)
+                float depthJump = finalDepth - minBgDepth;
+                float disoccMask = smoothstep(0.12, 0.32, depthJump);
+                if (disoccMask > 0.01)
+                {
+                    float2 bgUv = float2(saturate(baseUv.x + (minBgDepth - _Convergence) * maxShift), baseUv.y);
+                    float3 bgRgb = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, bgUv, ddxUv, ddyUv).rgb;
+                    rgb = lerp(rgb, bgRgb, disoccMask * 0.58);
+                }
+
+                // Subtle edge vignette fade at horizontal borders to hide clamped pixels
+                float borderMask = smoothstep(0.0, 0.014, finalUv.x) * smoothstep(1.0, 0.986, finalUv.x);
+                return rgb * lerp(0.88, 1.0, borderMask);
             }
 
             half4 Frag(Varyings IN) : SV_Target
@@ -119,42 +214,162 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
 
                 float2 uv = IN.uv;
-                int mode = (int)round(_ViewMode);
+                // Capture smooth geometric screen-space derivatives BEFORE any branch or depth warp
+                float2 ddxUv = ddx(uv);
+                float2 ddyUv = ddy(uv);
 
-                // Mode 2: Depth Debug visualization
+                // Analytical fwidth() anti-aliased rounded cinema screen corners (4x MSAA AlphaToMask crisp!)
+                float sdf = ComputeRoundedScreenSDF(uv);
+                float aa = max(fwidth(sdf), 0.0005);
+                float cornerAlpha = 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, sdf);
+                clip(cornerAlpha - 0.005);
+
+                int mode = (int)round(_ViewMode);
+                float3 outRgb;
+
                 if (mode == 2)
                 {
-                    float d = SampleNormalizedDepth(uv);
-                    return half4(d, d, d, 1.0);
+                    // Mode 2: Anti-Aliased Depth Debug visualization
+                    float d = SampleAntiAliasedDepth(uv);
+                    outRgb = float3(d, d, d);
                 }
-
-                // Mode 1: Side-by-Side (SBS) Preview (Left half = Left eye, Right half = Right eye)
-                if (mode == 1)
+                else if (mode == 1)
                 {
+                    // Mode 1: Side-by-Side (SBS) Preview
                     bool isRightHalf = uv.x >= 0.5;
                     float2 sbsUv = float2(frac(uv.x * 2.0), uv.y);
+                    float2 sbsDdx = float2(ddxUv.x * 2.0, ddxUv.y);
+                    float2 sbsDdy = float2(ddyUv.x * 2.0, ddyUv.y);
                     float eyeSign = isRightHalf ? 1.0 : -1.0;
-                    return half4(SynthesizeEyeColor(sbsUv, eyeSign), 1.0);
+                    outRgb = SynthesizeEyeColor(sbsUv, sbsDdx, sbsDdy, eyeSign);
                 }
-
-                // Mode 3: Red/Cyan Anaglyph Preview for desktop testing without headset
-                if (mode == 3)
+                else if (mode == 3)
                 {
-                    float3 leftCol = SynthesizeEyeColor(uv, -1.0);
-                    float3 rightCol = SynthesizeEyeColor(uv, 1.0);
-                    return half4(leftCol.r, rightCol.g, rightCol.b, 1.0);
+                    // Mode 3: Red/Cyan Anaglyph Preview
+                    float3 leftCol = SynthesizeEyeColor(uv, ddxUv, ddyUv, -1.0);
+                    float3 rightCol = SynthesizeEyeColor(uv, ddxUv, ddyUv, 1.0);
+                    outRgb = float3(leftCol.r, rightCol.g, rightCol.b);
+                }
+                else if (mode == 4)
+                {
+                    // Mode 4: Native 3D Side-by-Side (SBS) VR playback
+                    #if defined(UNITY_STEREO_INSTANCING_ENABLED) || defined(UNITY_STEREO_MULTIVIEW_ENABLED)
+                        float2 eyeUv = (unity_StereoEyeIndex == 0)
+                            ? float2(uv.x * 0.5, uv.y)
+                            : float2(0.5 + uv.x * 0.5, uv.y);
+                    #else
+                        float2 eyeUv = float2(uv.x * 0.5, uv.y);
+                    #endif
+                    outRgb = SampleSharpenedMain(saturate(eyeUv), float2(ddxUv.x * 0.5, ddxUv.y), float2(ddyUv.x * 0.5, ddyUv.y), _Sharpness * 0.75);
+                }
+                else if (mode == 5)
+                {
+                    // Mode 5: Native 3D Over-Under / Top-Bottom (OU/TB) VR playback
+                    #if defined(UNITY_STEREO_INSTANCING_ENABLED) || defined(UNITY_STEREO_MULTIVIEW_ENABLED)
+                        float2 eyeUv = (unity_StereoEyeIndex == 0)
+                            ? float2(uv.x, 0.5 + uv.y * 0.5)
+                            : float2(uv.x, uv.y * 0.5);
+                    #else
+                        float2 eyeUv = float2(uv.x, 0.5 + uv.y * 0.5);
+                    #endif
+                    outRgb = SampleSharpenedMain(saturate(eyeUv), float2(ddxUv.x, ddxUv.y * 0.5), float2(ddyUv.x, ddyUv.y * 0.5), _Sharpness * 0.75);
+                }
+                else if (mode == 6)
+                {
+                    // Mode 6: Crisp Flat 2D Pass-Through with minification-safe CAS sharpening
+                    outRgb = SampleSharpenedMain(uv, ddxUv, ddyUv, _Sharpness);
+                }
+                else
+                {
+                    // Mode 0 (Default): Native Single-Pass Instanced Stereo VR (AI 2D-to-3D)
+                    #if defined(UNITY_STEREO_INSTANCING_ENABLED) || defined(UNITY_STEREO_MULTIVIEW_ENABLED)
+                        float vrEyeSign = (unity_StereoEyeIndex == 0) ? -1.0 : 1.0;
+                    #else
+                        float vrEyeSign = -1.0;
+                    #endif
+                    outRgb = SynthesizeEyeColor(uv, ddxUv, ddyUv, vrEyeSign);
                 }
 
-                // Mode 0 (Default): Native Meta Quest Single-Pass Instanced Stereo VR
-                // unity_StereoEyeIndex == 0 -> Left Eye (-1.0), 1 -> Right Eye (+1.0)
-                #if defined(UNITY_STEREO_INSTANCING_ENABLED) || defined(UNITY_STEREO_MULTIVIEW_ENABLED)
-                    float vrEyeSign = (unity_StereoEyeIndex == 0) ? -1.0 : 1.0;
-                #else
-                    // Single-camera Editor fallback: show Left eye
-                    float vrEyeSign = -1.0;
-                #endif
+                // Subtle self-luminous HDR highlight lift (drives soft optical Bloom on HDR while keeping SDR colors accurate!)
+                if (_ScreenGlow > 0.001)
+                {
+                    float3 brightPart = max(outRgb - 0.68, 0.0);
+                    outRgb += brightPart * _ScreenGlow;
+                }
 
-                return half4(SynthesizeEyeColor(uv, vrEyeSign), 1.0);
+                // Borderless rounded cinema screen (outline/bezel removed for clean frameless floating look)
+
+                return half4(outRgb, cornerAlpha);
+            }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode" = "DepthNormals" }
+            Cull Back
+            ZWrite On
+
+            HLSLPROGRAM
+            #pragma vertex DepthNormVert
+            #pragma fragment DepthNormFrag
+            #pragma multi_compile_instancing
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+            CBUFFER_START(UnityPerMaterial)
+                float4 _MainTex_ST;
+                float4 _BezelColor;
+                float _DepthStrength;
+                float _Convergence;
+                float _RaymarchSteps;
+                float _Sharpness;
+                float _ViewMode;
+                float _InvertDepth;
+                float _CornerRadius;
+                float _ScreenAspect;
+                float _BezelWidth;
+                float _ScreenGlow;
+            CBUFFER_END
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float3 normalOS : NORMAL;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 normalWS : TEXCOORD0;
+                float2 uv : TEXCOORD1;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            Varyings DepthNormVert(Attributes IN)
+            {
+                Varyings OUT;
+                UNITY_SETUP_INSTANCE_ID(IN);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
+                OUT.positionCS = TransformObjectToHClip(IN.positionOS.xyz);
+                OUT.normalWS = TransformObjectToWorldNormal(IN.normalOS);
+                OUT.uv = IN.uv;
+                return OUT;
+            }
+
+            half4 DepthNormFrag(Varyings IN) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
+                float aspect = max(_ScreenAspect, 0.25);
+                float2 halfExtents = float2(aspect * 0.5, 0.5);
+                float2 p = (IN.uv - 0.5) * float2(aspect, 1.0);
+                float r = clamp(_CornerRadius, 0.0, min(halfExtents.x, halfExtents.y) * 0.95);
+                float2 q = abs(p) - (halfExtents - r);
+                float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+                clip(-sdf);
+                return half4(NormalizeNormalPerPixel(IN.normalWS), 0.0);
             }
             ENDHLSL
         }

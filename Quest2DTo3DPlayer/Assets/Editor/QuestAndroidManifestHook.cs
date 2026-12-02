@@ -6,16 +6,28 @@ using UnityEngine;
 namespace Quest2DTo3D.Editor
 {
     /// <summary>
-    /// Injects Android 13+ (Meta Quest Horizon OS) video storage permissions into AndroidManifest.xml
-    /// so the app can browse and play .mp4/.mkv videos from /sdcard/Movies, /sdcard/Download, etc.
+    /// Injects Android 13+ (Meta Quest Horizon OS) video storage + network permissions into AndroidManifest.xml
+    /// and adds AndroidX Media3 (ExoPlayer) + NextLib FFmpeg/dav1d universal codec dependencies into build.gradle.
     /// </summary>
     public class QuestAndroidManifestHook : IPostGenerateGradleAndroidProject
     {
         public int callbackOrder => 99;
 
+        private const string Media3Version = "1.11.1";
+        private const string NextLibVersion = "1.11.1-0.19.0";
+        private const string WebKitVersion = "1.12.1";
+        private const string LiteRtVersion = "1.4.2";
+
         public void OnPostGenerateGradleAndroidProject(string path)
         {
-            string manifestPath = Path.Combine(path, "src", "main", "AndroidManifest.xml");
+            PatchAndroidManifest(path);
+            PatchUnityLibraryBuildGradle(path);
+            PatchLauncherNoCompress(path);
+        }
+
+        private static void PatchAndroidManifest(string unityLibraryPath)
+        {
+            string manifestPath = Path.Combine(unityLibraryPath, "src", "main", "AndroidManifest.xml");
             if (!File.Exists(manifestPath))
                 return;
 
@@ -29,9 +41,112 @@ namespace Quest2DTo3D.Editor
             const string androidNs = "http://schemas.android.com/apk/res/android";
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.READ_MEDIA_VIDEO");
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.READ_EXTERNAL_STORAGE");
+            EnsurePermission(doc, manifestNode, androidNs, "android.permission.INTERNET");
+            EnsurePermission(doc, manifestNode, androidNs, "android.permission.ACCESS_NETWORK_STATE");
+            EnsurePermission(doc, manifestNode, androidNs, "com.oculus.permission.HAND_TRACKING");
+            EnsureFeature(doc, manifestNode, androidNs, "oculus.software.handtracking", required: false);
+
+            // Allow in-app browser to load local LAN/HTTP pages & ensure hardware-accelerated WebView + Quest Hand Tracking V2
+            if (doc.SelectSingleNode("/manifest/application") is XmlElement appNode)
+            {
+                EnsureApplicationAttribute(doc, appNode, androidNs, "usesCleartextTraffic", "true");
+                EnsureApplicationAttribute(doc, appNode, androidNs, "hardwareAccelerated", "true");
+                EnsureMetaData(doc, appNode, androidNs, "com.oculus.handtracking.frequency", "HIGH");
+                EnsureMetaData(doc, appNode, androidNs, "com.oculus.handtracking.version", "V2.0");
+            }
 
             doc.Save(manifestPath);
-            Debug.Log("[QuestAndroidManifestHook] Injected READ_MEDIA_VIDEO & READ_EXTERNAL_STORAGE into AndroidManifest.xml.");
+            Debug.Log("[QuestAndroidManifestHook] Injected storage, network & WebView attributes into AndroidManifest.xml.");
+        }
+
+        private static void PatchUnityLibraryBuildGradle(string unityLibraryPath)
+        {
+            string gradlePath = Path.Combine(unityLibraryPath, "build.gradle");
+            if (!File.Exists(gradlePath))
+                return;
+
+            string gradle = File.ReadAllText(gradlePath);
+            const string marker = "// [Quest2DTo3D Universal Media3 + FFmpeg Decoders]";
+            if (gradle.Contains(marker))
+                return;
+
+            string media3Deps =
+                $"\n    {marker}\n" +
+                $"    implementation 'androidx.media3:media3-exoplayer:{Media3Version}'\n" +
+                $"    implementation 'androidx.media3:media3-exoplayer-dash:{Media3Version}'\n" +
+                $"    implementation 'androidx.media3:media3-exoplayer-hls:{Media3Version}'\n" +
+                $"    implementation 'androidx.media3:media3-exoplayer-rtsp:{Media3Version}'\n" +
+                $"    implementation 'androidx.media3:media3-exoplayer-smoothstreaming:{Media3Version}'\n" +
+                $"    implementation 'androidx.media3:media3-extractor:{Media3Version}'\n" +
+                $"    implementation 'androidx.media3:media3-common:{Media3Version}'\n" +
+                $"    implementation 'io.github.anilbeesetti:nextlib-media3ext:{NextLibVersion}'\n" +
+                $"    implementation 'androidx.webkit:webkit:{WebKitVersion}'\n" +
+                $"    // Real-time Adreno OpenCL GPU FP16 depth inference (LiteRT)\n" +
+                $"    implementation 'com.google.ai.edge.litert:litert:{LiteRtVersion}'\n" +
+                $"    implementation 'com.google.ai.edge.litert:litert-gpu:{LiteRtVersion}'\n" +
+                $"    implementation 'com.google.ai.edge.litert:litert-gpu-api:{LiteRtVersion}'\n";
+
+            int depIdx = gradle.IndexOf("dependencies {");
+            if (depIdx >= 0)
+            {
+                int insertPos = gradle.IndexOf('{', depIdx) + 1;
+                gradle = gradle.Insert(insertPos, media3Deps);
+            }
+            else
+            {
+                gradle += "\ndependencies {" + media3Deps + "}\n";
+            }
+
+            // Ensure no duplicate .so conflicts between Unity, OpenXR, NextLib FFmpeg, and LiteRT
+            if (!gradle.Contains("pickFirsts"))
+            {
+                int jniLibsIdx = gradle.IndexOf("jniLibs {");
+                if (jniLibsIdx >= 0)
+                {
+                    int insertPos = gradle.IndexOf('{', jniLibsIdx) + 1;
+                    gradle = gradle.Insert(insertPos, "\n            pickFirsts += ['**/libc++_shared.so', '**/libswresample.so', '**/libavutil.so', '**/libtensorflowlite_jni.so', '**/libtensorflowlite_gpu_jni.so']");
+                }
+            }
+
+            // Keep .tflite models uncompressed in APK assets for zero-copy mmap via AssetFileDescriptor.openFd()
+            if (!gradle.Contains("'.tflite'") && !gradle.Contains("\".tflite\""))
+            {
+                int noCompIdx = gradle.IndexOf("noCompress");
+                if (noCompIdx >= 0)
+                {
+                    int lineEnd = gradle.IndexOf('\n', noCompIdx);
+                    if (lineEnd > noCompIdx)
+                    {
+                        gradle = gradle.Insert(lineEnd, "\n        noCompress += ['.tflite', 'tflite', '.lite']");
+                    }
+                }
+            }
+
+            File.WriteAllText(gradlePath, gradle);
+            Debug.Log($"[QuestAndroidManifestHook] Injected Media3 {Media3Version} + NextLib FFmpeg {NextLibVersion} + LiteRT GPU {LiteRtVersion} into unityLibrary/build.gradle.");
+        }
+
+        private static void PatchLauncherNoCompress(string unityLibraryPath)
+        {
+            string launcherGradle = Path.Combine(Path.GetDirectoryName(unityLibraryPath) ?? "", "launcher", "build.gradle");
+            if (!File.Exists(launcherGradle))
+                return;
+
+            string gradle = File.ReadAllText(launcherGradle);
+            if (gradle.Contains("'.tflite'") || gradle.Contains("\".tflite\""))
+                return;
+
+            int noCompIdx = gradle.IndexOf("noCompress");
+            if (noCompIdx >= 0)
+            {
+                int lineEnd = gradle.IndexOf('\n', noCompIdx);
+                if (lineEnd > noCompIdx)
+                {
+                    gradle = gradle.Insert(lineEnd, "\n        noCompress += ['.tflite', 'tflite', '.lite']");
+                    File.WriteAllText(launcherGradle, gradle);
+                    Debug.Log("[QuestAndroidManifestHook] Enabled uncompressed .tflite packaging in launcher/build.gradle.");
+                }
+            }
         }
 
         private static void EnsurePermission(XmlDocument doc, XmlNode manifestNode, string androidNs, string permName)
@@ -48,6 +163,62 @@ namespace Quest2DTo3D.Editor
             attr.Value = permName;
             elem.Attributes.Append(attr);
             manifestNode.AppendChild(elem);
+        }
+
+        private static void EnsureApplicationAttribute(XmlDocument doc, XmlElement appNode, string androidNs, string attrName, string value)
+        {
+            if (appNode.HasAttribute(attrName, androidNs))
+                return;
+
+            XmlAttribute attr = doc.CreateAttribute("android", attrName, androidNs);
+            attr.Value = value;
+            appNode.Attributes.Append(attr);
+        }
+
+        private static void EnsureFeature(XmlDocument doc, XmlNode manifestNode, string androidNs, string featureName, bool required)
+        {
+            foreach (XmlNode child in manifestNode.ChildNodes)
+            {
+                if (child.Name == "uses-feature" &&
+                    child.Attributes?["android:name"]?.Value == featureName)
+                    return;
+            }
+
+            XmlElement elem = doc.CreateElement("uses-feature");
+            XmlAttribute nameAttr = doc.CreateAttribute("android", "name", androidNs);
+            nameAttr.Value = featureName;
+            elem.Attributes.Append(nameAttr);
+
+            XmlAttribute reqAttr = doc.CreateAttribute("android", "required", androidNs);
+            reqAttr.Value = required ? "true" : "false";
+            elem.Attributes.Append(reqAttr);
+
+            manifestNode.AppendChild(elem);
+        }
+
+        private static void EnsureMetaData(XmlDocument doc, XmlElement appNode, string androidNs, string metaName, string metaValue)
+        {
+            foreach (XmlNode child in appNode.ChildNodes)
+            {
+                if (child.Name == "meta-data" &&
+                    child.Attributes?["android:name"]?.Value == metaName)
+                {
+                    if (child.Attributes["android:value"] != null)
+                        child.Attributes["android:value"].Value = metaValue;
+                    return;
+                }
+            }
+
+            XmlElement elem = doc.CreateElement("meta-data");
+            XmlAttribute nameAttr = doc.CreateAttribute("android", "name", androidNs);
+            nameAttr.Value = metaName;
+            elem.Attributes.Append(nameAttr);
+
+            XmlAttribute valAttr = doc.CreateAttribute("android", "value", androidNs);
+            valAttr.Value = metaValue;
+            elem.Attributes.Append(valAttr);
+
+            appNode.AppendChild(elem);
         }
     }
 }

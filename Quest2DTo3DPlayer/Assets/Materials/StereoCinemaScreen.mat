@@ -34,11 +34,17 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _Convergence: 0.5
-    - _DepthStrength: 0.025
+    - _BezelWidth: 0
+    - _Convergence: 0.65632445
+    - _CornerRadius: 0.052
+    - _DepthStrength: 0.011510941
     - _InvertDepth: 0
     - _RaymarchSteps: 6
+    - _ScreenAspect: 1.7777778
+    - _ScreenGlow: 0.24
+    - _Sharpness: 0.15
     - _ViewMode: 0
-    m_Colors: []
+    m_Colors:
+    - _BezelColor: {r: 0.76, g: 0.84, b: 0.96, a: 0.36}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

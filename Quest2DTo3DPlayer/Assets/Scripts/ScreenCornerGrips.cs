@@ -1,0 +1,445 @@
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Quest2DTo3D
+{
+    /// <summary>
+    /// Individual corner handle tag + hover/active visual feedback on CurvedCinemaScreen.
+    /// </summary>
+    public class ScreenCornerGripHandle : MonoBehaviour
+    {
+        public CurvedCinemaScreen Screen { get; internal set; }
+        public int CornerIndex { get; internal set; }
+
+        private MeshRenderer _renderer;
+        private MaterialPropertyBlock _mpb;
+        private Vector3 _baseScale = Vector3.one;
+        private bool _isHovered;
+        private bool _isDragging;
+
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+
+        private static readonly Color IdleColor = new Color(0.92f, 0.96f, 1.00f, 0.86f);
+        private static readonly Color HoverColor = new Color(0.48f, 0.92f, 1.00f, 1.00f);
+        private static readonly Color ActiveColor = new Color(1.00f, 0.86f, 0.35f, 1.00f);
+
+        public void Initialize(CurvedCinemaScreen screen, int cornerIndex, MeshRenderer renderer)
+        {
+            Screen = screen;
+            CornerIndex = cornerIndex;
+            _renderer = renderer;
+            _baseScale = transform.localScale;
+            _mpb = new MaterialPropertyBlock();
+            ApplyVisualState();
+        }
+
+        public void SetHovered(bool hovered)
+        {
+            if (_isHovered == hovered)
+                return;
+            _isHovered = hovered;
+            ApplyVisualState();
+        }
+
+        public void SetDragging(bool dragging)
+        {
+            if (_isDragging == dragging)
+                return;
+            _isDragging = dragging;
+            ApplyVisualState();
+        }
+
+        private void ApplyVisualState()
+        {
+            Color targetCol = _isDragging ? ActiveColor : (_isHovered ? HoverColor : IdleColor);
+            float scaleMult = _isDragging ? 1.28f : (_isHovered ? 1.16f : 1.0f);
+            transform.localScale = _baseScale * scaleMult;
+
+            if (_renderer != null)
+            {
+                if (_mpb == null) _mpb = new MaterialPropertyBlock();
+                _renderer.GetPropertyBlock(_mpb);
+                _mpb.SetColor(BaseColorId, targetCol);
+                _mpb.SetColor(ColorId, targetCol);
+                _renderer.SetPropertyBlock(_mpb);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sleek external visionOS-style grab bar handle floating below CurvedCinemaScreen
+    /// for moving/repositioning the screen without accidentally grabbing the screen surface.
+    /// </summary>
+    public class ScreenMoveBarHandle : MonoBehaviour
+    {
+        public CurvedCinemaScreen Screen { get; internal set; }
+
+        private MeshRenderer _renderer;
+        private MaterialPropertyBlock _mpb;
+        private Vector3 _baseScale = Vector3.one;
+        private bool _isHovered;
+        private bool _isDragging;
+
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+
+        private static readonly Color IdleColor = new Color(0.92f, 0.96f, 1.00f, 0.72f);
+        private static readonly Color HoverColor = new Color(0.52f, 0.94f, 1.00f, 0.98f);
+        private static readonly Color ActiveColor = new Color(1.00f, 0.86f, 0.35f, 1.00f);
+
+        public void Initialize(CurvedCinemaScreen screen, MeshRenderer renderer)
+        {
+            Screen = screen;
+            _renderer = renderer;
+            _baseScale = transform.localScale;
+            _mpb = new MaterialPropertyBlock();
+            ApplyVisualState();
+        }
+
+        public void SetHovered(bool hovered)
+        {
+            if (_isHovered == hovered)
+                return;
+            _isHovered = hovered;
+            ApplyVisualState();
+        }
+
+        public void SetDragging(bool dragging)
+        {
+            if (_isDragging == dragging)
+                return;
+            _isDragging = dragging;
+            ApplyVisualState();
+        }
+
+        private void ApplyVisualState()
+        {
+            Color targetCol = _isDragging ? ActiveColor : (_isHovered ? HoverColor : IdleColor);
+            float scaleMult = _isDragging ? 1.12f : (_isHovered ? 1.07f : 1.0f);
+            transform.localScale = _baseScale * scaleMult;
+
+            if (_renderer != null)
+            {
+                if (_mpb == null) _mpb = new MaterialPropertyBlock();
+                _renderer.GetPropertyBlock(_mpb);
+                _mpb.SetColor(BaseColorId, targetCol);
+                _mpb.SetColor(ColorId, targetCol);
+                _renderer.SetPropertyBlock(_mpb);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Spawns 4 sleek visionOS-style curved L-bracket corner grips and a centered external bottom
+    /// Move Bar pill around CurvedCinemaScreen that track curvature, aspect ratio, and scale automatically.
+    /// Grabbing any corner grip resizes the screen; grabbing the external bottom bar moves the screen.
+    /// </summary>
+    [RequireComponent(typeof(CurvedCinemaScreen))]
+    public class ScreenCornerGrips : MonoBehaviour
+    {
+        [SerializeField] private float bracketArcRadius = 0.24f;
+        [SerializeField] private float bracketThickness = 0.044f;
+        [SerializeField] private float cornerOffsetMeters = 0.085f;
+        [SerializeField] private float colliderRadius = 0.28f;
+
+        [Header("External Screen Move Bar")]
+        [SerializeField] private float moveBarWidth = 1.25f;
+        [SerializeField] private float moveBarHeight = 0.062f;
+        [SerializeField] private float moveBarVerticalOffset = 0.19f;
+
+        private CurvedCinemaScreen _screen;
+        private readonly ScreenCornerGripHandle[] _handles = new ScreenCornerGripHandle[4];
+        private ScreenMoveBarHandle _moveBarHandle;
+        private Mesh _bracketMesh;
+        private Mesh _moveBarMesh;
+        private Material _bracketMaterial;
+
+        // Corner definitions: (u, v, zRotationDegrees for curved L-bracket facing outward)
+        private static readonly (string name, float u, float v, float zRot)[] CornerSpecs =
+        {
+            ("CornerGrip_BottomLeft",  0f, 0f, 180f),
+            ("CornerGrip_BottomRight", 1f, 0f, 270f),
+            ("CornerGrip_TopRight",    1f, 1f, 0f),
+            ("CornerGrip_TopLeft",     0f, 1f, 90f)
+        };
+
+        private void Awake()
+        {
+            _screen = GetComponent<CurvedCinemaScreen>();
+            EnsureGripsCreated();
+            UpdateGripTransforms();
+        }
+
+        private void OnEnable()
+        {
+            if (_screen == null) _screen = GetComponent<CurvedCinemaScreen>();
+            if (_screen != null)
+                _screen.OnMeshRebuilt += UpdateGripTransforms;
+            UpdateGripTransforms();
+        }
+
+        private void OnDisable()
+        {
+            if (_screen != null)
+                _screen.OnMeshRebuilt -= UpdateGripTransforms;
+        }
+
+        private void OnDestroy()
+        {
+            if (_bracketMesh != null) Destroy(_bracketMesh);
+            if (_moveBarMesh != null) Destroy(_moveBarMesh);
+            if (_bracketMaterial != null) Destroy(_bracketMaterial);
+        }
+
+        private void EnsureGripsCreated()
+        {
+            if (_bracketMesh == null)
+                _bracketMesh = BuildCurvedCornerBracketMesh(bracketArcRadius, bracketThickness, 10);
+            if (_moveBarMesh == null)
+                _moveBarMesh = BuildRoundedPillBarMesh(moveBarWidth, moveBarHeight, 8);
+
+            if (_bracketMaterial == null)
+            {
+                Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
+                if (unlit == null) unlit = Shader.Find("Sprites/Default");
+                _bracketMaterial = new Material(unlit) { name = "ScreenCornerGripMat" };
+                _bracketMaterial.SetColor("_BaseColor", new Color(0.92f, 0.96f, 1.00f, 0.86f));
+                _bracketMaterial.SetFloat("_Cull", 0f); // Double-sided so corner grips are ALWAYS clearly visible!
+                _bracketMaterial.SetFloat("_Surface", 1f);
+                _bracketMaterial.SetFloat("_Blend", 0f);
+                _bracketMaterial.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                _bracketMaterial.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                _bracketMaterial.SetInt("_ZWrite", 0);
+                _bracketMaterial.renderQueue = (int)RenderQueue.Transparent + 10;
+                _bracketMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (_handles[i] != null)
+                    continue;
+
+                Transform existing = transform.Find(CornerSpecs[i].name);
+                GameObject go = existing != null ? existing.gameObject : new GameObject(CornerSpecs[i].name);
+                go.transform.SetParent(transform, false);
+
+                var mf = go.GetComponent<MeshFilter>();
+                if (mf == null) mf = go.AddComponent<MeshFilter>();
+                mf.sharedMesh = _bracketMesh;
+
+                var mr = go.GetComponent<MeshRenderer>();
+                if (mr == null) mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = _bracketMaterial;
+                mr.shadowCastingMode = ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+
+                var col = go.GetComponent<SphereCollider>();
+                if (col == null) col = go.AddComponent<SphereCollider>();
+                col.radius = colliderRadius;
+                col.center = new Vector3(0.04f, 0.04f, 0f);
+
+                var handle = go.GetComponent<ScreenCornerGripHandle>();
+                if (handle == null) handle = go.AddComponent<ScreenCornerGripHandle>();
+                handle.Initialize(_screen, i, mr);
+                _handles[i] = handle;
+            }
+
+            // Ensure external bottom Move Bar pill handle exists outside the screen
+            if (_moveBarHandle == null)
+            {
+                Transform existingBar = transform.Find("ScreenMoveBar");
+                GameObject barGo = existingBar != null ? existingBar.gameObject : new GameObject("ScreenMoveBar");
+                barGo.transform.SetParent(transform, false);
+
+                var barMf = barGo.GetComponent<MeshFilter>();
+                if (barMf == null) barMf = barGo.AddComponent<MeshFilter>();
+                barMf.sharedMesh = _moveBarMesh;
+
+                var barMr = barGo.GetComponent<MeshRenderer>();
+                if (barMr == null) barMr = barGo.AddComponent<MeshRenderer>();
+                barMr.sharedMaterial = _bracketMaterial;
+                barMr.shadowCastingMode = ShadowCastingMode.Off;
+                barMr.receiveShadows = false;
+
+                var barCol = barGo.GetComponent<BoxCollider>();
+                if (barCol == null) barCol = barGo.AddComponent<BoxCollider>();
+                // Generous hitbox for effortless VR controller & hand-tracking grabs
+                barCol.size = new Vector3(moveBarWidth + 0.24f, moveBarHeight + 0.16f, 0.10f);
+                barCol.center = Vector3.zero;
+
+                var moveHandle = barGo.GetComponent<ScreenMoveBarHandle>();
+                if (moveHandle == null) moveHandle = barGo.AddComponent<ScreenMoveBarHandle>();
+                moveHandle.Initialize(_screen, barMr);
+                _moveBarHandle = moveHandle;
+            }
+        }
+
+        public void UpdateGripTransforms()
+        {
+            if (_screen == null)
+                return;
+            EnsureGripsCreated();
+
+            float h = _screen.BaseHeight;
+            float cornerInset = Mathf.Clamp(_screen.CornerRadius, 0.01f, 0.20f) * h;
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (_handles[i] == null) continue;
+
+                var spec = CornerSpecs[i];
+                _screen.EvaluateSurfacePointLocal(spec.u, spec.v, out Vector3 cornerPos, out Vector3 rightDir, out Vector3 towardViewer);
+
+                float xSign = spec.u > 0.5f ? 1f : -1f;
+                float ySign = spec.v > 0.5f ? 1f : -1f;
+
+                // Place curved bracket cleanly hugging the outside of the rounded corner
+                Vector3 pos = cornerPos
+                    + rightDir * (xSign * (cornerOffsetMeters - cornerInset * 0.42f))
+                    + Vector3.up * (ySign * (cornerOffsetMeters - cornerInset * 0.42f))
+                    + towardViewer * 0.025f;
+
+                // Align bracket plane tangent to the screen surface (facing viewer)
+                Quaternion surfaceRot = Quaternion.LookRotation(-towardViewer, Vector3.up);
+                _handles[i].transform.localPosition = pos;
+                _handles[i].transform.localRotation = surfaceRot * Quaternion.Euler(0f, 0f, spec.zRot);
+            }
+
+            if (_moveBarHandle != null)
+            {
+                _screen.EvaluateSurfacePointLocal(0.5f, 0f, out Vector3 bottomCenter, out _, out Vector3 towardViewer);
+                Vector3 barPos = bottomCenter
+                    - Vector3.up * moveBarVerticalOffset
+                    + towardViewer * 0.025f;
+                Quaternion barRot = Quaternion.LookRotation(-towardViewer, Vector3.up);
+                _moveBarHandle.transform.localPosition = barPos;
+                _moveBarHandle.transform.localRotation = barRot;
+            }
+        }
+
+        /// <summary>
+        /// Builds a sleek Apple visionOS-style horizontal rounded capsule/pill bar mesh
+        /// used as the external screen grab-and-move handle below CurvedCinemaScreen.
+        /// </summary>
+        private static Mesh BuildRoundedPillBarMesh(float width, float height, int capSegments)
+        {
+            float r = height * 0.5f;
+            float halfStraight = Mathf.Max(0.01f, width * 0.5f - r);
+            int capVerts = capSegments + 1;
+            int perimeterCount = capVerts * 2;
+            var verts = new Vector3[perimeterCount + 1];
+            var uvs = new Vector2[perimeterCount + 1];
+            var tris = new int[perimeterCount * 3];
+
+            // Center vertex
+            verts[0] = Vector3.zero;
+            uvs[0] = new Vector2(0.5f, 0.5f);
+
+            int idx = 1;
+            // Right semicircle (-90 deg to +90 deg)
+            for (int i = 0; i <= capSegments; i++)
+            {
+                float t = (float)i / capSegments;
+                float ang = Mathf.Lerp(-Mathf.PI * 0.5f, Mathf.PI * 0.5f, t);
+                float x = halfStraight + Mathf.Cos(ang) * r;
+                float y = Mathf.Sin(ang) * r;
+                verts[idx] = new Vector3(x, y, 0f);
+                uvs[idx] = new Vector2(x / width + 0.5f, y / height + 0.5f);
+                idx++;
+            }
+
+            // Left semicircle (+90 deg to +270 deg)
+            for (int i = 0; i <= capSegments; i++)
+            {
+                float t = (float)i / capSegments;
+                float ang = Mathf.Lerp(Mathf.PI * 0.5f, Mathf.PI * 1.5f, t);
+                float x = -halfStraight + Mathf.Cos(ang) * r;
+                float y = Mathf.Sin(ang) * r;
+                verts[idx] = new Vector3(x, y, 0f);
+                uvs[idx] = new Vector2(x / width + 0.5f, y / height + 0.5f);
+                idx++;
+            }
+
+            int ti = 0;
+            for (int i = 0; i < perimeterCount; i++)
+            {
+                int cur = i + 1;
+                int next = (i + 1) % perimeterCount + 1;
+                tris[ti++] = 0;
+                tris[ti++] = next;
+                tris[ti++] = cur;
+            }
+
+            var mesh = new Mesh { name = "VisionOsScreenMoveBarMesh" };
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        /// <summary>
+        /// Builds a smooth, rounded visionOS-style quarter-arc corner resize handle mesh
+        /// centered around the top-right quadrant (rotated for all 4 corners).
+        /// </summary>
+        private static Mesh BuildCurvedCornerBracketMesh(float arcRadius, float thickness, int arcSegments)
+        {
+            // Quarter-arc from -10 deg to +100 deg with smooth rounded caps
+            float startDeg = -8f;
+            float endDeg = 98f;
+            int rings = arcSegments + 1;
+            int vertsPerRing = 2;
+            var verts = new Vector3[rings * vertsPerRing];
+            var uvs = new Vector2[rings * vertsPerRing];
+            var tris = new int[arcSegments * 6];
+
+            float innerR = Mathf.Max(0.02f, arcRadius - thickness * 0.5f);
+            float outerR = arcRadius + thickness * 0.5f;
+
+            // Offset arc center slightly inward so the outer arc sits right at the corner
+            Vector2 arcCenter = new Vector2(-arcRadius * 0.55f, -arcRadius * 0.55f);
+
+            for (int i = 0; i < rings; i++)
+            {
+                float t = (float)i / arcSegments;
+                float ang = Mathf.Lerp(startDeg, endDeg, t) * Mathf.Deg2Rad;
+                float c = Mathf.Cos(ang);
+                float s = Mathf.Sin(ang);
+
+                // Taper tips slightly for an Apple visionOS capsule-arc silhouette (clamp >= 0 to avoid float Sin(PI) < 0 NaN!)
+                float endTaper = Mathf.Clamp01(Mathf.Sin(t * Mathf.PI));
+                float halfW = thickness * Mathf.Lerp(0.32f, 0.52f, Mathf.Pow(endTaper, 0.35f));
+                float rIn = arcRadius - halfW;
+                float rOut = arcRadius + halfW;
+
+                verts[i * 2 + 0] = new Vector3(arcCenter.x + c * rIn, arcCenter.y + s * rIn, 0f);
+                verts[i * 2 + 1] = new Vector3(arcCenter.x + c * rOut, arcCenter.y + s * rOut, 0f);
+                uvs[i * 2 + 0] = new Vector2(t, 0f);
+                uvs[i * 2 + 1] = new Vector2(t, 1f);
+            }
+
+            int ti = 0;
+            for (int i = 0; i < arcSegments; i++)
+            {
+                int i0 = i * 2;
+                int i1 = i0 + 1;
+                int i2 = i0 + 2;
+                int i3 = i0 + 3;
+
+                // Front face toward -Z (viewer)
+                tris[ti++] = i0; tris[ti++] = i2; tris[ti++] = i1;
+                tris[ti++] = i1; tris[ti++] = i2; tris[ti++] = i3;
+            }
+
+            var mesh = new Mesh { name = "VisionOsCornerBracketMesh" };
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+    }
+}
