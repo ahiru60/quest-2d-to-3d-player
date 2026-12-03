@@ -38,6 +38,9 @@ namespace Quest2DTo3D
         private readonly List<long> _sortedKeys = new List<long>(512);
         private bool _keysDirty = false;
         private readonly List<long> _evictScratch = new List<long>(128);
+        private readonly Stack<byte[]> _bufferPool = new Stack<byte[]>(128);
+        private int _pooledBufferLength = 0;
+        private const int MaxPooledBuffers = 256;
 
         private RenderTexture _packR16RT;
         private Texture2D _keyframeTexA;
@@ -108,9 +111,11 @@ namespace Quest2DTo3D
                 if (data.Length != expectedByteLen)
                     return;
 
-                byte[] copy = new byte[expectedByteLen];
+                byte[] copy = RentBuffer(expectedByteLen);
                 data.CopyTo(copy);
-                if (!_frames.ContainsKey(frameIndex))
+                if (_frames.TryGetValue(frameIndex, out byte[] existing))
+                    ReturnBuffer(existing);
+                else
                     _keysDirty = true;
                 _frames[frameIndex] = copy;
                 _convergenceMeta[frameIndex] = _convergenceAnalyzer.AnalyzeR16DepthBytes(copy, Width, Height, InvertDepthForAnalysis);
@@ -275,6 +280,22 @@ namespace Quest2DTo3D
             return (int)Math.Max(0, HighestCachedFrame - currentFrame);
         }
 
+        private byte[] RentBuffer(int expectedByteLen)
+        {
+            if (_pooledBufferLength != expectedByteLen)
+            {
+                _bufferPool.Clear();
+                _pooledBufferLength = expectedByteLen;
+            }
+            return _bufferPool.Count > 0 ? _bufferPool.Pop() : new byte[expectedByteLen];
+        }
+
+        private void ReturnBuffer(byte[] buf)
+        {
+            if (buf != null && buf.Length == _pooledBufferLength && _bufferPool.Count < MaxPooledBuffers)
+                _bufferPool.Push(buf);
+        }
+
         public void EvictOlderThan(long minFrameToKeep)
         {
             if (_frames.Count == 0)
@@ -292,7 +313,11 @@ namespace Quest2DTo3D
                 for (int i = 0; i < _evictScratch.Count; i++)
                 {
                     long oldKey = _evictScratch[i];
-                    _frames.Remove(oldKey);
+                    if (_frames.TryGetValue(oldKey, out byte[] oldBuf))
+                    {
+                        ReturnBuffer(oldBuf);
+                        _frames.Remove(oldKey);
+                    }
                     _convergenceMeta.Remove(oldKey);
                 }
                 _keysDirty = true;
@@ -301,6 +326,8 @@ namespace Quest2DTo3D
 
         public void Clear()
         {
+            foreach (byte[] buf in _frames.Values)
+                ReturnBuffer(buf);
             _frames.Clear();
             _convergenceMeta.Clear();
             _convergenceAnalyzer.Reset();

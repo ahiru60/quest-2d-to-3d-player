@@ -244,6 +244,7 @@ namespace Quest2DTo3D
             bool pointerActive = _pointerOnScreenThisFrame || anyHandleInteracting;
             _pointerOnScreenThisFrame = false;
 
+            float prevAlpha = _currentVisibilityAlpha;
             float dt = Time.unscaledDeltaTime;
             if (pointerActive)
             {
@@ -261,7 +262,8 @@ namespace Quest2DTo3D
                 }
             }
 
-            ApplyVisibilityToHandles(_currentVisibilityAlpha);
+            if (Mathf.Abs(_currentVisibilityAlpha - prevAlpha) > 0.0001f)
+                ApplyVisibilityToHandles(_currentVisibilityAlpha);
         }
 
         private void ApplyVisibilityToHandles(float alpha)

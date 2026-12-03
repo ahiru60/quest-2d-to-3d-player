@@ -96,13 +96,19 @@ namespace Quest2DTo3D
         {
             try
             {
-                XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Cpu, PerformanceLevelHint.SustainedHigh);
-                XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Gpu, PerformanceLevelHint.SustainedHigh);
-                Debug.Log("[QuestDisplayRefreshRate] Requested OpenXR SustainedHigh CPU & GPU performance levels.");
+                XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Cpu, PerformanceLevelHint.Boost);
+                XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Gpu, PerformanceLevelHint.Boost);
+                Debug.Log("[QuestDisplayRefreshRate] Requested OpenXR Boost CPU & GPU performance levels.");
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[QuestDisplayRefreshRate] Could not set OpenXR performance levels: {ex.Message}");
+                Debug.LogWarning($"[QuestDisplayRefreshRate] Boost performance hint failed ({ex.Message}); falling back to SustainedHigh.");
+                try
+                {
+                    XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Cpu, PerformanceLevelHint.SustainedHigh);
+                    XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Gpu, PerformanceLevelHint.SustainedHigh);
+                }
+                catch { }
             }
         }
 
@@ -123,29 +129,13 @@ namespace Quest2DTo3D
         }
 
         /// <summary>
-        /// Automatically matches Quest display refresh rate to a rock-steady cadence for video playback
-        /// without exceeding the Adreno GPU frame budget:
-        ///   - When 3D AI depth is active on Quest: prefers 72 Hz (13.9 ms GPU budget, exact 3:1 for 24p,
-        ///     rock-solid with zero SpaceWarp 90↔45 Hz drops!) unless 30p video explicitly stays well under 90 Hz.
-        ///   - Idle / Menu / 2D Flat -> 90 Hz for crisp UI smoothness.
+        /// Requests high-refresh Quest display cadence without artificially capping 3D playback to 72 Hz:
+        ///   - 60 fps video -> requests up to 120 Hz (exact 2:1 cadence on Quest 3/2 when enabled, else 90 Hz).
+        ///   - All other video / 3D / UI -> 90 Hz (never artificially capped at 72 Hz).
         /// </summary>
         public void RequestRefreshRateForVideoFps(float videoFps, bool is3DActive = false)
         {
-            float targetHz = 90f;
-            if (is3DActive)
-            {
-                // 72 Hz gives +25% GPU headroom (13.9 ms vs 11.1 ms) so 4x MSAA + Beach + 3D AI Depth
-                // stays locked with ZERO Meta SpaceWarp 90↔45 Hz judder!
-                targetHz = 72f;
-            }
-            else if (videoFps >= 22f && videoFps <= 25.5f)
-            {
-                targetHz = 72f;
-            }
-            else if (videoFps >= 28f && videoFps <= 62f)
-            {
-                targetHz = 90f;
-            }
+            float targetHz = videoFps >= 55f ? 120f : 90f;
 
             if (Mathf.Abs(ActiveTargetRefreshRate - targetHz) > 1f)
                 RequestRefreshRate(targetHz);

@@ -38,7 +38,7 @@ namespace Quest2DTo3D
             get
             {
 #if UNITY_ANDROID && !UNITY_EDITOR
-                return _javaPlayer != null && _javaPlayer.Call<bool>("isPlaying");
+                return _javaPlayer != null && _cachedIsPlaying;
 #else
                 return _unityPlayer != null && _unityPlayer.isPlaying;
 #endif
@@ -56,7 +56,7 @@ namespace Quest2DTo3D
             {
 #if UNITY_ANDROID && !UNITY_EDITOR
                 if (_javaPlayer == null || !IsPrepared) return 0.0;
-                long posMs = _lastUploadedPositionMs >= 0 ? _lastUploadedPositionMs : _javaPlayer.Call<long>("getPositionMs");
+                long posMs = _lastUploadedPositionMs >= 0 ? _lastUploadedPositionMs : _cachedPositionMs;
                 return Math.Max(0.0, posMs / 1000.0);
 #else
                 if (_unityPlayer == null || !IsPrepared) return 0.0;
@@ -98,7 +98,7 @@ namespace Quest2DTo3D
             {
 #if UNITY_ANDROID && !UNITY_EDITOR
                 if (_javaPlayer == null || !IsPrepared) return -1;
-                long posMs = _lastUploadedPositionMs >= 0 ? _lastUploadedPositionMs : _javaPlayer.Call<long>("getPositionMs");
+                long posMs = _lastUploadedPositionMs >= 0 ? _lastUploadedPositionMs : _cachedPositionMs;
                 float fps = FrameRate > 1f ? FrameRate : 30f;
                 return (long)Math.Round((posMs / 1000.0) * fps);
 #else
@@ -129,9 +129,13 @@ namespace Quest2DTo3D
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         private AndroidJavaObject _javaPlayer;
+        private AndroidJavaObject _stateHeaderObj;
+        private IntPtr _stateHeaderPtr;
         private Texture2D _uploadTexture;
         private Texture2D _pairedDepthUploadTex;
         private long _lastUploadedPositionMs = -1;
+        private long _cachedPositionMs = 0;
+        private bool _cachedIsPlaying;
         private bool _firedPrepared;
         private bool _firedEndReached;
         private bool _firedError;
@@ -161,6 +165,14 @@ namespace Quest2DTo3D
                     _muted,
                     _maxWidth,
                     _maxHeight);
+                _stateHeaderObj = _javaPlayer.Call<AndroidJavaObject>("getStateHeaderBuffer");
+                if (_stateHeaderObj != null)
+                {
+                    unsafe
+                    {
+                        _stateHeaderPtr = (IntPtr)AndroidJNI.GetDirectBufferAddress(_stateHeaderObj.GetRawObject());
+                    }
+                }
                 DecoderInfo = "Media3+FFmpeg";
                 Debug.Log($"[UniversalVideoBackend] Initialized AndroidX Media3 + FFmpeg decoder (muted={_muted}, max={_maxWidth}x{_maxHeight}).");
             }
@@ -229,6 +241,8 @@ namespace Quest2DTo3D
 
 #if UNITY_ANDROID && !UNITY_EDITOR
             _lastUploadedPositionMs = -1;
+            _cachedPositionMs = 0;
+            _cachedIsPlaying = false;
             _firedPrepared = false;
             _firedEndReached = false;
             _firedError = false;
@@ -259,6 +273,7 @@ namespace Quest2DTo3D
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             _firedEndReached = false;
+            _cachedIsPlaying = true;
             _javaPlayer?.Call("play");
 #else
             _unityPlayer?.Play();
@@ -268,6 +283,7 @@ namespace Quest2DTo3D
         public void Pause()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
+            _cachedIsPlaying = false;
             _javaPlayer?.Call("pause");
 #else
             _unityPlayer?.Pause();
@@ -280,6 +296,8 @@ namespace Quest2DTo3D
             DurationSeconds = 0.0;
 #if UNITY_ANDROID && !UNITY_EDITOR
             _lastUploadedPositionMs = -1;
+            _cachedPositionMs = 0;
+            _cachedIsPlaying = false;
             _firedPrepared = false;
             _firedEndReached = false;
             _firedError = false;
@@ -338,56 +356,79 @@ namespace Quest2DTo3D
             if (_disposed || _javaPlayer == null)
                 return false;
 
-            // 1. Check for error
-            if (!_firedError && _javaPlayer.Call<bool>("hasError"))
-            {
-                _firedError = true;
-                string err = _javaPlayer.Call<string>("getLastError");
-                OnError?.Invoke(err);
-                return false;
-            }
-
-            // 2. Check for prepared transition
-            if (!_firedPrepared && _javaPlayer.Call<bool>("isPrepared"))
-            {
-                int vw = _javaPlayer.Call<int>("getVideoWidth");
-                int vh = _javaPlayer.Call<int>("getVideoHeight");
-                if (vw > 0 && vh > 0)
-                {
-                    _firedPrepared = true;
-                    IsPrepared = true;
-                    Width = vw;
-                    Height = vh;
-                    float fps = _javaPlayer.Call<float>("getFrameRate");
-                    FrameRate = (fps > 1f && fps < 241f) ? fps : 30f;
-                    long durMs = _javaPlayer.Call<long>("getDurationMs");
-                    FrameCount = durMs > 0 ? (long)Math.Round((durMs / 1000.0) * FrameRate) : 0;
-                    DurationSeconds = durMs > 0 ? (durMs / 1000.0) : (FrameCount > 0 ? FrameCount / (double)FrameRate : 0.0);
-                    DecoderInfo = _javaPlayer.Call<string>("getDecoderInfo") ?? "Media3";
-                    OnPrepared?.Invoke();
-                }
-            }
-
-            // 3. Check for end-of-stream transition
-            if (_firedPrepared && !_firedEndReached && _javaPlayer.Call<bool>("hasReachedEnd"))
-            {
-                _firedEndReached = true;
-                OnEndReached?.Invoke();
-            }
-
-            // 4. Upload latest decoded RGBA8888 frame + atomic zero-lag paired LiteRT depth buffer (zero-copy via JNI!)
+            // Batched single-JNI-call hot path: polls flags, position, dimensions, and locks latest RGBA frame in 1 call!
             HasPairedDepthThisTick = false;
             HasPairedDepthGridThisTick = false;
             bool uploaded = false;
-            using (AndroidJavaObject bufObj = _javaPlayer.Call<AndroidJavaObject>("lockLatestFrame"))
+            long flags = 0;
+            int lockedW = 0, lockedH = 0, lockedDepthW = 0, lockedDepthH = 0;
+            long lockedPosMs = -1;
+
+            using (AndroidJavaObject bufObj = _javaPlayer.Call<AndroidJavaObject>("pollAndLockLatestFrame"))
             {
+                if (_stateHeaderPtr != IntPtr.Zero)
+                {
+                    unsafe
+                    {
+                        long* hdr = (long*)_stateHeaderPtr.ToPointer();
+                        flags = hdr[0];
+                        lockedW = (int)hdr[1];
+                        lockedH = (int)hdr[2];
+                        lockedPosMs = hdr[3];
+                        lockedDepthW = (int)hdr[4];
+                        lockedDepthH = (int)hdr[5];
+                    }
+                    _cachedIsPlaying = (flags & 4L) != 0;
+                    if (lockedPosMs >= 0)
+                        _cachedPositionMs = lockedPosMs;
+                }
+
+                // 1. Check for error (from batched flags)
+                if (!_firedError && (flags & 1L) != 0)
+                {
+                    if (bufObj != null) _javaPlayer.Call("unlockLatestFrame");
+                    _firedError = true;
+                    string err = _javaPlayer.Call<string>("getLastError");
+                    OnError?.Invoke(err);
+                    return false;
+                }
+
+                // 2. Check for prepared transition (from batched flags)
+                if (!_firedPrepared && (flags & 2L) != 0)
+                {
+                    int vw = _javaPlayer.Call<int>("getVideoWidth");
+                    int vh = _javaPlayer.Call<int>("getVideoHeight");
+                    if (vw > 0 && vh > 0)
+                    {
+                        _firedPrepared = true;
+                        IsPrepared = true;
+                        Width = vw;
+                        Height = vh;
+                        float fps = _javaPlayer.Call<float>("getFrameRate");
+                        FrameRate = (fps > 1f && fps < 241f) ? fps : 30f;
+                        long durMs = _javaPlayer.Call<long>("getDurationMs");
+                        FrameCount = durMs > 0 ? (long)Math.Round((durMs / 1000.0) * FrameRate) : 0;
+                        DurationSeconds = durMs > 0 ? (durMs / 1000.0) : (FrameCount > 0 ? FrameCount / (double)FrameRate : 0.0);
+                        DecoderInfo = _javaPlayer.Call<string>("getDecoderInfo") ?? "Media3";
+                        OnPrepared?.Invoke();
+                    }
+                }
+
+                // 3. Check for end-of-stream transition (from batched flags)
+                if (_firedPrepared && !_firedEndReached && (flags & 8L) != 0)
+                {
+                    _firedEndReached = true;
+                    OnEndReached?.Invoke();
+                }
+
+                // 4. Upload latest decoded RGBA8888 frame + atomic zero-lag paired LiteRT depth buffer (zero-copy via JNI!)
                 if (bufObj != null)
                 {
                     try
                     {
-                        int bw = _javaPlayer.Call<int>("getLockedBufferWidth");
-                        int bh = _javaPlayer.Call<int>("getLockedBufferHeight");
-                        long framePosMs = _javaPlayer.Call<long>("getLockedFramePositionMs");
+                        int bw = lockedW > 0 ? lockedW : _javaPlayer.Call<int>("getLockedBufferWidth");
+                        int bh = lockedH > 0 ? lockedH : _javaPlayer.Call<int>("getLockedBufferHeight");
+                        long framePosMs = lockedPosMs;
                         IntPtr rawPtr;
                         unsafe
                         {
@@ -401,7 +442,7 @@ namespace Quest2DTo3D
                             _uploadTexture.Apply(updateMipmaps: false, makeNoLongerReadable: false);
 
                             // Skip redundant full-res Graphics.Blit when DirectBindVideoTexture is active
-                            // (eliminates a 1280x720 Vulkan render pass + layout barrier every video frame!)
+                            // (eliminates a 1080p Vulkan render pass + layout barrier + mipgen every video frame!)
                             if (!DirectBindVideoTexture && _targetTexture != null)
                             {
                                 Graphics.Blit(_uploadTexture, _targetTexture);
@@ -410,31 +451,34 @@ namespace Quest2DTo3D
                                 _lastUploadedPositionMs = framePosMs;
                             uploaded = true;
 
-                            // Atomic frame-locked paired depth map computed on native LiteRT GPU thread for this exact video frame!
-                            using (AndroidJavaObject depthBufObj = _javaPlayer.Call<AndroidJavaObject>("getLockedDepthBuffer"))
+                            // Only call getLockedDepthBuffer JNI when batched flags confirm paired depth is attached!
+                            if ((flags & 16L) != 0)
                             {
-                                if (depthBufObj != null)
+                                using (AndroidJavaObject depthBufObj = _javaPlayer.Call<AndroidJavaObject>("getLockedDepthBuffer"))
                                 {
-                                    int dw = _javaPlayer.Call<int>("getLockedDepthWidth");
-                                    int dh = _javaPlayer.Call<int>("getLockedDepthHeight");
-                                    IntPtr depthPtr;
-                                    unsafe
+                                    if (depthBufObj != null)
                                     {
-                                        depthPtr = (IntPtr)AndroidJNI.GetDirectBufferAddress(depthBufObj.GetRawObject());
-                                    }
-
-                                    if (dw > 0 && dh > 0 && depthPtr != IntPtr.Zero)
-                                    {
-                                        EnsurePairedDepthTargets(dw, dh);
-                                        _pairedDepthUploadTex.LoadRawTextureData(depthPtr, dw * dh * 4);
-                                        _pairedDepthUploadTex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
-                                        HasPairedDepthThisTick = true;
-                                        _awaitingLateDepth = false;
-
-                                        if (++_gridSampleCountdown >= 5)
+                                        int dw = lockedDepthW;
+                                        int dh = lockedDepthH;
+                                        IntPtr depthPtr;
+                                        unsafe
                                         {
-                                            _gridSampleCountdown = 0;
-                                            HasPairedDepthGridThisTick = DynamicConvergenceAnalyzer.SampleRFloatBottomUpToGrid16x9(depthPtr, dw, dh, _pairedDepthGrid);
+                                            depthPtr = (IntPtr)AndroidJNI.GetDirectBufferAddress(depthBufObj.GetRawObject());
+                                        }
+
+                                        if (dw > 0 && dh > 0 && depthPtr != IntPtr.Zero)
+                                        {
+                                            EnsurePairedDepthTargets(dw, dh);
+                                            _pairedDepthUploadTex.LoadRawTextureData(depthPtr, dw * dh * 4);
+                                            _pairedDepthUploadTex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
+                                            HasPairedDepthThisTick = true;
+                                            _awaitingLateDepth = false;
+
+                                            if (++_gridSampleCountdown >= 5)
+                                            {
+                                                _gridSampleCountdown = 0;
+                                                HasPairedDepthGridThisTick = DynamicConvergenceAnalyzer.SampleRFloatBottomUpToGrid16x9(depthPtr, dw, dh, _pairedDepthGrid);
+                                            }
                                         }
                                     }
                                 }
@@ -452,7 +496,6 @@ namespace Quest2DTo3D
             }
 
             // 5. Fallback async depth poll ONLY when the latest published RGB frame arrived without paired depth
-            // (prevents out-of-phase mid-frame stereo snaps when atomic paired depth already arrived!).
             if (!HasPairedDepthThisTick && _awaitingLateDepth)
             {
                 using (AndroidJavaObject asyncDepthObj = _javaPlayer.Call<AndroidJavaObject>("lockAsyncPairedDepth"))
@@ -461,8 +504,21 @@ namespace Quest2DTo3D
                     {
                         try
                         {
-                            int dw = _javaPlayer.Call<int>("getAsyncDepthWidth");
-                            int dh = _javaPlayer.Call<int>("getAsyncDepthHeight");
+                            int dw = 0, dh = 0;
+                            if (_stateHeaderPtr != IntPtr.Zero)
+                            {
+                                unsafe
+                                {
+                                    long* hdr = (long*)_stateHeaderPtr.ToPointer();
+                                    dw = (int)hdr[6];
+                                    dh = (int)hdr[7];
+                                }
+                            }
+                            else
+                            {
+                                dw = _javaPlayer.Call<int>("getAsyncDepthWidth");
+                                dh = _javaPlayer.Call<int>("getAsyncDepthHeight");
+                            }
                             IntPtr depthPtr;
                             unsafe
                             {
@@ -602,6 +658,12 @@ namespace Quest2DTo3D
             _disposed = true;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
+            if (_stateHeaderObj != null)
+            {
+                _stateHeaderObj.Dispose();
+                _stateHeaderObj = null;
+                _stateHeaderPtr = IntPtr.Zero;
+            }
             if (_javaPlayer != null)
             {
                 try { _javaPlayer.Call("release"); } catch { }

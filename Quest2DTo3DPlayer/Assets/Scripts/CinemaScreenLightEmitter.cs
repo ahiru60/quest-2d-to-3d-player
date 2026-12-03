@@ -75,6 +75,11 @@ namespace Quest2DTo3D
         private float _cachedLocalZ = float.NaN;
         private float _cachedVertOffset = float.NaN;
         private bool _hasSetLightRotation;
+        private Color _lastAppliedColor = new Color(-1f, -1f, -1f, -1f);
+        private float _lastAppliedBrightness = -1f;
+        private float _lastAppliedScale = -1f;
+        private float _lastAppliedEnvMult = -1f;
+        private Vector3 _lastAppliedLightPos = new Vector3(float.NaN, 0f, 0f);
 
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
         private static readonly int BezelColorId = Shader.PropertyToID("_BezelColor");
@@ -199,8 +204,26 @@ namespace Quest2DTo3D
             _smoothedColor = Color.Lerp(_smoothedColor, _targetColor, factor);
             _smoothedBrightness = Mathf.Lerp(_smoothedBrightness, _targetBrightness, factor);
 
-            // 3. Apply environment-aware intensity & publish global uniforms for ocean/wet-sand reflection
-            ApplyLightStateImmediate();
+            // 3. Apply environment-aware intensity & publish global uniforms only when state meaningfully changed
+            float curScale = _screen != null ? Mathf.Max(0.5f, _screen.CurrentScale) : 1.0f;
+            float curEnv = ComputeEnvironmentMultiplier();
+            Vector3 curPos = _screen != null ? _screen.GetScreenCenterWorld() : (_screenLight != null ? _screenLight.transform.position : Vector3.zero);
+            bool changed = Mathf.Abs(_smoothedBrightness - _lastAppliedBrightness) > 0.0015f ||
+                           Mathf.Abs(_smoothedColor.r - _lastAppliedColor.r) > 0.002f ||
+                           Mathf.Abs(_smoothedColor.g - _lastAppliedColor.g) > 0.002f ||
+                           Mathf.Abs(_smoothedColor.b - _lastAppliedColor.b) > 0.002f ||
+                           Mathf.Abs(curScale - _lastAppliedScale) > 0.002f ||
+                           Mathf.Abs(curEnv - _lastAppliedEnvMult) > 0.002f ||
+                           (curPos - _lastAppliedLightPos).sqrMagnitude > 0.0001f;
+            if (changed)
+            {
+                _lastAppliedColor = _smoothedColor;
+                _lastAppliedBrightness = _smoothedBrightness;
+                _lastAppliedScale = curScale;
+                _lastAppliedEnvMult = curEnv;
+                _lastAppliedLightPos = curPos;
+                ApplyLightStateImmediate();
+            }
         }
 
         private void UpdateLightPlacement()

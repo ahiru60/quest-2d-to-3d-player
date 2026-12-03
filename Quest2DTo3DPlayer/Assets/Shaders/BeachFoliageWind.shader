@@ -139,7 +139,7 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 float camDist = length(camDelta);
                 half3 viewDir = (half3)(camDelta / max(camDist, 1e-4));
 
-                half varWave = (half)(sin(IN.worldPos.x * 0.13 + IN.worldPos.z * 0.11) * cos(IN.worldPos.z * 0.09 - IN.worldPos.y * 0.14) * 0.5 + 0.5);
+                half varWave = (half)(sin(IN.worldPos.x * 0.55 + IN.worldPos.z * 0.47) * cos(IN.worldPos.z * 0.39 - IN.worldPos.y * 0.31) * 0.5 + 0.5);
                 half3 tint = lerp((half3)_BaseColor.rgb, (half3)_BaseColor.rgb * (half3)_VariationTint.rgb, varWave);
                 half3 albedo = texSample.rgb * tint;
 

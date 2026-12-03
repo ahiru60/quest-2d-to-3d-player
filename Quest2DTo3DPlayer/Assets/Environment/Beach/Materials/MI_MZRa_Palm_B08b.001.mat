@@ -48,16 +48,16 @@ Material:
     m_Floats:
     - _AlphaClip: 0
     - _AtmosphereDensity: 0.16
-    - _Cutoff: 0.4
+    - _Cutoff: 0
     - _FlutterStrength: 0.035
-    - _SSSStrength: 0.62
-    - _SpecStrength: 0.14
+    - _SSSStrength: 0
+    - _SpecStrength: 0.1
     - _WindSpeed: 1.65
     - _WindStrength: 0.16
     m_Colors:
-    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+    - _BaseColor: {r: 0.86, g: 0.94, b: 0.76, a: 1}
     - _HorizonFogColor: {r: 0.56, g: 0.65, b: 0.74, a: 1}
     - _SSSColor: {r: 0.65, g: 0.76, b: 0.27999997, a: 1}
-    - _VariationTint: {r: 0.86, g: 0.94, b: 0.76, a: 1}
+    - _VariationTint: {r: 0.92, g: 0.96, b: 0.88, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

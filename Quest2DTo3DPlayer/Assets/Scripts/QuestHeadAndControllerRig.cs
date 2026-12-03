@@ -36,6 +36,75 @@ namespace Quest2DTo3D
         private static readonly InputFeatureUsage<Vector3> PointerPositionUsage = new InputFeatureUsage<Vector3>("PointerPosition");
         private static readonly InputFeatureUsage<Quaternion> PointerRotationUsage = new InputFeatureUsage<Quaternion>("PointerRotation");
 
+#if ENABLE_INPUT_SYSTEM
+        private sealed class CachedInputControls
+        {
+            public UnityEngine.InputSystem.InputDevice Device;
+            public ButtonControl IsTracked;
+            public IntegerControl TrackingState;
+            public ButtonControl NestedPtrTracked;
+            public Vector3Control NestedPos;
+            public QuaternionControl NestedRot;
+            public Vector3Control PtrPos;
+            public QuaternionControl PtrRot;
+            public Vector3Control DevPos;
+            public QuaternionControl DevRot;
+            public AxisControl TriggerAxis;
+            public ButtonControl TriggerBtn;
+            public ButtonControl PrimaryBtn;
+            public AxisControl GripAxis;
+            public ButtonControl GripBtn;
+            public ButtonControl SecondaryBtn;
+            public Vector2Control Thumbstick;
+            public AxisControl AimActVal;
+            public ButtonControl AimActBtn;
+            public AxisControl PinchVal;
+            public AxisControl SelectVal;
+            public AxisControl GraspVal;
+
+            public void Bind(UnityEngine.InputSystem.InputDevice dev, bool isHand)
+            {
+                Device = dev;
+                if (dev == null)
+                    return;
+
+                IsTracked = dev.TryGetChildControl<ButtonControl>("isTracked");
+                TrackingState = dev.TryGetChildControl<IntegerControl>("trackingState");
+                NestedPtrTracked = dev.TryGetChildControl<ButtonControl>("pointer/isTracked");
+                NestedPos = dev.TryGetChildControl<Vector3Control>("pointer/position");
+                NestedRot = dev.TryGetChildControl<QuaternionControl>("pointer/rotation");
+                PtrPos = dev.TryGetChildControl<Vector3Control>("pointerPosition");
+                PtrRot = dev.TryGetChildControl<QuaternionControl>("pointerRotation");
+                DevPos = dev.TryGetChildControl<Vector3Control>("devicePosition");
+                DevRot = dev.TryGetChildControl<QuaternionControl>("deviceRotation");
+
+                if (!isHand)
+                {
+                    TriggerAxis = dev.TryGetChildControl<AxisControl>("trigger");
+                    TriggerBtn = dev.TryGetChildControl<ButtonControl>("triggerPressed");
+                    PrimaryBtn = dev.TryGetChildControl<ButtonControl>("primaryButton");
+                    GripAxis = dev.TryGetChildControl<AxisControl>("grip");
+                    GripBtn = dev.TryGetChildControl<ButtonControl>("gripPressed");
+                    SecondaryBtn = dev.TryGetChildControl<ButtonControl>("secondaryButton");
+                    Thumbstick = dev.TryGetChildControl<Vector2Control>("thumbstick")
+                                 ?? dev.TryGetChildControl<Vector2Control>("primary2DAxis");
+                }
+                else
+                {
+                    AimActVal = dev.TryGetChildControl<AxisControl>("pointerActivateValue");
+                    AimActBtn = dev.TryGetChildControl<ButtonControl>("pointerActivated");
+                    PinchVal = dev.TryGetChildControl<AxisControl>("pinchValue")
+                               ?? dev.TryGetChildControl<AxisControl>("pinchStrengthIndex");
+                    SelectVal = dev.TryGetChildControl<AxisControl>("selectValue");
+                    GraspVal = dev.TryGetChildControl<AxisControl>("graspValue")
+                               ?? dev.TryGetChildControl<AxisControl>("pinchStrengthMiddle");
+                }
+            }
+        }
+
+        private bool _inputDevicesDirty = true;
+#endif
+
         private class ControllerHand
         {
             public XRNode Node;
@@ -66,6 +135,15 @@ namespace Quest2DTo3D
             public bool GrabbedWithGrip;
             public bool IsBrowserPointerDown;
             public Vector2 LastBrowserUv;
+#if ENABLE_INPUT_SYSTEM
+            public readonly CachedInputControls PhysicalCache = new CachedInputControls();
+            public readonly CachedInputControls HandCache = new CachedInputControls();
+#endif
+            [System.NonSerialized] public Collider LastHitCollider;
+            [System.NonSerialized] public ScreenCornerGrips CachedHitScreenGrips;
+            [System.NonSerialized] public HudDragHandle CachedHitHudHandle;
+            [System.NonSerialized] public ScreenMoveBarHandle CachedHitMoveBar;
+            [System.NonSerialized] public ScreenCornerGripHandle CachedHitCornerGrip;
         }
 
         private ControllerHand _leftHand;
@@ -181,12 +259,44 @@ namespace Quest2DTo3D
         private void OnEnable()
         {
             Application.onBeforeRender += OnBeforeRender;
+#if ENABLE_INPUT_SYSTEM
+            InputSystem.onDeviceChange += HandleInputDeviceChange;
+            _inputDevicesDirty = true;
+#endif
         }
 
         private void OnDisable()
         {
             Application.onBeforeRender -= OnBeforeRender;
+#if ENABLE_INPUT_SYSTEM
+            InputSystem.onDeviceChange -= HandleInputDeviceChange;
+#endif
         }
+
+#if ENABLE_INPUT_SYSTEM
+        private void HandleInputDeviceChange(UnityEngine.InputSystem.InputDevice device, InputDeviceChange change)
+        {
+            _inputDevicesDirty = true;
+        }
+
+        private void RefreshCachedInputDevicesIfNeeded()
+        {
+            if (!_inputDevicesDirty)
+                return;
+            _inputDevicesDirty = false;
+
+            if (_leftHand != null)
+            {
+                _leftHand.PhysicalCache.Bind(FindPhysicalControllerDevice(true), isHand: false);
+                _leftHand.HandCache.Bind(FindHandInteractionDevice(true), isHand: true);
+            }
+            if (_rightHand != null)
+            {
+                _rightHand.PhysicalCache.Bind(FindPhysicalControllerDevice(false), isHand: false);
+                _rightHand.HandCache.Bind(FindHandInteractionDevice(false), isHand: true);
+            }
+        }
+#endif
 
         private void UpdateHeadPose()
         {
@@ -264,8 +374,8 @@ namespace Quest2DTo3D
             return null;
         }
 
-        private static bool TryReadPoseFromDevice(
-            UnityEngine.InputSystem.InputDevice dev,
+        private static bool TryReadPoseFromCached(
+            CachedInputControls cache,
             out Vector3 pos,
             out Quaternion rot,
             out bool isAimPose)
@@ -275,15 +385,12 @@ namespace Quest2DTo3D
             isAimPose = false;
 
             // 1. Nested PoseControl "pointer/position" & "pointer/rotation" (OpenXR HandInteraction & TouchPlus/OculusTouch aim pose!)
-            var nestedPos = dev.TryGetChildControl<Vector3Control>("pointer/position");
-            var nestedRot = dev.TryGetChildControl<QuaternionControl>("pointer/rotation");
-            if (nestedPos != null && nestedRot != null)
+            if (cache.NestedPos != null && cache.NestedRot != null)
             {
-                var nestedTracked = dev.TryGetChildControl<ButtonControl>("pointer/isTracked");
-                if (nestedTracked == null || nestedTracked.isPressed)
+                if (cache.NestedPtrTracked == null || cache.NestedPtrTracked.isPressed)
                 {
-                    Vector3 ap = nestedPos.ReadValue();
-                    Quaternion ar = nestedRot.ReadValue();
+                    Vector3 ap = cache.NestedPos.ReadValue();
+                    Quaternion ar = cache.NestedRot.ReadValue();
                     if ((ar.x * ar.x + ar.y * ar.y + ar.z * ar.z + ar.w * ar.w) > 0.01f && ap.sqrMagnitude > 0.00001f)
                     {
                         pos = ap;
@@ -295,12 +402,10 @@ namespace Quest2DTo3D
             }
 
             // 2. Top-level XRSDK compat "pointerPosition" & "pointerRotation"
-            var pPos = dev.TryGetChildControl<Vector3Control>("pointerPosition");
-            var pRot = dev.TryGetChildControl<QuaternionControl>("pointerRotation");
-            if (pPos != null && pRot != null)
+            if (cache.PtrPos != null && cache.PtrRot != null)
             {
-                Vector3 ap = pPos.ReadValue();
-                Quaternion ar = pRot.ReadValue();
+                Vector3 ap = cache.PtrPos.ReadValue();
+                Quaternion ar = cache.PtrRot.ReadValue();
                 if ((ar.x * ar.x + ar.y * ar.y + ar.z * ar.z + ar.w * ar.w) > 0.01f && ap.sqrMagnitude > 0.00001f)
                 {
                     pos = ap;
@@ -311,12 +416,10 @@ namespace Quest2DTo3D
             }
 
             // 3. Fallback: devicePosition & deviceRotation (grip/wrist pose)
-            var dPos = dev.TryGetChildControl<Vector3Control>("devicePosition");
-            var dRot = dev.TryGetChildControl<QuaternionControl>("deviceRotation");
-            if (dPos != null && dRot != null)
+            if (cache.DevPos != null && cache.DevRot != null)
             {
-                Vector3 dp = dPos.ReadValue();
-                Quaternion dr = dRot.ReadValue();
+                Vector3 dp = cache.DevPos.ReadValue();
+                Quaternion dr = cache.DevRot.ReadValue();
                 if ((dr.x * dr.x + dr.y * dr.y + dr.z * dr.z + dr.w * dr.w) > 0.01f && dp.sqrMagnitude > 0.00001f)
                 {
                     pos = dp;
@@ -330,7 +433,7 @@ namespace Quest2DTo3D
         }
 
         private bool TrySamplePhysicalControllerFromInputSystem(
-            bool isLeft,
+            ControllerHand hand,
             out Vector3 localPos,
             out Quaternion localRot,
             out bool triggerDown,
@@ -347,56 +450,46 @@ namespace Quest2DTo3D
             secondaryDown = false;
             thumbstick = Vector2.zero;
 
-            var ctrl = FindPhysicalControllerDevice(isLeft);
-            if (ctrl == null)
+            var cache = hand.PhysicalCache;
+            if (cache.Device == null || !cache.Device.added || !cache.Device.enabled)
                 return false;
 
-            var trackedCtrl = ctrl.TryGetChildControl<ButtonControl>("isTracked");
-            if (trackedCtrl == null || !trackedCtrl.isPressed)
+            if (cache.IsTracked == null || !cache.IsTracked.isPressed)
                 return false;
 
-            var trackingStateCtrl = ctrl.TryGetChildControl<IntegerControl>("trackingState");
-            if (trackingStateCtrl != null && trackingStateCtrl.ReadValue() == 0)
+            if (cache.TrackingState != null && cache.TrackingState.ReadValue() == 0)
                 return false;
 
-            if (!TryReadPoseFromDevice(ctrl, out localPos, out localRot, out bool gotAim))
+            if (!TryReadPoseFromCached(cache, out localPos, out localRot, out bool gotAim))
                 return false;
 
             if (!gotAim && Mathf.Abs(controllerGripPitchFallbackDegrees) > 0.1f)
                 localRot = localRot * Quaternion.Euler(controllerGripPitchFallbackDegrees, 0f, 0f);
 
-            var trigAxis = ctrl.TryGetChildControl<AxisControl>("trigger");
-            if (trigAxis != null)
+            if (cache.TriggerAxis != null)
             {
-                triggerStrength = Mathf.Clamp01(trigAxis.ReadValue());
+                triggerStrength = Mathf.Clamp01(cache.TriggerAxis.ReadValue());
                 if (triggerStrength > triggerThreshold)
                     triggerDown = true;
             }
-            var trigBtn = ctrl.TryGetChildControl<ButtonControl>("triggerPressed");
-            if (trigBtn != null && trigBtn.isPressed)
+            if (cache.TriggerBtn != null && cache.TriggerBtn.isPressed)
             {
                 triggerDown = true;
                 triggerStrength = 1f;
             }
-            var primBtn = ctrl.TryGetChildControl<ButtonControl>("primaryButton");
-            if (primBtn != null && primBtn.isPressed)
+            if (cache.PrimaryBtn != null && cache.PrimaryBtn.isPressed)
                 triggerDown = true;
 
-            var gripAxis = ctrl.TryGetChildControl<AxisControl>("grip");
-            if (gripAxis != null && gripAxis.ReadValue() > gripThreshold)
+            if (cache.GripAxis != null && cache.GripAxis.ReadValue() > gripThreshold)
                 gripDown = true;
-            var gripBtn = ctrl.TryGetChildControl<ButtonControl>("gripPressed");
-            if (gripBtn != null && gripBtn.isPressed)
+            if (cache.GripBtn != null && cache.GripBtn.isPressed)
                 gripDown = true;
 
-            var secBtn = ctrl.TryGetChildControl<ButtonControl>("secondaryButton");
-            if (secBtn != null && secBtn.isPressed)
+            if (cache.SecondaryBtn != null && cache.SecondaryBtn.isPressed)
                 secondaryDown = true;
 
-            var stickCtrl = ctrl.TryGetChildControl<Vector2Control>("thumbstick")
-                            ?? ctrl.TryGetChildControl<Vector2Control>("primary2DAxis");
-            if (stickCtrl != null)
-                thumbstick = stickCtrl.ReadValue();
+            if (cache.Thumbstick != null)
+                thumbstick = cache.Thumbstick.ReadValue();
 
             return true;
         }
@@ -423,11 +516,13 @@ namespace Quest2DTo3D
             isHandTracking = false;
 
 #if ENABLE_INPUT_SYSTEM
+            RefreshCachedInputDevicesIfNeeded();
+
             // 1. PRIORITY: Physical Touch Controller (if actively tracked in InputSystem).
             // Checking physical controller FIRST prevents Quest's multimodal/stale HandInteraction device
             // from hijacking rays and swallowing trigger clicks when switching from hands back to controllers!
             if (TrySamplePhysicalControllerFromInputSystem(
-                    hand.IsLeft,
+                    hand,
                     out localPos,
                     out localRot,
                     out triggerDown,
@@ -441,32 +536,21 @@ namespace Quest2DTo3D
             }
 
             // 2. OpenXR Hand Interaction Profile (when bare hands are tracked and controllers are set down)
-            var handDev = FindHandInteractionDevice(hand.IsLeft);
-            if (handDev != null)
+            var handCache = hand.HandCache;
+            if (handCache.Device != null && handCache.Device.added && handCache.Device.enabled)
             {
-                var trackedCtrl = handDev.TryGetChildControl<ButtonControl>("isTracked");
-                var ptrTrackedCtrl = handDev.TryGetChildControl<ButtonControl>("pointer/isTracked");
-                bool handTracked = (trackedCtrl != null && trackedCtrl.isPressed) ||
-                                   (ptrTrackedCtrl != null && ptrTrackedCtrl.isPressed);
-                if (handTracked && TryReadPoseFromDevice(handDev, out Vector3 hPos, out Quaternion hRot, out _))
+                bool handTracked = (handCache.IsTracked != null && handCache.IsTracked.isPressed) ||
+                                   (handCache.NestedPtrTracked != null && handCache.NestedPtrTracked.isPressed);
+                if (handTracked && TryReadPoseFromCached(handCache, out Vector3 hPos, out Quaternion hRot, out _))
                 {
                     isHandTracking = true;
                     localPos = hPos;
                     localRot = hRot;
 
-                    // Read all standard OpenXR hand pinch/select controls without letting aimReady swallow downward-HUD clicks
-                    var aimActValCtrl = handDev.TryGetChildControl<AxisControl>("pointerActivateValue");
-                    var aimActBtnCtrl = handDev.TryGetChildControl<ButtonControl>("pointerActivated");
-                    var pinchValCtrl = handDev.TryGetChildControl<AxisControl>("pinchValue")
-                                       ?? handDev.TryGetChildControl<AxisControl>("pinchStrengthIndex");
-                    var selectValCtrl = handDev.TryGetChildControl<AxisControl>("selectValue");
-                    var graspValCtrl = handDev.TryGetChildControl<AxisControl>("graspValue")
-                                       ?? handDev.TryGetChildControl<AxisControl>("pinchStrengthMiddle");
-
-                    float aimActVal = aimActValCtrl != null ? Mathf.Clamp01(aimActValCtrl.ReadValue()) : 0f;
-                    bool aimActBtn = aimActBtnCtrl != null && aimActBtnCtrl.isPressed;
-                    float rawPinchVal = pinchValCtrl != null ? Mathf.Clamp01(pinchValCtrl.ReadValue()) : 0f;
-                    float selectVal = selectValCtrl != null ? Mathf.Clamp01(selectValCtrl.ReadValue()) : 0f;
+                    float aimActVal = handCache.AimActVal != null ? Mathf.Clamp01(handCache.AimActVal.ReadValue()) : 0f;
+                    bool aimActBtn = handCache.AimActBtn != null && handCache.AimActBtn.isPressed;
+                    float rawPinchVal = handCache.PinchVal != null ? Mathf.Clamp01(handCache.PinchVal.ReadValue()) : 0f;
+                    float selectVal = handCache.SelectVal != null ? Mathf.Clamp01(handCache.SelectVal.ReadValue()) : 0f;
 
                     // Use the strongest active pinch signal (pointerActivateValue is primary on Quest XR_EXT_hand_interaction)
                     pinchStrength = aimActVal > 0.01f
@@ -479,7 +563,7 @@ namespace Quest2DTo3D
 
                     triggerDown = (pinchStrength >= effectivePinchThresh) || aimActBtn;
 
-                    float graspStrength = graspValCtrl != null ? Mathf.Clamp01(graspValCtrl.ReadValue()) : 0f;
+                    float graspStrength = handCache.GraspVal != null ? Mathf.Clamp01(handCache.GraspVal.ReadValue()) : 0f;
                     float gPressThresh = Mathf.Clamp(graspThreshold, 0.55f, 0.95f);
                     float gReleaseThresh = Mathf.Clamp(graspReleaseThreshold, 0.35f, gPressThresh - 0.05f);
                     float effectiveGraspThresh = hand.WasGripDown ? gReleaseThresh : gPressThresh;
@@ -747,13 +831,22 @@ namespace Quest2DTo3D
                     : 0.016f;
                 hand.Dot.transform.localScale = Vector3.one * dotScale;
 
+                // Cache GetComponentInParent lookups per hovered collider (0 hierarchy walks while pointing at same collider!)
+                if (hit.collider != hand.LastHitCollider)
+                {
+                    hand.LastHitCollider = hit.collider;
+                    hand.CachedHitScreenGrips = hit.collider.GetComponentInParent<ScreenCornerGrips>();
+                    hand.CachedHitHudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
+                    hand.CachedHitMoveBar = hit.collider.GetComponentInParent<ScreenMoveBarHandle>();
+                    hand.CachedHitCornerGrip = hit.collider.GetComponentInParent<ScreenCornerGripHandle>();
+                }
+
                 // Reveal screen corner resize grips & move bar whenever pointer is on the screen or its handles
-                var hitScreenGrips = hit.collider.GetComponentInParent<ScreenCornerGrips>();
-                if (hitScreenGrips != null)
-                    hitScreenGrips.NotifyPointerOnScreen();
+                if (hand.CachedHitScreenGrips != null)
+                    hand.CachedHitScreenGrips.NotifyPointerOnScreen();
 
                 // Priority A: Dedicated HUD Grab Bar Handle
-                var hudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
+                var hudHandle = hand.CachedHitHudHandle;
                 if (hudHandle != null && hudHandle.TargetPanel != null)
                 {
                     hitInteractable = true;
@@ -774,7 +867,7 @@ namespace Quest2DTo3D
                     SetHoveredHudHandle(hand, null);
 
                     // Priority B: External Screen Move Bar (outside bottom of screen)
-                    var screenMoveBar = hit.collider.GetComponentInParent<ScreenMoveBarHandle>();
+                    var screenMoveBar = hand.CachedHitMoveBar;
                     if (screenMoveBar != null && screenMoveBar.Screen != null && screenMoveBar.Screen.AllowRepositioning)
                     {
                         hitInteractable = true;
@@ -801,7 +894,7 @@ namespace Quest2DTo3D
                         SetHoveredScreenMoveBar(hand, null);
 
                         // Priority C: Interactive 3D Screen Corner Resize Grips
-                        var cornerGrip = hit.collider.GetComponentInParent<ScreenCornerGripHandle>();
+                        var cornerGrip = hand.CachedHitCornerGrip;
                         if (cornerGrip != null && cornerGrip.Screen != null)
                         {
                             hitInteractable = true;

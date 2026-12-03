@@ -194,6 +194,10 @@ public class UniversalMedia3VideoPlayer {
     private volatile long _durationMs = 0;
     private volatile long _positionMs = 0;
 
+    // 64-byte (8 x long) direct state header for batched single-JNI-call per-frame polling from Unity
+    private final ByteBuffer _stateHeaderBuf = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
+    private final java.nio.LongBuffer _stateHeaderLongs = _stateHeaderBuf.asLongBuffer();
+
     private final Runnable _positionTicker = new Runnable() {
         @Override
         public void run() {
@@ -1007,6 +1011,43 @@ public class UniversalMedia3VideoPlayer {
         _pairedDepthEnabled = enabled;
     }
 
+    public ByteBuffer getStateHeaderBuffer() {
+        return _stateHeaderBuf;
+    }
+
+    /**
+     * Single-JNI-call hot path: writes playback flags, frame dimensions, position, and depth dimensions
+     * into _stateHeaderBuf and atomically locks the latest RGBA frame if available.
+     * Header layout (8 x int64):
+     *   [0] flags (bit0=hasError, bit1=isPrepared, bit2=isPlaying, bit3=reachedEnd, bit4=lockedFrameHasDepth)
+     *   [1] lockedBufferWidth
+     *   [2] lockedBufferHeight
+     *   [3] positionMs (lockedFramePositionMs if frame locked, else current _positionMs)
+     *   [4] lockedDepthWidth
+     *   [5] lockedDepthHeight
+     *   [6] asyncDepthWidth
+     *   [7] asyncDepthHeight
+     */
+    public ByteBuffer pollAndLockLatestFrame() {
+        ByteBuffer frameBuf = lockLatestFrame();
+        long flags = 0L;
+        if (_hasError) flags |= 1L;
+        if (_isPrepared) flags |= 2L;
+        if (_isPlaying) flags |= 4L;
+        if (_reachedEnd) flags |= 8L;
+        if (frameBuf != null && _lockedFrameHasDepth) flags |= 16L;
+
+        _stateHeaderLongs.put(0, flags);
+        _stateHeaderLongs.put(1, frameBuf != null ? _bufferWidth : 0L);
+        _stateHeaderLongs.put(2, frameBuf != null ? _bufferHeight : 0L);
+        _stateHeaderLongs.put(3, (frameBuf != null && _lockedFramePositionMs >= 0L) ? _lockedFramePositionMs : _positionMs);
+        _stateHeaderLongs.put(4, frameBuf != null ? _lockedDepthWidth : 0L);
+        _stateHeaderLongs.put(5, frameBuf != null ? _lockedDepthHeight : 0L);
+        _stateHeaderLongs.put(6, _asyncDepthWidth);
+        _stateHeaderLongs.put(7, _asyncDepthHeight);
+        return frameBuf;
+    }
+
     /**
      * Locks and returns the latest decoded RGBA8888 direct ByteBuffer if a new frame is ready.
      * Call unlockLatestFrame() immediately after uploading to Unity Texture2D.
@@ -1062,6 +1103,8 @@ public class UniversalMedia3VideoPlayer {
             }
             _asyncDepthWidth = dw;
             _asyncDepthHeight = dh;
+            _stateHeaderLongs.put(6, dw);
+            _stateHeaderLongs.put(7, dh);
         }
         return buf;
     }

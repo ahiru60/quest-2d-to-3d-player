@@ -52,7 +52,7 @@ namespace Quest2DTo3D
         [SerializeField, Range(60, 3600)] private int maxAheadFrames = 1800;
 
         [Header("Development Debug Overlay (Turn OFF for Production Builds)")]
-        [SerializeField] private bool enableDevDebug = true;
+        [SerializeField] private bool enableDevDebug = false;
 
         [Header("3D Stereo Parameters")]
         [SerializeField, Range(0.0f, 0.08f)] private float depthStrength = 0.032f;
@@ -339,6 +339,7 @@ namespace Quest2DTo3D
         private bool _lastRequestedRefresh3D;
         private string _lastBrowserPageTitle = "";
         private string _lastRtBackendLabel = "";
+        private string _lastBrowserStatusKey = "";
         private readonly List<XRDisplaySubsystem> _xrDisplays = new List<XRDisplaySubsystem>();
 
         // Dev debug telemetry & web low-res realtime fallback state
@@ -358,6 +359,10 @@ namespace Quest2DTo3D
         {
             Application.targetFrameRate = 90;
             QualitySettings.vSyncCount = 0;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
+            Application.SetStackTraceLogType(LogType.Warning, StackTraceLogType.None);
+#endif
             ApplyProductionVrDisplaySettings();
 
             _videoPlayer = GetComponent<VideoPlayer>();
@@ -578,6 +583,7 @@ namespace Quest2DTo3D
 
             _prebakeBackend = new UniversalVideoPlayerBackend(_prebakeVideoPlayer, muted: true, maxWidth: 320, maxHeight: 180);
             _prebakeBackend.TargetTexture = _prebakeRT;
+            _prebakeBackend.DirectBindVideoTexture = true;
             _prebakeBackend.SetLooping(false);
             _prebakeBackend.OnPrepared += OnPrebakePrepared;
             _prebakeBackend.OnEndReached += OnPrebakeEndReached;
@@ -1114,13 +1120,22 @@ namespace Quest2DTo3D
             bool mainUploaded = false;
             if (!_isDemoMode)
             {
-                mainUploaded = _mainBackend != null && _mainBackend.Tick();
+                if (_mainBackend != null)
+                {
+                    // Skip redundant 1080p Graphics.Blit + mipmap generation when the OpenXR hardware
+                    // Composition Layer is active (it already generates mipmaps on its eye textures).
+                    _mainBackend.DirectBindVideoTexture = _compositionLayer != null && _compositionLayer.IsHardwareLayerActive;
+                    mainUploaded = _mainBackend.Tick();
+                }
                 if (mainUploaded)
                 {
                     _videoFrameCounter++;
                     _compositionLayer?.MarkContentDirty();
                 }
-                _prebakeBackend?.Tick();
+                if (_prebakeBackend != null && ((_isPreparingVideo && enableLookaheadPrebuffer) || (IsPrebufferActive && !_prebakeReachedEnd)))
+                {
+                    _prebakeBackend.Tick();
+                }
             }
 
             if (_isPreparingVideo)
@@ -1286,9 +1301,14 @@ namespace Quest2DTo3D
                 if (stereoMaterial != null && browserDisplayTex != null)
                     stereoMaterial.SetTexture(MainTexId, browserDisplayTex);
 
-                BufferStatusText = viewMode == StereoViewMode.VR_Flat_2D
-                    ? $"2D Web ({_browserBackend.BackendLabel})"
-                    : $"3D Native Web ({_browserBackend.BackendLabel})";
+                string bypassKey = viewMode == StereoViewMode.VR_Flat_2D ? "2DWeb" : "3DNativeWeb";
+                if (!string.Equals(_lastBrowserStatusKey, bypassKey, StringComparison.Ordinal))
+                {
+                    _lastBrowserStatusKey = bypassKey;
+                    BufferStatusText = viewMode == StereoViewMode.VR_Flat_2D
+                        ? $"2D Web ({_browserBackend.BackendLabel})"
+                        : $"3D Native Web ({_browserBackend.BackendLabel})";
+                }
                 return;
             }
 
@@ -1309,13 +1329,23 @@ namespace Quest2DTo3D
 
             if (_browserBackend.IsLoading && _browserBackend.LoadProgress < 100)
             {
-                BufferStatusText = $"Loading {_browserBackend.LoadProgress}%";
+                string loadKey = $"Load{_browserBackend.LoadProgress}";
+                if (!string.Equals(_lastBrowserStatusKey, loadKey, StringComparison.Ordinal))
+                {
+                    _lastBrowserStatusKey = loadKey;
+                    BufferStatusText = $"Loading {_browserBackend.LoadProgress}%";
+                }
             }
             else
             {
-                BufferStatusText = isFullNow
-                    ? $"3D FullVid ({_browserBackend.BackendLabel})"
-                    : $"3D Live ({_browserBackend.BackendLabel})";
+                string liveKey = isFullNow ? "FullVid" : "Live";
+                if (!string.Equals(_lastBrowserStatusKey, liveKey, StringComparison.Ordinal))
+                {
+                    _lastBrowserStatusKey = liveKey;
+                    BufferStatusText = isFullNow
+                        ? $"3D FullVid ({_browserBackend.BackendLabel})"
+                        : $"3D Live ({_browserBackend.BackendLabel})";
+                }
             }
 
             if (stereoMaterial != null && browserDisplayTex != null)
@@ -1329,7 +1359,14 @@ namespace Quest2DTo3D
                 float[] preSampledGrid = _browserBackend.HasPairedDepthGridThisTick ? _browserBackend.PairedDepthGrid16x9 : null;
                 HandlePairedDepthReady(_browserBackend.PairedDepthTexture, browserDisplayTex, preSampledGrid, skipGpuReadback: _depthEstimator.IsUsingNativeLiteRT);
                 if (!(_browserBackend.IsLoading && _browserBackend.LoadProgress < 100))
-                    BufferStatusText = $"Web RT {_depthEstimator.ActiveBackendLabel}";
+                {
+                    string rtLabel = _depthEstimator.ActiveBackendLabel;
+                    if (!string.Equals(_lastBrowserStatusKey, rtLabel, StringComparison.Ordinal))
+                    {
+                        _lastBrowserStatusKey = rtLabel;
+                        BufferStatusText = $"Web RT {rtLabel}";
+                    }
+                }
             }
             else if (_browserBackend.IsHardwarePairedDepthActive && _depthEstimator.IsUsingNativeLiteRT && _browserBackend.PairedDepthTexture != null)
             {
@@ -1959,7 +1996,8 @@ namespace Quest2DTo3D
                                 _prebakeStallTimer = 0f;
                                 _pendingPrebakeFrameIndex = prebakeFrame;
                                 _pendingPrebakeTimer = 0f;
-                                if (_depthEstimator.SubmitVideoFrame(_prebakeRT))
+                                Texture prebakeTex = _prebakeBackend.DisplayTexture != null ? _prebakeBackend.DisplayTexture : _prebakeRT;
+                                if (_depthEstimator.SubmitVideoFrame(prebakeTex))
                                 {
                                     _lastPrebakeSubmittedFrame = prebakeFrame;
                                     // Only yield 1 idle VR frame once we already have 10+ seconds safely cached ahead
@@ -2206,7 +2244,8 @@ namespace Quest2DTo3D
                             _prebakeStallTimer = 0f;
                             _pendingPrebakeFrameIndex = prebakeFrame;
                             _pendingPrebakeTimer = 0f;
-                            if (_depthEstimator.SubmitVideoFrame(_prebakeRT))
+                            Texture prebakeTex = _prebakeBackend.DisplayTexture != null ? _prebakeBackend.DisplayTexture : _prebakeRT;
+                            if (_depthEstimator.SubmitVideoFrame(prebakeTex))
                             {
                                 _lastPrebakeSubmittedFrame = prebakeFrame;
                                 // Smooth GPU-share pacing: once safely buffered ahead, yield idle VR frames so
