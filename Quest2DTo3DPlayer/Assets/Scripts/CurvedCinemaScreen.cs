@@ -74,8 +74,19 @@ namespace Quest2DTo3D
         private float _cornerGrabInitialRadius;
         private float _cornerGrabInitialScale;
 
+        // Scene-authored defaults captured once at startup for clean app-start resets
+        private Vector3 _defaultPosition;
+        private Quaternion _defaultRotation = Quaternion.identity;
+        private float _defaultScale = 1.0f;
+        private float _defaultCurvature = 0.0f;
+        private float _defaultAspectRatio = 16f / 9f;
+        private float _defaultCornerRadius = 0.052f;
+        private bool _hasCapturedDefaults;
+
         private void Awake()
         {
+            CaptureDefaultsIfNeeded();
+
             _meshRenderer = GetComponent<MeshRenderer>();
             _meshCollider = GetComponent<MeshCollider>();
             if (_meshCollider == null)
@@ -86,11 +97,69 @@ namespace Quest2DTo3D
             _currentScale = Mathf.Clamp(transform.localScale.x, minScale, maxScale);
             _targetScale = _currentScale;
 
+            if (Camera.main != null)
+                EnsurePoseInitialized(Camera.main.transform);
+
             // Ensure interactive corner grips & dynamic cinema screen light emitter exist at runtime
             if (GetComponent<ScreenCornerGrips>() == null)
                 gameObject.AddComponent<ScreenCornerGrips>();
             if (GetComponent<CinemaScreenLightEmitter>() == null)
                 gameObject.AddComponent<CinemaScreenLightEmitter>();
+        }
+
+        private void CaptureDefaultsIfNeeded()
+        {
+            if (_hasCapturedDefaults)
+                return;
+
+            _defaultPosition = transform.position;
+            _defaultRotation = transform.rotation;
+            _defaultScale = Mathf.Clamp(transform.localScale.x, minScale, maxScale);
+            _defaultCurvature = Mathf.Clamp01(curvature);
+            _defaultAspectRatio = Mathf.Clamp(aspectRatio, 0.5f, 2.75f);
+            _defaultCornerRadius = Mathf.Clamp(cornerRadius, 0f, 0.25f);
+            _hasCapturedDefaults = true;
+        }
+
+        /// <summary>
+        /// Resets the screen transform, scale, curvature, corner radius, and aspect ratio back to its
+        /// clean scene-authored default state (used on every app start).
+        /// </summary>
+        public void ResetToDefault(Transform headTransform = null)
+        {
+            CaptureDefaultsIfNeeded();
+
+            _isGrabbed = false;
+            _isCornerResizing = false;
+
+            transform.position = _defaultPosition;
+            transform.rotation = _defaultRotation;
+            transform.localScale = Vector3.one * _defaultScale;
+
+            curvature = _defaultCurvature;
+            aspectRatio = _defaultAspectRatio;
+            cornerRadius = _defaultCornerRadius;
+            RebuildMesh();
+
+            _hasPoseInitialized = false;
+            if (headTransform == null && Camera.main != null)
+                headTransform = Camera.main.transform;
+
+            if (headTransform != null)
+            {
+                EnsurePoseInitialized(headTransform);
+            }
+            else
+            {
+                _currentAim = transform.forward.sqrMagnitude > 0.001f ? transform.forward.normalized : Vector3.forward;
+                _targetAim = _currentAim;
+                _currentDistance = radius;
+                _targetDistance = radius;
+                _currentScale = _defaultScale;
+                _targetScale = _defaultScale;
+            }
+
+            OnScaleChanged?.Invoke(_currentScale);
         }
 
         private void Start()

@@ -33,6 +33,7 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
             Tags { "LightMode" = "UniversalForward" }
             Cull Back
             ZWrite On
+            ZTest LEqual
             Blend SrcAlpha OneMinusSrcAlpha
 
             HLSLPROGRAM
@@ -388,9 +389,12 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
 
         // Pass 2: Offscreen Composition Layer Eye Synthesis (runs once per video frame into native L/R swapchain textures!)
         // Bypasses XR eye-buffer double-resampling; Meta Quest hardware compositor handles single-pass TimeWarp + SuperSampling!
+        // Custom LightMode prevents URP's DrawObjectsPass (which renders UniversalForward + SRPDefaultUnlit) from drawing
+        // this ZTest-Always fullscreen blit pass onto the 3D screen mesh in Scene/Game/XR views.
         Pass
         {
             Name "OffscreenEyeSynthesisPass"
+            Tags { "LightMode" = "OffscreenBlitOnly" }
             Cull Off
             ZWrite Off
             ZTest Always

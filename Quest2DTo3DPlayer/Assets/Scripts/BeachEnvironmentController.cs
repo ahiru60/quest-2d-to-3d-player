@@ -78,7 +78,6 @@ namespace Quest2DTo3D
         };
 
         private bool _isBeachActive;
-        private bool _isRestoringPrefs;
         private BeachTimeOfDay _timeOfDay = BeachTimeOfDay.Day;
         private float _activeCampfireIntensity = 3.6f;
         private float _baseCampfireIntensity = 3.6f;
@@ -94,6 +93,22 @@ namespace Quest2DTo3D
         private float _nextStartupProbeRefreshTime;
         private float _flickerAccumTime;
         private const float FlickerUpdateInterval = 1f / 30f;
+
+        // Authored daytime ocean material defaults captured from BeachOceanWater.mat so the APK
+        // always matches the Unity Editor look instead of overwriting it with hardcoded colors/reflections.
+        private bool _hasAuthoredOceanDefaults;
+        private Color _authoredOceanShallow = new Color(0.471f, 0.825f, 0.868f, 1f);
+        private Color _authoredOceanDeep = new Color(0.107f, 0.306f, 0.443f, 1f);
+        private Color _authoredOceanSss = new Color(0.140f, 0.440f, 0.400f, 1f);
+        private Color _authoredOceanSunGlow = new Color(0.991f, 0.833f, 0.565f, 1f);
+        private Color _authoredOceanMoonGlow = new Color(0.76f, 0.88f, 1.0f, 1f);
+        private Color _authoredOceanHorizonFog = new Color(0.399f, 0.502f, 0.575f, 1f);
+        private float _authoredOceanReflection = 0.20f;
+        private Vector4 _authoredOceanSunDir = new Vector4(0.28f, 0.41f, 0.87f, 0f);
+        private Vector4 _authoredOceanMoonDir = new Vector4(-0.36f, 0.32f, 0.87f, 0f);
+        private float _authoredSunElevation = 24f;
+        private float _authoredSunAzimuth = 18f;
+        private float _authoredCloudCoverage = 0.48f;
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -126,6 +141,7 @@ namespace Quest2DTo3D
                 postProcessVolume = FindAnyObjectByType<Volume>();
 
             _mpb = new MaterialPropertyBlock();
+            CaptureAuthoredOceanMaterialDefaults();
             EnsureDynamicSkyMaterial();
 
             if (campfireLight != null)
@@ -141,31 +157,33 @@ namespace Quest2DTo3D
                     _baseLanternIntensities[i] = lanternLights[i] != null ? lanternLights[i].intensity : 1.9f;
             }
 
-            _isRestoringPrefs = true;
-            bool hasSavedSun = false;
-            if (UserPreferences.TryGetSunElevation(out float savedElev))
-            {
-                sunElevationDegrees = savedElev;
-                hasSavedSun = true;
-            }
-            if (UserPreferences.TryGetSunAzimuth(out float savedAzim))
-            {
-                sunAzimuthDegrees = savedAzim;
-                hasSavedSun = true;
-            }
-            if (UserPreferences.TryGetCloudCoverage(out float savedClouds))
-            {
-                cloudCoverage = savedClouds;
-            }
+            // Always start from the exact values authored in the Unity Editor (clear any stale PlayerPrefs)
+            _authoredSunElevation = sunElevationDegrees;
+            _authoredSunAzimuth = sunAzimuthDegrees;
+            _authoredCloudCoverage = cloudCoverage;
 
-            _timeOfDay = hasSavedSun ? ClassifyTimeOfDayFromSunElevation(sunElevationDegrees) : initialTimeOfDay;
-            bool initialBeachEnabled = UserPreferences.TryGetBeachEnabled(out bool savedBeach)
-                ? savedBeach
-                : startInBeachEnvironment;
-            SetBeachEnabled(initialBeachEnabled);
-            _isRestoringPrefs = false;
+            UserPreferences.ClearBeachEnvironment();
+            _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
+            SetBeachEnabled(startInBeachEnvironment);
             _startupProbeRefreshesRemaining = 2;
             _nextStartupProbeRefreshTime = Time.unscaledTime + 0.15f;
+        }
+
+        private void CaptureAuthoredOceanMaterialDefaults()
+        {
+            if (_hasAuthoredOceanDefaults || oceanMaterial == null)
+                return;
+
+            if (oceanMaterial.HasProperty(ShallowColorId)) _authoredOceanShallow = oceanMaterial.GetColor(ShallowColorId);
+            if (oceanMaterial.HasProperty(DeepColorId)) _authoredOceanDeep = oceanMaterial.GetColor(DeepColorId);
+            if (oceanMaterial.HasProperty(SssColorId)) _authoredOceanSss = oceanMaterial.GetColor(SssColorId);
+            if (oceanMaterial.HasProperty(SunGlowColorId)) _authoredOceanSunGlow = oceanMaterial.GetColor(SunGlowColorId);
+            if (oceanMaterial.HasProperty(MoonGlowColorId)) _authoredOceanMoonGlow = oceanMaterial.GetColor(MoonGlowColorId);
+            if (oceanMaterial.HasProperty(HorizonFogColorId)) _authoredOceanHorizonFog = oceanMaterial.GetColor(HorizonFogColorId);
+            if (oceanMaterial.HasProperty(ReflectionStrengthId)) _authoredOceanReflection = oceanMaterial.GetFloat(ReflectionStrengthId);
+            if (oceanMaterial.HasProperty(SunDirId)) _authoredOceanSunDir = oceanMaterial.GetVector(SunDirId);
+            if (oceanMaterial.HasProperty(MoonDirId)) _authoredOceanMoonDir = oceanMaterial.GetVector(MoonDirId);
+            _hasAuthoredOceanDefaults = true;
         }
 
         private void Start()
@@ -191,6 +209,22 @@ namespace Quest2DTo3D
         private void OnDestroy()
         {
             UserPreferences.SaveNow();
+#if UNITY_EDITOR
+            // Restore authored BeachOceanWater.mat properties when exiting Play Mode so the asset on disk stays untouched
+            if (_hasAuthoredOceanDefaults && oceanMaterial != null)
+            {
+                ApplyOceanPalette(
+                    _authoredOceanShallow,
+                    _authoredOceanDeep,
+                    _authoredOceanSss,
+                    _authoredOceanSunGlow,
+                    _authoredOceanMoonGlow,
+                    _authoredOceanHorizonFog,
+                    _authoredOceanReflection,
+                    new Vector3(_authoredOceanSunDir.x, _authoredOceanSunDir.y, _authoredOceanSunDir.z),
+                    new Vector3(_authoredOceanMoonDir.x, _authoredOceanMoonDir.y, _authoredOceanMoonDir.z));
+            }
+#endif
         }
 
         private static BeachTimeOfDay ClassifyTimeOfDayFromSunElevation(float elevDeg)
@@ -313,9 +347,9 @@ namespace Quest2DTo3D
             switch (mode)
             {
                 case BeachTimeOfDay.Day:
-                    sunElevationDegrees = 26f;
-                    sunAzimuthDegrees = 18f;
-                    cloudCoverage = 0.46f;
+                    sunElevationDegrees = _authoredSunElevation;
+                    sunAzimuthDegrees = _authoredSunAzimuth;
+                    cloudCoverage = _authoredCloudCoverage;
                     break;
                 case BeachTimeOfDay.Sunset:
                     sunElevationDegrees = 5.5f;
@@ -332,13 +366,6 @@ namespace Quest2DTo3D
                     sunAzimuthDegrees = -28f;
                     cloudCoverage = 0.22f;
                     break;
-            }
-
-            if (!_isRestoringPrefs)
-            {
-                UserPreferences.SetSunElevation(sunElevationDegrees);
-                UserPreferences.SetSunAzimuth(sunAzimuthDegrees);
-                UserPreferences.SetCloudCoverage(cloudCoverage);
             }
 
             if (!_isBeachActive)
@@ -373,12 +400,6 @@ namespace Quest2DTo3D
             sunElevationDegrees = clampedElev;
             sunAzimuthDegrees = clampedAzim;
 
-            if (!_isRestoringPrefs)
-            {
-                UserPreferences.SetSunElevation(sunElevationDegrees);
-                UserPreferences.SetSunAzimuth(sunAzimuthDegrees);
-            }
-
             // Classify nearest TimeOfDay label from live sun height
             _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
 
@@ -392,8 +413,6 @@ namespace Quest2DTo3D
         public void SetCloudCoverage(float coverage)
         {
             cloudCoverage = Mathf.Clamp01(coverage);
-            if (!_isRestoringPrefs)
-                UserPreferences.SetCloudCoverage(cloudCoverage);
             if (dynamicSkyboxMaterial != null)
                 dynamicSkyboxMaterial.SetFloat(CloudCoverageId, cloudCoverage);
         }
@@ -401,8 +420,6 @@ namespace Quest2DTo3D
         public void SetBeachEnabled(bool enabled)
         {
             _isBeachActive = enabled;
-            if (!_isRestoringPrefs)
-                UserPreferences.SetBeachEnabled(enabled);
 
             if (beachRoot != null)
                 beachRoot.SetActive(enabled);
@@ -545,14 +562,34 @@ namespace Quest2DTo3D
             }
 
             // 5. Dynamic Ocean Water Palette & Exact Sun + Moon Reflection Alignment
-            Color shallow = Color.Lerp(new Color(0.008f, 0.048f, 0.078f, 1f), new Color(0.032f, 0.265f, 0.295f, 1f), dayWeight);
-            Color deep = Color.Lerp(new Color(0.003f, 0.010f, 0.030f, 1f), new Color(0.010f, 0.042f, 0.105f, 1f), dayWeight);
-            Color sss = Color.Lerp(new Color(0.030f, 0.088f, 0.128f, 1f), new Color(0.140f, 0.440f, 0.400f, 1f), dayWeight);
-            Color sunGlow = Color.Lerp(new Color(1.0f, 0.52f, 0.22f, 1f), new Color(1.0f, 0.94f, 0.80f, 1f), dayWeight);
-            sunGlow = Color.Lerp(sunGlow, new Color(1.0f, 0.56f, 0.24f, 1f), sunsetBell * 0.92f);
-            Color moonGlow = new Color(0.76f, 0.88f, 1.0f, 1f);
+            // Preserves the exact BeachOceanWater.mat values authored in the Editor for Day,
+            // and blends smoothly into Sunset/Night when the sun lowers.
+            CaptureAuthoredOceanMaterialDefaults();
+            Color nightShallow = new Color(
+                _authoredOceanShallow.r * 0.04f,
+                _authoredOceanShallow.g * 0.07f,
+                _authoredOceanShallow.b * 0.11f, 1f);
+            Color nightDeep = new Color(
+                _authoredOceanDeep.r * 0.04f,
+                _authoredOceanDeep.g * 0.05f,
+                _authoredOceanDeep.b * 0.08f, 1f);
+            Color nightSss = new Color(
+                _authoredOceanSss.r * 0.18f,
+                _authoredOceanSss.g * 0.20f,
+                _authoredOceanSss.b * 0.30f, 1f);
 
-            ApplyOceanPalette(shallow, deep, sss, sunGlow, moonGlow, fogCol, Mathf.Lerp(1.12f, 1.04f, dayWeight), sunDir, moonDir);
+            Color shallow = Color.Lerp(nightShallow, _authoredOceanShallow, dayWeight);
+            Color deep = Color.Lerp(nightDeep, _authoredOceanDeep, dayWeight);
+            Color sss = Color.Lerp(nightSss, _authoredOceanSss, dayWeight);
+            Color sunGlow = Color.Lerp(new Color(1.0f, 0.52f, 0.22f, 1f), _authoredOceanSunGlow, dayWeight);
+            sunGlow = Color.Lerp(sunGlow, new Color(1.0f, 0.56f, 0.24f, 1f), sunsetBell * 0.92f);
+            Color moonGlow = _authoredOceanMoonGlow;
+
+            Color oceanHorizonFog = Color.Lerp(nightFog, _authoredOceanHorizonFog, dayWeight);
+            oceanHorizonFog = Color.Lerp(oceanHorizonFog, sunsetFog, sunsetBell * 0.88f);
+            float oceanRefl = Mathf.Lerp(Mathf.Min(_authoredOceanReflection * 1.15f, 1.12f), _authoredOceanReflection, dayWeight);
+
+            ApplyOceanPalette(shallow, deep, sss, sunGlow, moonGlow, oceanHorizonFog, oceanRefl, sunDir, moonDir);
 
             // 6. Horizon fog tint on sand, mountains, and foliage
             if (sandMaterial != null && sandMaterial.HasProperty(HorizonFogColorId))

@@ -46,6 +46,17 @@ namespace Quest2DTo3D
         public static bool TryGetBeachEnabled(out bool value) => TryGetBool(KeyBeachEnabled, out value);
         public static void SetBeachEnabled(bool value) => SetBool(KeyBeachEnabled, value);
 
+        public static void ClearBeachEnvironment()
+        {
+            bool changed = false;
+            if (PlayerPrefs.HasKey(KeySunElevation)) { PlayerPrefs.DeleteKey(KeySunElevation); changed = true; }
+            if (PlayerPrefs.HasKey(KeySunAzimuth)) { PlayerPrefs.DeleteKey(KeySunAzimuth); changed = true; }
+            if (PlayerPrefs.HasKey(KeyCloudCoverage)) { PlayerPrefs.DeleteKey(KeyCloudCoverage); changed = true; }
+            if (PlayerPrefs.HasKey(KeyBeachEnabled)) { PlayerPrefs.DeleteKey(KeyBeachEnabled); changed = true; }
+            if (changed)
+                MarkDirty();
+        }
+
         // ==================== 3D Stereo Settings ====================
 
         public static bool TryGetDepthStrength(out float value) => TryGetFloat(KeyDepthStrength, 0f, 0.08f, out value);
@@ -76,6 +87,16 @@ namespace Quest2DTo3D
 
         public static bool TryGetScreenDistance(out float value) => TryGetFloat(KeyScreenDistance, 1.0f, 80f, out value);
         public static void SetScreenDistance(float value) => SetFloat(KeyScreenDistance, Mathf.Clamp(value, 1.0f, 80f));
+
+        public static void ClearScreenGeometry()
+        {
+            bool changed = false;
+            if (PlayerPrefs.HasKey(KeyScreenCurvature)) { PlayerPrefs.DeleteKey(KeyScreenCurvature); changed = true; }
+            if (PlayerPrefs.HasKey(KeyScreenScale)) { PlayerPrefs.DeleteKey(KeyScreenScale); changed = true; }
+            if (PlayerPrefs.HasKey(KeyScreenDistance)) { PlayerPrefs.DeleteKey(KeyScreenDistance); changed = true; }
+            if (changed)
+                MarkDirty();
+        }
 
         // ==================== Debounced Persistence ====================
 

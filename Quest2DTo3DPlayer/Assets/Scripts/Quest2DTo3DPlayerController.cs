@@ -599,22 +599,19 @@ namespace Quest2DTo3D
                 enableHandheldMotionSmoothing = savedHandheld;
             if (UserPreferences.TryGetPrefer3D(out bool savedPrefer3D))
                 viewMode = savedPrefer3D ? StereoViewMode.VR_Stereo : StereoViewMode.VR_Flat_2D;
-            if (_curvedScreen != null && UserPreferences.TryGetScreenCurvature(out float savedCurve))
-                _curvedScreen.SetCurvature(savedCurve);
+            // Always reset screen geometry on app start (clear any previously saved screen layout keys)
+            UserPreferences.ClearScreenGeometry();
             _isRestoringPrefs = false;
         }
 
-        private void RestoreSavedScreenTransformInStart()
+        private void ResetScreenOnAppStart()
         {
             if (_curvedScreen == null)
                 return;
 
             Transform head = Camera.main != null ? Camera.main.transform : null;
             _isRestoringPrefs = true;
-            if (UserPreferences.TryGetScreenScale(out float savedScale))
-                _curvedScreen.SetScale(savedScale, head);
-            if (UserPreferences.TryGetScreenDistance(out float savedDist) && head != null)
-                _curvedScreen.SetDistance(savedDist, head);
+            _curvedScreen.ResetToDefault(head);
             _isRestoringPrefs = false;
         }
 
@@ -623,7 +620,8 @@ namespace Quest2DTo3D
             if (!_appliedFoveation)
                 ApplyFoveatedRenderingLevel();
 
-            RestoreSavedScreenTransformInStart();
+            // Always reset the screen to its clean default position, scale, distance, and curvature on app start
+            ResetScreenOnAppStart();
 
             // Always start on a clean black screen (never auto-play videos or demo on launch)
             EnterIdleBlackScreen();
@@ -3329,15 +3327,11 @@ namespace Quest2DTo3D
         public void SetScreenCurvature(float curvature)
         {
             _curvedScreen?.SetCurvature(curvature);
-            if (!_isRestoringPrefs && _curvedScreen != null)
-                UserPreferences.SetScreenCurvature(_curvedScreen.Curvature);
         }
 
         public void ToggleScreenFlatCurved()
         {
             _curvedScreen?.ToggleFlatCurved();
-            if (!_isRestoringPrefs && _curvedScreen != null)
-                UserPreferences.SetScreenCurvature(_curvedScreen.Curvature);
         }
 
         public void SetScreenDistance(float distanceMeters)
@@ -3346,8 +3340,6 @@ namespace Quest2DTo3D
                 return;
             Transform head = Camera.main != null ? Camera.main.transform : null;
             _curvedScreen.SetDistance(distanceMeters, head);
-            if (!_isRestoringPrefs)
-                UserPreferences.SetScreenDistance(_curvedScreen.CurrentDistance);
         }
 
         public void SetScreenScale(float scale)
@@ -3356,8 +3348,6 @@ namespace Quest2DTo3D
                 return;
             Transform head = Camera.main != null ? Camera.main.transform : null;
             _curvedScreen.SetScale(scale, head);
-            if (!_isRestoringPrefs)
-                UserPreferences.SetScreenScale(_curvedScreen.CurrentScale);
         }
 
         private void HandleScreenScaleChanged(float newScale)
@@ -3367,11 +3357,7 @@ namespace Quest2DTo3D
 
         private void HandleScreenLayoutCommitted(float newDistance, float newScale)
         {
-            if (!_isRestoringPrefs)
-            {
-                UserPreferences.SetScreenDistance(newDistance);
-                UserPreferences.SetScreenScale(newScale);
-            }
+            // Intentionally not persisted: screen always resets to default on app start.
         }
 
         public void RecenterScreen()
@@ -3380,11 +3366,6 @@ namespace Quest2DTo3D
             if (_curvedScreen != null)
             {
                 _curvedScreen.RecenterInFrontOfHead(head);
-                if (!_isRestoringPrefs)
-                {
-                    UserPreferences.SetScreenDistance(_curvedScreen.CurrentDistance);
-                    UserPreferences.SetScreenScale(_curvedScreen.CurrentScale);
-                }
             }
             if (head != null)
                 OnRecenterRequested?.Invoke(head);

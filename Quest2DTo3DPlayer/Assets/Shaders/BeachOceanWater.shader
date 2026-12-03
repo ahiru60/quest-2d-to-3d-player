@@ -164,12 +164,8 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 half3 n2 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv2));
                 half2 detailXY = n1.xy * 0.60h + n2.xy * 0.40h;
 
-                // Branch-skip high-frequency micro-ripple tap beyond 28m on mobile / 48m on PC
-                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
-                    const float microRippleMaxDist = 28.0;
-                #else
-                    const float microRippleMaxDist = 48.0;
-                #endif
+                // Branch-skip high-frequency micro-ripple tap beyond 48m (matched 1:1 between Editor and Quest APK)
+                const float microRippleMaxDist = 48.0;
                 UNITY_BRANCH
                 if (camDist < microRippleMaxDist)
                 {
