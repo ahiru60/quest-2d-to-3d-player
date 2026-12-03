@@ -57,6 +57,134 @@ namespace Quest2DTo3D.Editor
             Debug.Log("[BeachOptimizer] Successfully applied 72+ FPS LODs, Occlusion Culling, 4x MSAA+SMAA, tuned SCGI, Dynamic Sky+Clouds, Rounded Flat Screen+Grips, and Dark Movable HUD!");
         }
 
+        [MenuItem("Quest 2D-to-3D/6c. Sync Meta Quest Visual Parity (HDR, Reflections, Soft Shadows, 72-90 FPS)")]
+        public static void SyncQuestVisualParity()
+        {
+            ConfigureRpAsset("Assets/Settings/Mobile_RPAsset.asset", isMobile: true);
+
+            // Enable Realtime Reflection Probes on ALL quality levels (critical for Mobile/Quest ocean & sand reflections!)
+            int prevLevel = QualitySettings.GetQualityLevel();
+            string[] names = QualitySettings.names;
+            for (int i = 0; i < names.Length; i++)
+            {
+                QualitySettings.SetQualityLevel(i, applyExpensiveChanges: false);
+                QualitySettings.antiAliasing = 4;
+                QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+                QualitySettings.realtimeReflectionProbes = true;
+                QualitySettings.vSyncCount = 0;
+                QualitySettings.lodBias = names[i].Contains("Mobile") ? 1.5f : 2.0f;
+            }
+            QualitySettings.SetQualityLevel(prevLevel, applyExpensiveChanges: true);
+
+            // Update Quest2DTo3DPlayerController serialized scale & foveation on the active scene
+            // 1.40x Supersampling + 0.0 Foveation + direct-to-swapchain 4x MSAA = maximum Quest 3 pancake sharpness!
+            var pc = UnityEngine.Object.FindAnyObjectByType<Quest2DTo3DPlayerController>();
+            if (pc != null)
+            {
+                var pcSo = new SerializedObject(pc);
+                SetProp(pcSo, "vrEyeResolutionScale", 1.40f);
+                SetProp(pcSo, "vrFoveatedRenderingLevel", 0.0f);
+                pcSo.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(pc);
+            }
+
+            // Ensure Main Camera uses 4x MSAA + SMAA High + Post-Processing in PC Editor
+            Camera cam = Camera.main;
+            if (cam != null)
+            {
+                cam.allowMSAA = true;
+                cam.allowHDR = true;
+                var camData = cam.GetComponent<UniversalAdditionalCameraData>();
+                if (camData != null)
+                {
+                    camData.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+                    camData.antialiasingQuality = AntialiasingQuality.High;
+                    camData.renderPostProcessing = true;
+                    EditorUtility.SetDirty(camData);
+                }
+                EditorUtility.SetDirty(cam);
+            }
+
+            // Refresh Skybox ReflectionProbe (ViaScripting + no box projection + 256px) & save assets + active scene
+            var probe = UnityEngine.Object.FindAnyObjectByType<ReflectionProbe>();
+            if (probe != null)
+            {
+                probe.mode = ReflectionProbeMode.Realtime;
+                probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+                probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+                probe.boxProjection = false;
+                probe.resolution = 256;
+                probe.intensity = 1.05f;
+                probe.RenderProbe();
+                EditorUtility.SetDirty(probe);
+            }
+
+            // Wire BeachCinematicVolumeProfile directly into Mobile_RPAsset and disable unused post-process stripping
+            var mobileRp = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>("Assets/Settings/Mobile_RPAsset.asset");
+            var beachVol = AssetDatabase.LoadAssetAtPath<VolumeProfile>(VolumeProfilePath);
+            if (mobileRp != null && beachVol != null)
+            {
+                var mSo = new SerializedObject(mobileRp);
+                SetObjProp(mSo, "m_VolumeProfile", beachVol);
+                mSo.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(mobileRp);
+            }
+
+            var globalSettings = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>("Assets/Settings/UniversalRenderPipelineGlobalSettings.asset");
+            if (globalSettings != null)
+            {
+                var gSo = new SerializedObject(globalSettings);
+                SetProp(gSo, "m_StripUnusedPostProcessingVariants", 0);
+                var sub = gSo.FindProperty("m_URPShaderStrippingSetting.m_StripUnusedPostProcessingVariants");
+                if (sub != null) sub.boolValue = false;
+                gSo.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(globalSettings);
+            }
+
+            // DISABLE OpenXR FoveatedRenderingFeature for Android so beach sand, deck & campfire stay 100% full-res (zero foveation pixelation!)
+            var oxrAssets = AssetDatabase.LoadAllAssetsAtPath("Assets/XR/Settings/OpenXR Package Settings.asset");
+            if (oxrAssets != null)
+            {
+                foreach (var obj in oxrAssets)
+                {
+                    if (obj != null && obj.name == "FoveatedRenderingFeature Android")
+                    {
+                        var fSo = new SerializedObject(obj);
+                        SetProp(fSo, "m_enabled", 0);
+                        fSo.ApplyModifiedPropertiesWithoutUndo();
+                        EditorUtility.SetDirty(obj);
+                    }
+                }
+            }
+
+            // Tune BeachSand.mat for crisp, high-contrast sunlit PBR + clean steep-angle grazing reflections (no chalky washout!)
+            var sandMat = AssetDatabase.LoadAssetAtPath<Material>($"{MatDir}/BeachSand.mat");
+            if (sandMat != null)
+            {
+                sandMat.SetFloat("_TileScale", 0.36f);
+                sandMat.SetFloat("_NormalStrength", 1.30f);
+                sandMat.SetFloat("_ParallaxHeight", 0.015f);
+                sandMat.SetFloat("_ParallaxShadow", 0.36f);
+                sandMat.SetFloat("_GrainScale", 4.2f);
+                sandMat.SetFloat("_GrainStrength", 0.68f);
+                sandMat.SetFloat("_SparkleStrength", 0.22f);
+                sandMat.SetFloat("_DryRoughnessMin", 0.72f);
+                sandMat.SetFloat("_DryRoughnessMax", 0.94f);
+                sandMat.SetFloat("_AOStrength", 0.82f);
+                sandMat.SetFloat("_WetPorosity", 1.60f);
+                sandMat.SetFloat("_WetGloss", 1.15f);
+                sandMat.SetFloat("_GrazingReflStrength", 0.46f);
+                sandMat.SetFloat("_GrazingReflPower", 4.0f);
+                sandMat.SetFloat("_GrazingReflRoughness", 0.22f);
+                EditorUtility.SetDirty(sandMat);
+            }
+
+            EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+            AssetDatabase.SaveAssets();
+            EditorSceneManager.SaveOpenScenes();
+            Debug.Log("[BeachOptimizer] Synced Razor-Sharp Quest High-Res Mode: 1.40x Supersampling, 4x Direct Hardware MSAA (zero post-process blit blur), Foveation OFF, Realtime 256px Probe, 1024 2-Cascade Soft Shadows, 4 Additional Lights, Crisp PBR Beach Sand + Inline Mobile ACES!");
+        }
+
         // =========================================================================
         // 1. URP PIPELINE, ANTI-ALIASING (4x MSAA + SMAA) & SCGI 72 FPS TUNING
         // =========================================================================
@@ -66,7 +194,7 @@ namespace Quest2DTo3D.Editor
             ConfigureRpAsset("Assets/Settings/Mobile_RPAsset.asset", isMobile: true);
             TunePcRendererSsaoAndScgi();
 
-            // Enable 4x MSAA + ForceEnable Anisotropic Filtering across QualitySettings
+            // Enable 4x MSAA + ForceEnable Anisotropic Filtering + Realtime Reflection Probes across QualitySettings
             int prevLevel = QualitySettings.GetQualityLevel();
             string[] names = QualitySettings.names;
             for (int i = 0; i < names.Length; i++)
@@ -74,6 +202,7 @@ namespace Quest2DTo3D.Editor
                 QualitySettings.SetQualityLevel(i, applyExpensiveChanges: false);
                 QualitySettings.antiAliasing = 4;
                 QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+                QualitySettings.realtimeReflectionProbes = true;
                 QualitySettings.vSyncCount = 0;
                 QualitySettings.lodBias = names[i].Contains("Mobile") ? 1.5f : 2.0f;
                 QualitySettings.enableLODCrossFade = false;
@@ -88,10 +217,15 @@ namespace Quest2DTo3D.Editor
 
             var so = new SerializedObject(rp);
             SetProp(so, "m_MSAA", 4); // Crisp 4x hardware MSAA!
-            SetProp(so, "m_RenderScale", isMobile ? 1.12f : 1.0f);
-            SetProp(so, "m_SupportsHDR", isMobile ? 0 : 1);
-            SetProp(so, "m_RequireOpaqueTexture", 1);
-            SetProp(so, "m_OpaqueDownsampling", 2); // 2 = _4xBilinear (fast opaque copy + silky frosted glass blur!)
+            SetProp(so, "m_RenderScale", isMobile ? 1.40f : 1.0f);
+            // HDR + 64-bit RGBA16F + AllowPostProcessAlphaOutput gives full ACES/Bloom parity while preserving Underlay 3D video!
+            SetProp(so, "m_SupportsHDR", 1);
+            SetProp(so, "m_HDRColorBufferPrecision", isMobile ? 1 : 0);
+            SetProp(so, "m_AllowPostProcessAlphaOutput", isMobile ? 1 : 0);
+            SetProp(so, "m_UseFastSRGBLinearConversion", 0);
+            SetProp(so, "m_RequireOpaqueTexture", isMobile ? 0 : 1);
+            SetProp(so, "m_RequireDepthTexture", isMobile ? 0 : 1);
+            SetProp(so, "m_OpaqueDownsampling", 2);
             SetProp(so, "m_EnableLODCrossFade", 1);
             SetProp(so, "m_MainLightShadowsSupported", 1);
             SetProp(so, "m_AnyShadowsSupported", 1);
@@ -99,10 +233,20 @@ namespace Quest2DTo3D.Editor
             SetProp(so, "m_MainLightShadowmapResolution", 1024);
             SetProp(so, "m_ShadowCascadeCount", 2);
             SetProp(so, "m_Cascade2Split", 0.30f);
-            SetProp(so, "m_ShadowDistance", isMobile ? 48f : 54f);
-            SetProp(so, "m_SoftShadowQuality", 1); // Low/Fast PCF (4x faster than High PCF, still clean & soft!)
+            SetProp(so, "m_ShadowDistance", isMobile ? 45f : 54f);
+            SetProp(so, "m_ShadowDepthBias", isMobile ? 0.15f : 0.10f);
+            SetProp(so, "m_ShadowNormalBias", 0.50f);
+            SetProp(so, "m_SoftShadowQuality", 1);
+            SetProp(so, "m_AdditionalLightsPerObjectLimit", 4);
             SetProp(so, "m_AdditionalLightShadowsSupported", 0);
             SetProp(so, "m_UseSRPBatcher", 1);
+            if (isMobile)
+            {
+                SetProp(so, "m_PrefilterAlphaOutput", 0);
+                SetProp(so, "m_PrefilterHDROutput", 0);
+                SetProp(so, "m_PrefilterSoftShadowsQualityLow", 0);
+                SetProp(so, "m_PrefilterSoftShadows", 0);
+            }
             so.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(rp);
         }
@@ -351,13 +495,13 @@ namespace Quest2DTo3D.Editor
                     EditorUtility.SetDirty(tf);
                 }
 
-                // Update PlayerController render scale defaults so PC doesn't force 1.4x supersampling
+                // Update PlayerController render scale defaults for razor-sharp 1.40x SSAA + 4x direct MSAA + 0 FFR
                 var pc = screen.GetComponent<Quest2DTo3DPlayerController>();
                 if (pc != null)
                 {
                     var pcSo = new SerializedObject(pc);
-                    SetProp(pcSo, "vrEyeResolutionScale", 1.12f);
-                    SetProp(pcSo, "vrFoveatedRenderingLevel", 0.50f);
+                    SetProp(pcSo, "vrEyeResolutionScale", 1.40f);
+                    SetProp(pcSo, "vrFoveatedRenderingLevel", 0.0f);
                     pcSo.ApplyModifiedPropertiesWithoutUndo();
                     EditorUtility.SetDirty(pc);
                 }

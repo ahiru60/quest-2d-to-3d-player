@@ -30,6 +30,7 @@ namespace Quest2DTo3D
         [SerializeField] private float moveSmoothTime = 0.055f;
 
         public event Action<float> OnScaleChanged;
+        public event Action<float, float> OnScreenLayoutCommitted;
         public event Action OnMeshRebuilt;
 
         public bool AllowRepositioning => allowRepositioning;
@@ -95,6 +96,8 @@ namespace Quest2DTo3D
         private void Start()
         {
             ApplyRoundedShaderProperties();
+            if (Camera.main != null)
+                EnsurePoseInitialized(Camera.main.transform);
         }
 
         public Vector3 GetScreenCenterWorld()
@@ -303,7 +306,11 @@ namespace Quest2DTo3D
 
         public void EndCornerResize()
         {
-            _isCornerResizing = false;
+            if (_isCornerResizing)
+            {
+                _isCornerResizing = false;
+                OnScreenLayoutCommitted?.Invoke(_currentDistance, _currentScale);
+            }
         }
 
         // ==================== Whole-Screen Grab & Move ====================
@@ -371,7 +378,11 @@ namespace Quest2DTo3D
 
         public void EndGrab()
         {
-            _isGrabbed = false;
+            if (_isGrabbed)
+            {
+                _isGrabbed = false;
+                OnScreenLayoutCommitted?.Invoke(_currentDistance, _currentScale);
+            }
         }
 
         public void RecenterInFrontOfHead(Transform headTransform)

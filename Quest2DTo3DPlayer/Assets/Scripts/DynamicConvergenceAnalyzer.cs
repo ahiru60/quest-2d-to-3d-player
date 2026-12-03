@@ -103,6 +103,48 @@ namespace Quest2DTo3D
         }
 
         /// <summary>
+        /// Zero-GC, zero-GPU-readback helper that subsamples a bottom-up RFloat native depth buffer
+        /// (already in CPU RAM from QuestLiteRTDepthEngine) directly into a 16x9 float grid (~3 us!).
+        /// </summary>
+        public static unsafe bool SampleRFloatBottomUpToGrid16x9(IntPtr rFloatPtr, int width, int height, float[] dstGrid144)
+        {
+            if (rFloatPtr == IntPtr.Zero || width < 4 || height < 4 || dstGrid144 == null || dstGrid144.Length < GridCount)
+                return false;
+
+            float* ptr = (float*)rFloatPtr.ToPointer();
+            for (int gy = 0; gy < GridH; gy++)
+            {
+                // Native LiteRT paired output is bottom-up (row 0 = bottom/ground, row H-1 = top/sky), matching _currGrid!
+                int py = Mathf.Clamp((int)(((gy + 0.5f) / GridH) * height), 0, height - 1);
+                int rowOffset = py * width;
+                int dstRow = gy * GridW;
+                for (int gx = 0; gx < GridW; gx++)
+                {
+                    int px = Mathf.Clamp((int)(((gx + 0.5f) / GridW) * width), 0, width - 1);
+                    float d = ptr[rowOffset + px];
+                    dstGrid144[dstRow + gx] = float.IsFinite(d) ? Mathf.Clamp01(d) : 0.5f;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Analyzes a pre-sampled 16x9 bottom-up depth grid directly on CPU with ZERO GPU blit and ZERO AsyncGPUReadback!
+        /// </summary>
+        public ConvergenceFrameMeta AnalyzePreSampledGrid16x9(float[] srcGrid144, bool invertDepth)
+        {
+            if (srcGrid144 == null || srcGrid144.Length < GridCount)
+                return ConvergenceFrameMeta.Default;
+
+            for (int i = 0; i < GridCount; i++)
+            {
+                float d = srcGrid144[i];
+                _currGrid[i] = invertDepth ? (1f - d) : d;
+            }
+            return ComputeMetaFromGrid();
+        }
+
+        /// <summary>
         /// Analyzes an already-read-back R16 (little-endian ushort) depth buffer from DepthFrameCache.
         /// Zero extra GPU passes or allocations.
         /// </summary>

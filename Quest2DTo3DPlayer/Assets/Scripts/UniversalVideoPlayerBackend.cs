@@ -49,8 +49,25 @@ namespace Quest2DTo3D
         public int Height { get; private set; }
         public float FrameRate { get; private set; } = 30f;
         public long FrameCount { get; private set; }
+        public double DurationSeconds { get; private set; }
+        public double PositionSeconds
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                if (_javaPlayer == null || !IsPrepared) return 0.0;
+                long posMs = _lastUploadedPositionMs >= 0 ? _lastUploadedPositionMs : _javaPlayer.Call<long>("getPositionMs");
+                return Math.Max(0.0, posMs / 1000.0);
+#else
+                if (_unityPlayer == null || !IsPrepared) return 0.0;
+                return Math.Max(0.0, _unityPlayer.time);
+#endif
+            }
+        }
         public string DecoderInfo { get; private set; } = "Unity";
         public bool HasPairedDepthThisTick { get; private set; }
+        public bool HasPairedDepthGridThisTick { get; private set; }
+        public float[] PairedDepthGrid16x9 => _pairedDepthGrid;
         public bool DirectBindVideoTexture { get; set; }
         public Texture DisplayTexture
         {
@@ -104,6 +121,7 @@ namespace Quest2DTo3D
 
         private RenderTexture _targetTexture;
         private RenderTexture _pairedDepthRT;
+        private readonly float[] _pairedDepthGrid = new float[16 * 9];
         private readonly bool _muted;
         private readonly int _maxWidth;
         private readonly int _maxHeight;
@@ -117,6 +135,8 @@ namespace Quest2DTo3D
         private bool _firedPrepared;
         private bool _firedEndReached;
         private bool _firedError;
+        private bool _awaitingLateDepth;
+        private int _gridSampleCountdown;
 #else
         private VideoPlayer _unityPlayer;
 #endif
@@ -168,6 +188,7 @@ namespace Quest2DTo3D
         public void SetPairedDepthEnabled(bool enabled)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
+            if (!enabled) _awaitingLateDepth = false;
             _javaPlayer?.Call("setPairedDepthEnabled", enabled);
 #endif
         }
@@ -203,6 +224,7 @@ namespace Quest2DTo3D
             Width = 0;
             Height = 0;
             FrameCount = 0;
+            DurationSeconds = 0.0;
             FrameRate = 30f;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -210,6 +232,7 @@ namespace Quest2DTo3D
             _firedPrepared = false;
             _firedEndReached = false;
             _firedError = false;
+            _awaitingLateDepth = false;
 
             if (_javaPlayer == null)
             {
@@ -254,11 +277,13 @@ namespace Quest2DTo3D
         public void Stop()
         {
             IsPrepared = false;
+            DurationSeconds = 0.0;
 #if UNITY_ANDROID && !UNITY_EDITOR
             _lastUploadedPositionMs = -1;
             _firedPrepared = false;
             _firedEndReached = false;
             _firedError = false;
+            _awaitingLateDepth = false;
             _javaPlayer?.Call("stop");
 #else
             _unityPlayer?.Stop();
@@ -280,6 +305,25 @@ namespace Quest2DTo3D
 #else
             if (_unityPlayer != null)
                 _unityPlayer.frame = clamped;
+#endif
+        }
+
+        public void SeekToSeconds(double seconds)
+        {
+            double clamped = Math.Max(0.0, seconds);
+            if (DurationSeconds > 0.0)
+                clamped = Math.Min(clamped, DurationSeconds);
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (_javaPlayer != null)
+            {
+                long targetMs = (long)Math.Round(clamped * 1000.0);
+                _lastUploadedPositionMs = -1;
+                _firedEndReached = false;
+                _javaPlayer.Call("seekToMs", targetMs);
+            }
+#else
+            if (_unityPlayer != null)
+                _unityPlayer.time = clamped;
 #endif
         }
 
@@ -318,6 +362,7 @@ namespace Quest2DTo3D
                     FrameRate = (fps > 1f && fps < 241f) ? fps : 30f;
                     long durMs = _javaPlayer.Call<long>("getDurationMs");
                     FrameCount = durMs > 0 ? (long)Math.Round((durMs / 1000.0) * FrameRate) : 0;
+                    DurationSeconds = durMs > 0 ? (durMs / 1000.0) : (FrameCount > 0 ? FrameCount / (double)FrameRate : 0.0);
                     DecoderInfo = _javaPlayer.Call<string>("getDecoderInfo") ?? "Media3";
                     OnPrepared?.Invoke();
                 }
@@ -332,6 +377,7 @@ namespace Quest2DTo3D
 
             // 4. Upload latest decoded RGBA8888 frame + atomic zero-lag paired LiteRT depth buffer (zero-copy via JNI!)
             HasPairedDepthThisTick = false;
+            HasPairedDepthGridThisTick = false;
             bool uploaded = false;
             using (AndroidJavaObject bufObj = _javaPlayer.Call<AndroidJavaObject>("lockLatestFrame"))
             {
@@ -364,7 +410,7 @@ namespace Quest2DTo3D
                                 _lastUploadedPositionMs = framePosMs;
                             uploaded = true;
 
-                            // Zero-lag paired depth map computed on native LiteRT GPU thread for this exact video frame!
+                            // Atomic frame-locked paired depth map computed on native LiteRT GPU thread for this exact video frame!
                             using (AndroidJavaObject depthBufObj = _javaPlayer.Call<AndroidJavaObject>("getLockedDepthBuffer"))
                             {
                                 if (depthBufObj != null)
@@ -383,9 +429,19 @@ namespace Quest2DTo3D
                                         _pairedDepthUploadTex.LoadRawTextureData(depthPtr, dw * dh * 4);
                                         _pairedDepthUploadTex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
                                         HasPairedDepthThisTick = true;
+                                        _awaitingLateDepth = false;
+
+                                        if (++_gridSampleCountdown >= 5)
+                                        {
+                                            _gridSampleCountdown = 0;
+                                            HasPairedDepthGridThisTick = DynamicConvergenceAnalyzer.SampleRFloatBottomUpToGrid16x9(depthPtr, dw, dh, _pairedDepthGrid);
+                                        }
                                     }
                                 }
                             }
+
+                            if (!HasPairedDepthThisTick)
+                                _awaitingLateDepth = true;
                         }
                     }
                     finally
@@ -395,9 +451,9 @@ namespace Quest2DTo3D
                 }
             }
 
-            // 5. Zero-drop async depth poll: if LiteRT finished a depth map right after renderLatestFrame()
-            // published the RGB frame (or between video frames on a 72-90 Hz VR tick), deliver it immediately!
-            if (!HasPairedDepthThisTick)
+            // 5. Fallback async depth poll ONLY when the latest published RGB frame arrived without paired depth
+            // (prevents out-of-phase mid-frame stereo snaps when atomic paired depth already arrived!).
+            if (!HasPairedDepthThisTick && _awaitingLateDepth)
             {
                 using (AndroidJavaObject asyncDepthObj = _javaPlayer.Call<AndroidJavaObject>("lockAsyncPairedDepth"))
                 {
@@ -419,6 +475,13 @@ namespace Quest2DTo3D
                                 _pairedDepthUploadTex.LoadRawTextureData(depthPtr, dw * dh * 4);
                                 _pairedDepthUploadTex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
                                 HasPairedDepthThisTick = true;
+                                _awaitingLateDepth = false;
+
+                                if (++_gridSampleCountdown >= 5)
+                                {
+                                    _gridSampleCountdown = 0;
+                                    HasPairedDepthGridThisTick = DynamicConvergenceAnalyzer.SampleRFloatBottomUpToGrid16x9(depthPtr, dw, dh, _pairedDepthGrid);
+                                }
                             }
                         }
                         finally
@@ -517,6 +580,7 @@ namespace Quest2DTo3D
             Height = Mathf.Max(64, (int)vp.height);
             FrameRate = (vp.frameRate > 1f && vp.frameRate < 241f) ? vp.frameRate : 30f;
             FrameCount = (long)vp.frameCount;
+            DurationSeconds = vp.length > 0.0 ? vp.length : (FrameCount > 0 ? FrameCount / (double)FrameRate : 0.0);
             DecoderInfo = "UnityVideo";
             OnPrepared?.Invoke();
         }

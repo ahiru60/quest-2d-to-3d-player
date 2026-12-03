@@ -61,6 +61,7 @@ namespace Quest2DTo3D
 
         private CurvedCinemaScreen _screen;
         private MeshRenderer _screenRenderer;
+        private CinemaCompositionLayerController _compositionLayer;
         private BeachEnvironmentController _beachController;
         private Light _screenLight;
         private RenderTexture _sampleRT;
@@ -71,6 +72,9 @@ namespace Quest2DTo3D
         private Color _smoothedColor = new Color(0.55f, 0.68f, 0.92f, 1f);
         private float _targetBrightness = 0.55f;
         private float _smoothedBrightness = 0.55f;
+        private float _cachedLocalZ = float.NaN;
+        private float _cachedVertOffset = float.NaN;
+        private bool _hasSetLightRotation;
 
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
         private static readonly int BezelColorId = Shader.PropertyToID("_BezelColor");
@@ -80,6 +84,10 @@ namespace Quest2DTo3D
 
         private void Awake()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Sample at ~8 Hz on Quest Vulkan (interpolated smoothly at 72-90 Hz) to eliminate AsyncGPUReadback pressure during 3D playback
+            sampleIntervalSeconds = Mathf.Max(sampleIntervalSeconds, 0.125f);
+#endif
             _screen = GetComponent<CurvedCinemaScreen>();
             _screenRenderer = GetComponent<MeshRenderer>();
             _beachController = FindAnyObjectByType<BeachEnvironmentController>();
@@ -210,8 +218,14 @@ namespace Quest2DTo3D
             // behind the screen plane receives zero emission.
             float clampedForwardOffset = Mathf.Clamp(forwardOffsetMeters, 0.01f, 0.35f);
             float localZ = Mathf.Max(0.10f, _screen.BaseRadius - clampedForwardOffset);
-            _screenLight.transform.localPosition = new Vector3(0f, verticalOffsetMeters, localZ);
-            _screenLight.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+            if (!_hasSetLightRotation || Mathf.Abs(localZ - _cachedLocalZ) > 0.0005f || Mathf.Abs(verticalOffsetMeters - _cachedVertOffset) > 0.0005f)
+            {
+                _cachedLocalZ = localZ;
+                _cachedVertOffset = verticalOffsetMeters;
+                _hasSetLightRotation = true;
+                _screenLight.transform.localPosition = new Vector3(0f, verticalOffsetMeters, localZ);
+                _screenLight.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+            }
         }
 
         private void ApplyLightStateImmediate()
@@ -237,13 +251,19 @@ namespace Quest2DTo3D
             if (_screenLight.type != LightType.Spot)
                 _screenLight.type = LightType.Spot;
             float outerAngle = Mathf.Clamp(outerSpotAngle, 90f, 172f);
-            _screenLight.spotAngle = outerAngle;
-            _screenLight.innerSpotAngle = Mathf.Clamp(innerSpotAngle, 30f, outerAngle - 8f);
+            float innerAngle = Mathf.Clamp(innerSpotAngle, 30f, outerAngle - 8f);
+            if (Mathf.Abs(_screenLight.spotAngle - outerAngle) > 0.05f)
+                _screenLight.spotAngle = outerAngle;
+            if (Mathf.Abs(_screenLight.innerSpotAngle - innerAngle) > 0.05f)
+                _screenLight.innerSpotAngle = innerAngle;
 
-            _screenLight.enabled = finalIntensity > 0.02f;
+            bool shouldEnable = finalIntensity > 0.02f;
+            if (_screenLight.enabled != shouldEnable)
+                _screenLight.enabled = shouldEnable;
             _screenLight.color = _smoothedColor;
             _screenLight.intensity = finalIntensity;
-            _screenLight.range = finalRange;
+            if (Mathf.Abs(_screenLight.range - finalRange) > 0.02f)
+                _screenLight.range = finalRange;
 
             // Publish world-space screen center, front-facing normal (toward viewer), and live color
             // to BeachOceanWater shader so water reflections strictly obey the front-only cutoff plane!
@@ -291,12 +311,14 @@ namespace Quest2DTo3D
 
         private void RequestScreenColorSample()
         {
+            if (_compositionLayer == null)
+                _compositionLayer = GetComponent<CinemaCompositionLayerController>();
             if (_screenRenderer == null)
                 _screenRenderer = GetComponent<MeshRenderer>();
-            if (_screenRenderer == null || _screenRenderer.sharedMaterial == null)
-                return;
 
-            Texture mainTex = _screenRenderer.sharedMaterial.GetTexture(MainTexId);
+            Texture mainTex = _compositionLayer != null ? _compositionLayer.SourceVideoTexture : null;
+            if (mainTex == null && _screenRenderer != null && _screenRenderer.sharedMaterial != null && _screenRenderer.sharedMaterial.HasProperty(MainTexId))
+                mainTex = _screenRenderer.sharedMaterial.GetTexture(MainTexId);
             if (mainTex == null)
                 return;
 

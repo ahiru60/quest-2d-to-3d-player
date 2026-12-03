@@ -680,6 +680,7 @@ namespace Quest2DTo3D
             // 2. Active 3D Screen Corner-Grip resize
             if (hand.ActiveCornerGrip != null && hand.ActiveCornerGrip.Screen != null)
             {
+                hand.ActiveCornerGrip.Screen.GetComponent<ScreenCornerGrips>()?.NotifyPointerOnScreen();
                 bool stillHolding = hand.ActiveCornerWithGrip ? gripDown : triggerDown;
                 if (stillHolding)
                 {
@@ -701,6 +702,7 @@ namespace Quest2DTo3D
             // 3. Active curved screen drag
             if (hand.GrabbedScreen != null)
             {
+                hand.GrabbedScreen.GetComponent<ScreenCornerGrips>()?.NotifyPointerOnScreen();
                 bool stillHolding = hand.GrabbedWithGrip ? gripDown : triggerDown;
                 if (secondaryJustPressed)
                 {
@@ -744,6 +746,11 @@ namespace Quest2DTo3D
                     ? Mathf.Lerp(0.016f, 0.010f, pinchStrength)
                     : 0.016f;
                 hand.Dot.transform.localScale = Vector3.one * dotScale;
+
+                // Reveal screen corner resize grips & move bar whenever pointer is on the screen or its handles
+                var hitScreenGrips = hit.collider.GetComponentInParent<ScreenCornerGrips>();
+                if (hitScreenGrips != null)
+                    hitScreenGrips.NotifyPointerOnScreen();
 
                 // Priority A: Dedicated HUD Grab Bar Handle
                 var hudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
@@ -1095,6 +1102,7 @@ namespace Quest2DTo3D
             // Active Editor Screen Move Bar Drag
             if (_editorActiveScreenMoveBar != null && _editorActiveScreenMoveBar.Screen != null)
             {
+                _editorActiveScreenMoveBar.Screen.GetComponent<ScreenCornerGrips>()?.NotifyPointerOnScreen();
                 bool held = _editorScreenGrabbedWithRightClick ? rightHeld : leftHeld;
                 if (held)
                 {
@@ -1112,6 +1120,7 @@ namespace Quest2DTo3D
             // Active Editor Corner-Grip Resize
             if (_editorActiveCornerGrip != null && _editorActiveCornerGrip.Screen != null)
             {
+                _editorActiveCornerGrip.Screen.GetComponent<ScreenCornerGrips>()?.NotifyPointerOnScreen();
                 if (leftHeld)
                 {
                     _editorActiveCornerGrip.Screen.UpdateCornerResize(ray, head, Time.unscaledDeltaTime);
@@ -1129,6 +1138,10 @@ namespace Quest2DTo3D
 
             if (Physics.Raycast(ray, out RaycastHit hit, rayLength))
             {
+                var hitScreenGrips = hit.collider.GetComponentInParent<ScreenCornerGrips>();
+                if (hitScreenGrips != null)
+                    hitScreenGrips.NotifyPointerOnScreen();
+
                 var hudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
                 if (_editorHoveredHudHandle != hudHandle)
                 {

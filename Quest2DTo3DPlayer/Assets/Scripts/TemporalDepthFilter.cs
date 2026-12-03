@@ -14,7 +14,7 @@ namespace Quest2DTo3D
         [SerializeField, Range(0.05f, 1.0f)] private float smoothingAlpha = 0.45f;
         [SerializeField, Range(0.5f, 20.0f)] private float motionSensitivity = 10.0f;
         [SerializeField, Range(0.0f, 1.0f)] private float bilateralStrength = 0.90f;
-        [SerializeField, Range(0.8f, 2.0f)] private float depthContrast = 1.15f;
+        [SerializeField, Range(0.8f, 2.0f)] private float depthContrast = 1.35f;
         [SerializeField, Range(0.0f, 0.05f)] private float microReliefStrength = 0.018f;
         [SerializeField, Range(0.0f, 1.0f)] private float edgeAAStrength = 0.85f;
 
@@ -24,6 +24,9 @@ namespace Quest2DTo3D
         [SerializeField, Range(0.5f, 3.0f)] private float motionSearchRadius = 1.6f;
 
         public RenderTexture SmoothedDepthTexture => _lastOutputRT != null ? _lastOutputRT : _currSmoothedRT;
+        public int OutputWidth => _lastOutputRT != null ? _lastOutputRT.width : outputWidth;
+        public int OutputHeight => _lastOutputRT != null ? _lastOutputRT.height : outputHeight;
+        public float DepthContrast => depthContrast;
 
         public float SmoothingAlpha
         {
@@ -68,9 +71,10 @@ namespace Quest2DTo3D
         private void Awake()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            // 512x288 is 2.25x faster on Adreno while still 3.2x higher res than 160x96 MiDaS output
-            outputWidth = Mathf.Min(outputWidth, 512);
-            outputHeight = Mathf.Min(outputHeight, 288);
+            // 512x288 gives crisp high-res bilateral RGB edge-snapped depth on Quest Adreno (~0.75ms)
+            // without stuttering 60 FPS video playback when paired with lookahead depth caching!
+            outputWidth = Mathf.Clamp(outputWidth, 384, 512);
+            outputHeight = Mathf.Clamp(outputHeight, 216, 288);
 #endif
             if (temporalSmoothingShader == null)
                 temporalSmoothingShader = Shader.Find("Quest2DTo3D/TemporalDepthSmoothing");

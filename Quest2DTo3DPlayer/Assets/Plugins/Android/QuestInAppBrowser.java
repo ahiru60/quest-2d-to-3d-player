@@ -39,10 +39,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -56,10 +59,14 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.quest2dto3d.depth.QuestLiteRTDepthEngine;
 
@@ -77,8 +84,10 @@ import com.quest2dto3d.depth.QuestLiteRTDepthEngine;
 public class QuestInAppBrowser {
     private static final String TAG = "QuestInAppBrowser";
 
+    private static final String FALLBACK_CHROME_VERSION = "136.0.0.0";
     private static final String DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + FALLBACK_CHROME_VERSION + " Safari/537.36";
+    private static final Pattern CHROME_VERSION_PATTERN = Pattern.compile("Chrome/([0-9]+(?:\\.[0-9]+)*)");
 
     private static final String VERTEX_SHADER =
             "attribute vec2 aPos;\n" +
@@ -585,15 +594,15 @@ public class QuestInAppBrowser {
     private final int[] _pboIds = new int[2];
     private int _pboWriteIdx = 0;
     private boolean _pboPrimed = false;
+    private boolean _pboHasUnflushedFrame = false;
     private long _pboPendingVideoPosMs = -1L;
+    private long _pboPendingDepthFrameId = -1L;
     private int _depthFboId = 0;
     private int _depthFboTexId = 0;
     private int _depthFboWidth = 0;
     private int _depthFboHeight = 0;
-    private final int[] _depthPboIds = new int[2];
-    private int _depthPboWriteIdx = 0;
-    private boolean _depthPboPrimed = false;
     private ByteBuffer _depthInputRgba;
+    private final Runnable _pboFlushRunnable = this::flushPendingPboFrame;
     private int _aPosLoc = -1;
     private int _aTexLoc = -1;
     private int _uStMatrixLoc = -1;
@@ -714,6 +723,16 @@ public class QuestInAppBrowser {
     private volatile long _twinFrameCount = 0L;
     private volatile int _twinResetVersion = 0;
 
+    private volatile boolean _streamSniffingEnabled = false;
+    private Bitmap _defaultVideoPoster;
+
+    // Lightweight YouTube mid-playback health watchdog (recovers cleanly if YouTube throws "Something went wrong")
+    private int _ytErrorConsecutiveHits = 0;
+    private int _ytRecoveryCountForUrl = 0;
+    private long _ytLastRecoveryUptimeMs = 0L;
+    private double _ytLastHealthyPosSec = 0.0;
+    private String _ytTrackedUrl = "";
+
     private final Runnable _videoTelemetryTicker = new Runnable() {
         @Override
         public void run() {
@@ -721,6 +740,15 @@ public class QuestInAppBrowser {
             pollActiveVideoTelemetry();
             // 2 Hz lightweight telemetry poll (avoids 15 Hz evaluateJavascript IPC jitter during YouTube playback)
             _uiHandler.postDelayed(this, 500);
+        }
+    };
+
+    private final Runnable _youtubeWatchdogTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (_released || _isPaused) return;
+            pollYouTubePlaybackHealth();
+            _uiHandler.postDelayed(this, 2000);
         }
     };
 
@@ -868,7 +896,9 @@ public class QuestInAppBrowser {
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
                 _pboWriteIdx = 0;
                 _pboPrimed = false;
+                _pboHasUnflushedFrame = false;
                 _pboPendingVideoPosMs = -1L;
+                _pboPendingDepthFrameId = -1L;
             }
 
             _surfaceTexture = new SurfaceTexture(_oesTexId);
@@ -1002,21 +1032,145 @@ public class QuestInAppBrowser {
         }
     }
 
+    /**
+     * WebView subclass that keeps Chromium's window visibility active while the offscreen
+     * VirtualDisplay browser is unpaused, preventing background-tab JS timer throttling
+     * and YouTube SABR/MSE stalls during long playback and fullscreen custom views.
+     */
+    private final class ForegroundWebView extends WebView {
+        ForegroundWebView(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            if (!_released && !_isPaused && visibility != View.VISIBLE) {
+                super.onWindowVisibilityChanged(View.VISIBLE);
+                return;
+            }
+            super.onWindowVisibilityChanged(visibility);
+        }
+    }
+
+    private String extractRealChromeVersion(String defaultUa) {
+        if (defaultUa != null && !defaultUa.isEmpty()) {
+            Matcher m = CHROME_VERSION_PATTERN.matcher(defaultUa);
+            if (m.find()) {
+                String ver = m.group(1);
+                if (ver != null && !ver.isEmpty()) {
+                    return ver;
+                }
+            }
+        }
+        return FALLBACK_CHROME_VERSION;
+    }
+
+    private String buildCleanUserAgent(boolean desktop) {
+        String chromeVer = extractRealChromeVersion(_defaultUserAgent);
+        if (desktop) {
+            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Safari/537.36";
+        }
+        // Strip "; wv" from Android WebView UA so YouTube treats it as standard Chrome instead of restricted WebView
+        if (_defaultUserAgent != null && !_defaultUserAgent.isEmpty()) {
+            return _defaultUserAgent
+                    .replace("; wv)", ")")
+                    .replace(" wv)", ")");
+        }
+        return "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE + "; " + Build.MODEL
+                + ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Mobile Safari/537.36";
+    }
+
+    private void applyUserAgentAndClientHints(WebSettings settings, boolean desktop) {
+        if (settings == null) return;
+        _activeUserAgent = buildCleanUserAgent(desktop);
+        settings.setUserAgentString(_activeUserAgent);
+
+        // Synchronize Chromium Client Hints (Sec-CH-UA / navigator.userAgentData) with User-Agent
+        // so YouTube SABR/BotGuard never detects a Desktop-UA vs Android-Client-Hints mismatch!
+        try {
+            Class<?> featCls = Class.forName("androidx.webkit.WebViewFeature");
+            Method isSupported = featCls.getMethod("isFeatureSupported", String.class);
+            Boolean supported = (Boolean) isSupported.invoke(null, "USER_AGENT_METADATA");
+            if (!Boolean.TRUE.equals(supported)) {
+                return;
+            }
+
+            String fullVer = extractRealChromeVersion(_defaultUserAgent);
+            String majorVer = fullVer.contains(".") ? fullVer.substring(0, fullVer.indexOf('.')) : fullVer;
+
+            Class<?> metaCls = Class.forName("androidx.webkit.UserAgentMetadata");
+            Class<?> metaBuilderCls = Class.forName("androidx.webkit.UserAgentMetadata$Builder");
+            Class<?> brandBuilderCls = Class.forName("androidx.webkit.UserAgentMetadata$BrandVersion$Builder");
+
+            Object b1 = brandBuilderCls.getConstructor().newInstance();
+            brandBuilderCls.getMethod("setBrand", String.class).invoke(b1, "Chromium");
+            brandBuilderCls.getMethod("setMajorVersion", String.class).invoke(b1, majorVer);
+            brandBuilderCls.getMethod("setFullVersion", String.class).invoke(b1, fullVer);
+            Object bv1 = brandBuilderCls.getMethod("build").invoke(b1);
+
+            Object b2 = brandBuilderCls.getConstructor().newInstance();
+            brandBuilderCls.getMethod("setBrand", String.class).invoke(b2, "Google Chrome");
+            brandBuilderCls.getMethod("setMajorVersion", String.class).invoke(b2, majorVer);
+            brandBuilderCls.getMethod("setFullVersion", String.class).invoke(b2, fullVer);
+            Object bv2 = brandBuilderCls.getMethod("build").invoke(b2);
+
+            Object b3 = brandBuilderCls.getConstructor().newInstance();
+            brandBuilderCls.getMethod("setBrand", String.class).invoke(b3, "Not/A)Brand");
+            brandBuilderCls.getMethod("setMajorVersion", String.class).invoke(b3, "24");
+            brandBuilderCls.getMethod("setFullVersion", String.class).invoke(b3, "24.0.0.0");
+            Object bv3 = brandBuilderCls.getMethod("build").invoke(b3);
+
+            List<Object> brands = new ArrayList<>(3);
+            brands.add(bv1);
+            brands.add(bv2);
+            brands.add(bv3);
+
+            Object mb = metaBuilderCls.getConstructor().newInstance();
+            metaBuilderCls.getMethod("setBrandVersionList", List.class).invoke(mb, brands);
+            metaBuilderCls.getMethod("setFullVersion", String.class).invoke(mb, fullVer);
+            metaBuilderCls.getMethod("setPlatform", String.class).invoke(mb, desktop ? "Linux" : "Android");
+            metaBuilderCls.getMethod("setPlatformVersion", String.class).invoke(mb, desktop ? "6.6.0" : Build.VERSION.RELEASE);
+            metaBuilderCls.getMethod("setArchitecture", String.class).invoke(mb, desktop ? "x86" : "arm");
+            metaBuilderCls.getMethod("setModel", String.class).invoke(mb, desktop ? "" : Build.MODEL);
+            metaBuilderCls.getMethod("setMobile", boolean.class).invoke(mb, !desktop);
+            metaBuilderCls.getMethod("setBitness", int.class).invoke(mb, 64);
+            Object metadata = metaBuilderCls.getMethod("build").invoke(mb);
+
+            Class<?> compatCls = Class.forName("androidx.webkit.WebSettingsCompat");
+            compatCls.getMethod("setUserAgentMetadata", WebSettings.class, metaCls).invoke(null, settings, metadata);
+            Log.i(TAG, "Synchronized WebView UA + Client Hints (desktop=" + desktop + ", Chrome/" + fullVer + ")");
+        } catch (Throwable t) {
+            Log.w(TAG, "Client Hints UserAgentMetadata sync skipped: " + t.getMessage());
+        }
+    }
+
     private FrameLayout createBrowserHierarchy(Context ctx) {
         FrameLayout root = new FrameLayout(ctx);
         root.setBackgroundColor(Color.rgb(15, 18, 26));
         root.setLayoutParams(new FrameLayout.LayoutParams(_width, _height));
 
-        _webView = new WebView(ctx);
+        _webView = new ForegroundWebView(ctx);
         _webView.setBackgroundColor(Color.rgb(15, 18, 26));
         _webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        if (!_usingSoftwareFallback) {
+            _webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
+        // CRITICAL for Quest VirtualDisplay + Fullscreen YouTube: keep Chromium renderer at full foreground
+        // priority even when overlaid by _fullscreenContainer so Android never throttles/kills MSE or SABR!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                _webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            } catch (Throwable ignored) {}
+        }
 
         WebSettings settings = _webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setLoadsImagesAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
@@ -1039,8 +1193,7 @@ public class QuestInAppBrowser {
         }
 
         _defaultUserAgent = settings.getUserAgentString();
-        _activeUserAgent = _desktopMode ? DESKTOP_USER_AGENT : _defaultUserAgent;
-        settings.setUserAgentString(_activeUserAgent);
+        applyUserAgentAndClientHints(settings, _desktopMode);
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -1054,7 +1207,12 @@ public class QuestInAppBrowser {
 
         _fullscreenContainer = new FrameLayout(ctx);
         _fullscreenContainer.setBackgroundColor(Color.BLACK);
+        _fullscreenContainer.setClickable(true);
+        _fullscreenContainer.setFocusable(true);
         _fullscreenContainer.setVisibility(View.GONE);
+        if (!_usingSoftwareFallback) {
+            _fullscreenContainer.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
         _fullscreenContainer.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1077,6 +1235,9 @@ public class QuestInAppBrowser {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (!_streamSniffingEnabled) {
+                    return null;
+                }
                 try {
                     if (request != null && "GET".equalsIgnoreCase(request.getMethod())) {
                         Uri uri = request.getUrl();
@@ -1110,6 +1271,7 @@ public class QuestInAppBrowser {
                 String title = view.getTitle();
                 if (title != null && !title.isEmpty()) _pageTitle = title;
                 syncNavState(view);
+                try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
             }
 
             @Override
@@ -1129,9 +1291,41 @@ public class QuestInAppBrowser {
                 }
                 syncNavState(view);
             }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request != null && request.isForMainFrame() && error != null) {
+                    Log.w(TAG, "MainFrame error (" + error.getErrorCode() + "): " + error.getDescription());
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                boolean crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
+                Log.e(TAG, "WebView renderer process gone (didCrash=" + crashed + "); recovering browser cleanly!");
+                _uiHandler.post(() -> recoverWebViewAfterRendererCrash());
+                return true; // Prevent Android from terminating the VR host app
+            }
         });
 
         _webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public Bitmap getDefaultVideoPoster() {
+                if (_defaultVideoPoster == null || _defaultVideoPoster.isRecycled()) {
+                    _defaultVideoPoster = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+                    _defaultVideoPoster.eraseColor(Color.BLACK);
+                }
+                return _defaultVideoPoster;
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    Log.w(TAG, "JS Error: " + consoleMessage.message() + " (" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber() + ")");
+                }
+                return false;
+            }
+
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 _loadProgress = newProgress;
@@ -1158,12 +1352,16 @@ public class QuestInAppBrowser {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
                 _fullscreenContainer.setVisibility(View.VISIBLE);
-                _webView.setVisibility(View.INVISIBLE);
+                _fullscreenContainer.bringToFront();
+                // CRITICAL FIX: Keep _webView VISIBLE underneath the opaque black _fullscreenContainer!
+                // Setting _webView to View.INVISIBLE triggers Chromium background-tab JS timer throttling,
+                // which starves YouTube's SABR/MSE buffer & heartbeat and causes "Something went wrong" mid-video!
+                _webView.setVisibility(View.VISIBLE);
                 _isFullscreenVideo = true;
                 resetVideoTelemetry();
                 _uiHandler.removeCallbacks(_videoTelemetryTicker);
                 _uiHandler.post(_videoTelemetryTicker);
-                Log.i(TAG, "Entered HTML5 fullscreen custom view");
+                Log.i(TAG, "Entered HTML5 fullscreen custom view (WebView kept VISIBLE for unthrottled MSE/SABR)");
             }
 
             @Override
@@ -1197,9 +1395,126 @@ public class QuestInAppBrowser {
 
         if (_isPaused) {
             _webView.onPause();
+        } else {
+            _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
+            _uiHandler.postDelayed(_youtubeWatchdogTicker, 2500);
         }
 
         return root;
+    }
+
+    private void recoverWebViewAfterRendererCrash() {
+        if (_released || _rootContainer == null) return;
+        String restoreUrl = (_currentUrl != null && !_currentUrl.isEmpty()) ? _currentUrl : _pendingInitialUrl;
+        if (restoreUrl != null && restoreUrl.contains("youtube.com/watch") && _ytLastHealthyPosSec > 3.0) {
+            restoreUrl = appendOrReplaceYouTubeTimestamp(restoreUrl, (long) Math.floor(_ytLastHealthyPosSec));
+        }
+        try {
+            hideCustomFullscreenViewInternal();
+            if (_webView != null) {
+                ViewGroup parent = (ViewGroup) _webView.getParent();
+                if (parent != null) parent.removeView(_webView);
+                _webView.destroy();
+                _webView = null;
+            }
+            Context ctx = _rootContainer.getContext();
+            if (restoreUrl != null && !restoreUrl.isEmpty()) {
+                _pendingInitialUrl = restoreUrl;
+            }
+            _rootContainer.removeAllViews();
+            FrameLayout rebuilt = createBrowserHierarchy(ctx);
+            while (rebuilt.getChildCount() > 0) {
+                View child = rebuilt.getChildAt(0);
+                rebuilt.removeViewAt(0);
+                _rootContainer.addView(child);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to recover WebView after renderer crash", t);
+        }
+    }
+
+    private void pollYouTubePlaybackHealth() {
+        if (_released || _isPaused || _webView == null) return;
+        String url = _currentUrl != null ? _currentUrl : "";
+        if (!url.contains("youtube.com/watch") && !url.contains("youtube.com/shorts") && !url.contains("youtu.be/")) {
+            _ytErrorConsecutiveHits = 0;
+            return;
+        }
+
+        String baseTrackUrl = stripQueryParams(url, "t");
+        if (!baseTrackUrl.equals(_ytTrackedUrl)) {
+            _ytTrackedUrl = baseTrackUrl;
+            _ytErrorConsecutiveHits = 0;
+            _ytRecoveryCountForUrl = 0;
+            _ytLastHealthyPosSec = 0.0;
+        }
+
+        String js = "(function(){" +
+                "var errEl=document.querySelector('.ytp-error,.ytp-error-content-wrap,.ytp-error-content-wrap-subreason');" +
+                "var errVisible=false,errText='';" +
+                "if(errEl){var cs=window.getComputedStyle(errEl);if(cs&&cs.display!=='none'&&cs.visibility!=='hidden'&&errEl.offsetWidth>10&&errEl.offsetHeight>10){errVisible=true;errText=(errEl.innerText||'').trim().slice(0,120);}}" +
+                "var vids=Array.prototype.slice.call(document.querySelectorAll('video')).filter(function(x){return x.id!=='__q2d3d_twin_video';});" +
+                "var v=vids.length>0?vids[0]:null;" +
+                "var vErr=(v&&v.error)?(v.error.code||1):0;" +
+                "var t=(v&&isFinite(v.currentTime))?v.currentTime:0;" +
+                "var p=v?!!v.paused:true;" +
+                "var rs=v?(v.readyState||0):0;" +
+                "return JSON.stringify({ev:errVisible,et:errText,ve:vErr,t:t,p:p,rs:rs});" +
+                "})();";
+
+        _webView.evaluateJavascript(js, value -> {
+            if (_released || _isPaused || value == null || value.length() < 4 || "null".equals(value)) return;
+            try {
+                String rawJson = new JSONObject("{\"v\":" + value + "}").optString("v", "");
+                if (rawJson.isEmpty()) return;
+                JSONObject obj = new JSONObject(rawJson);
+                boolean errVisible = obj.optBoolean("ev", false);
+                String errText = obj.optString("et", "");
+                int vErr = obj.optInt("ve", 0);
+                double tSec = obj.optDouble("t", 0.0);
+                boolean paused = obj.optBoolean("p", true);
+                int readyState = obj.optInt("rs", 0);
+
+                if (!errVisible && vErr == 0) {
+                    _ytErrorConsecutiveHits = 0;
+                    if (tSec > 0.5 && (!paused || readyState >= 2)) {
+                        _ytLastHealthyPosSec = tSec;
+                    }
+                    return;
+                }
+
+                _ytErrorConsecutiveHits++;
+                Log.w(TAG, "YouTube playback error detected (hit=" + _ytErrorConsecutiveHits
+                        + ", vErr=" + vErr + ", errText=" + errText + ", lastPos=" + String.format("%.1fs", _ytLastHealthyPosSec) + ")");
+
+                long now = SystemClock.uptimeMillis();
+                if (_ytErrorConsecutiveHits >= 2 && _ytRecoveryCountForUrl < 2 && (now - _ytLastRecoveryUptimeMs) >= 15000L) {
+                    _ytErrorConsecutiveHits = 0;
+                    _ytRecoveryCountForUrl++;
+                    _ytLastRecoveryUptimeMs = now;
+                    long resumeSec = (long) Math.max(0.0, Math.floor(_ytLastHealthyPosSec));
+                    String targetUrl = appendOrReplaceYouTubeTimestamp(_currentUrl, resumeSec);
+                    Log.i(TAG, "Auto-recovering YouTube playback at t=" + resumeSec + "s (attempt " + _ytRecoveryCountForUrl + "/2)");
+                    if (_isFullscreenVideo) {
+                        hideCustomFullscreenViewInternal();
+                    }
+                    if (_webView != null && targetUrl != null && !targetUrl.isEmpty()) {
+                        _webView.loadUrl(targetUrl);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static String appendOrReplaceYouTubeTimestamp(String url, long seconds) {
+        if (url == null || url.isEmpty() || seconds <= 2L) return url;
+        try {
+            String stripped = stripQueryParams(url, "t");
+            Uri uri = Uri.parse(stripped);
+            return uri.buildUpon().appendQueryParameter("t", seconds + "s").build().toString();
+        } catch (Throwable t) {
+            return url;
+        }
     }
 
     private void hideCustomFullscreenViewInternal() {
@@ -1269,22 +1584,6 @@ public class QuestInAppBrowser {
         int depthInputByteSize = width * height * 4;
         _depthInputRgba = ByteBuffer.allocateDirect(depthInputByteSize).order(ByteOrder.nativeOrder());
 
-        if (_useGles3Pbo) {
-            if (_depthPboIds[0] != 0 || _depthPboIds[1] != 0) {
-                GLES30.glDeleteBuffers(2, _depthPboIds, 0);
-                _depthPboIds[0] = 0;
-                _depthPboIds[1] = 0;
-            }
-            GLES30.glGenBuffers(2, _depthPboIds, 0);
-            for (int i = 0; i < 2; i++) {
-                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[i]);
-                GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, depthInputByteSize, null, GLES30.GL_STREAM_READ);
-            }
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
-            _depthPboWriteIdx = 0;
-            _depthPboPrimed = false;
-        }
-
         int depthByteSize = width * height * 4;
         synchronized (_frameLock) {
             for (int i = 0; i < 3; i++) {
@@ -1326,6 +1625,10 @@ public class QuestInAppBrowser {
         if (_released || _surfaceTexture == null || _fboId == 0) return;
 
         try {
+            if (_eglHandler != null) {
+                _eglHandler.removeCallbacks(_pboFlushRunnable);
+            }
+
             _surfaceTexture.updateTexImage();
             if (_isPaused) return;
 
@@ -1340,8 +1643,41 @@ public class QuestInAppBrowser {
             }
             if (targetBuf == null) return;
 
-            // Step 1: Submit tiny depth RGBA into the zero-drop pipelined LiteRT mailbox BEFORE main browser glReadPixels!
-            // LiteRT runs overlapped on its dedicated OpenCL GPU worker thread while main glReadPixels executes.
+            final boolean gles3PboReady = _useGles3Pbo && _pboIds[0] != 0 && _pboIds[1] != 0;
+            final int writePbo = _pboWriteIdx;
+            final int readPbo = 1 - _pboWriteIdx;
+            final int frameByteSize = _width * _height * 4;
+
+            long curVideoPosMs = _isFullscreenVideo ? getEstimatedVideoPositionMs() : -1L;
+            long publishVideoPosMs = curVideoPosMs;
+            long publishDepthFrameId = -1L;
+            boolean publishedVideoBytes = false;
+
+            // Step 1 (ZERO-STALL): Drain previous frame (K-1) from readPbo BEFORE issuing any new GL draws!
+            // Frame K-1 finished packing 16–33ms ago AND its LiteRT depth was submitted 16–33ms ago,
+            // so both RGB(K-1) and Depth(K-1) are 100% ready for atomic frame-locked delivery!
+            if (gles3PboReady && _pboPrimed && _pboHasUnflushedFrame) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[readPbo]);
+                java.nio.Buffer mapped = GLES30.glMapBufferRange(
+                        GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
+                if (mapped instanceof ByteBuffer) {
+                    ByteBuffer src = (ByteBuffer) mapped;
+                    src.position(0);
+                    src.limit(frameByteSize);
+                    targetBuf.clear();
+                    targetBuf.put(src);
+                    targetBuf.flip();
+                    publishedVideoBytes = true;
+                    publishVideoPosMs = _pboPendingVideoPosMs;
+                    publishDepthFrameId = _pboPendingDepthFrameId;
+                }
+                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                _pboHasUnflushedFrame = false;
+            }
+
+            // Step 2: Prepare depth output buffer WITHOUT any synchronous glReadPixels GPU stall!
+            // Depth input will be downsampled on CPU (~0.15ms) from the already-mapped async PBO targetBuf below.
             long submittedDepthFrameId = -1L;
             ByteBuffer targetDepthBuf = null;
             int depthW = 0;
@@ -1357,74 +1693,17 @@ public class QuestInAppBrowser {
                     synchronized (_frameLock) {
                         targetDepthBuf = _depthBuffers[currentWriteIdx];
                     }
-                    if (_depthFboId != 0 && _depthInputRgba != null && targetDepthBuf != null) {
-                        drawExternalOesQuad(_depthFboId, _depthFboWidth, _depthFboHeight);
-                        int depthInputBytes = _depthFboWidth * _depthFboHeight * 4;
-                        if (_useGles3Pbo && _depthPboIds[0] != 0 && _depthPboIds[1] != 0) {
-                            int writeDepthPbo = _depthPboWriteIdx;
-                            int readDepthPbo = 1 - _depthPboWriteIdx;
-                            GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
-                            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[writeDepthPbo]);
-                            GLES30.glReadPixels(0, 0, _depthFboWidth, _depthFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
-                            if (_depthPboPrimed) {
-                                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[readDepthPbo]);
-                                java.nio.Buffer mappedDepth = GLES30.glMapBufferRange(
-                                        GLES30.GL_PIXEL_PACK_BUFFER, 0, depthInputBytes, GLES30.GL_MAP_READ_BIT);
-                                if (mappedDepth instanceof ByteBuffer) {
-                                    ByteBuffer dSrc = (ByteBuffer) mappedDepth;
-                                    dSrc.position(0);
-                                    dSrc.limit(depthInputBytes);
-                                    _depthInputRgba.clear();
-                                    _depthInputRgba.put(dSrc);
-                                    _depthInputRgba.flip();
-                                    submittedDepthFrameId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
-                                }
-                                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
-                            }
-                            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
-                            _depthPboWriteIdx = readDepthPbo;
-                            _depthPboPrimed = true;
-                        } else {
-                            _depthInputRgba.clear();
-                            GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
-                            GLES20.glReadPixels(0, 0, _depthFboWidth, _depthFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, _depthInputRgba);
-                            submittedDepthFrameId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
-                        }
-                    }
                 }
             }
 
-            // Step 2: Async GLES 3.0 double-buffered PBO readback for full-res browser frame (zero GPU stall!)
+            // Step 3: Draw full-res CURRENT frame (K) and start async GLES 3.0 PBO readback + glFlush!
             drawExternalOesQuad(_fboId, _width, _height);
-            long curVideoPosMs = _isFullscreenVideo ? getEstimatedVideoPositionMs() : -1L;
-            long publishVideoPosMs = curVideoPosMs;
-            boolean publishedVideoBytes = false;
-            int frameByteSize = _width * _height * 4;
-
-            if (_useGles3Pbo && _pboIds[0] != 0 && _pboIds[1] != 0) {
-                int writePbo = _pboWriteIdx;
-                int readPbo = 1 - _pboWriteIdx;
-
+            if (gles3PboReady) {
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[writePbo]);
                 GLES30.glReadPixels(0, 0, _width, _height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
 
-                if (_pboPrimed) {
-                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[readPbo]);
-                    java.nio.Buffer mapped = GLES30.glMapBufferRange(
-                            GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
-                    if (mapped instanceof ByteBuffer) {
-                        ByteBuffer src = (ByteBuffer) mapped;
-                        src.position(0);
-                        src.limit(frameByteSize);
-                        targetBuf.clear();
-                        targetBuf.put(src);
-                        targetBuf.flip();
-                        publishedVideoBytes = true;
-                        publishVideoPosMs = _pboPendingVideoPosMs;
-                    }
-                    GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
-                } else {
+                if (!_pboPrimed) {
                     // Prime frame 0 immediately so static web pages never stay blank waiting for a second repaint
                     java.nio.Buffer mapped = GLES30.glMapBufferRange(
                             GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
@@ -1437,33 +1716,56 @@ public class QuestInAppBrowser {
                         targetBuf.flip();
                         publishedVideoBytes = true;
                         publishVideoPosMs = curVideoPosMs;
+                        publishDepthFrameId = submittedDepthFrameId;
                     }
                     GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                    _pboHasUnflushedFrame = false;
+                } else {
+                    _pboHasUnflushedFrame = true;
                 }
 
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                GLES20.glFlush();
+
                 _pboPendingVideoPosMs = curVideoPosMs;
+                _pboPendingDepthFrameId = submittedDepthFrameId;
                 _pboWriteIdx = readPbo;
                 _pboPrimed = true;
+
+                // Schedule coalesced flush so final static UI/hover/pause frames never linger 1 frame behind in PBO
+                if (_pboHasUnflushedFrame && _eglHandler != null) {
+                    _eglHandler.postDelayed(_pboFlushRunnable, 34L);
+                }
             } else {
                 targetBuf.clear();
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
                 GLES20.glReadPixels(0, 0, _width, _height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, targetBuf);
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 publishedVideoBytes = true;
+                publishVideoPosMs = curVideoPosMs;
+                publishDepthFrameId = submittedDepthFrameId;
             }
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
             if (!publishedVideoBytes) {
                 return;
             }
 
-            // Step 3: Collect latest completed LiteRT depth with ZERO blocking wait (graceMs = 0)
+            // Step 3b (ZERO-GL-STALL): Submit depth input by CPU-downsampling the already-mapped async PBO targetBuf!
+            if (depthEngine != null && depthEngine.isInitialized() && depthW > 0 && depthH > 0) {
+                submittedDepthFrameId = depthEngine.submitPairedFullResRgbaPipelined(targetBuf, _width, _height);
+                if (submittedDepthFrameId > 0L) {
+                    _pboPendingDepthFrameId = submittedDepthFrameId;
+                }
+            }
+
+            // Step 4: Collect latest completed LiteRT depth with ZERO wait!
             boolean hasPairedDepth = false;
             long minNewSeq = Math.max(_lastCopiedDepthSeq, _lastDeliveredDepthSeq);
             long copiedSeq = minNewSeq;
             if (depthEngine != null && depthEngine.isInitialized() && targetDepthBuf != null && depthW > 0 && depthH > 0) {
-                long newSeq = depthEngine.copyLatestPairedDepth(
-                        targetDepthBuf, depthW, depthH, submittedDepthFrameId, 0L, minNewSeq);
+                long newSeq = depthEngine.copyMatchedPairedDepth(
+                        targetDepthBuf, depthW, depthH, publishDepthFrameId, minNewSeq);
                 if (newSeq > minNewSeq) {
                     _lastCopiedDepthSeq = newSeq;
                     copiedSeq = newSeq;
@@ -1481,6 +1783,81 @@ public class QuestInAppBrowser {
             }
         } catch (Throwable t) {
             Log.e(TAG, "renderLatestFrame error", t);
+        }
+    }
+
+    /**
+     * Flushes the final primed PBO frame when WebView repaints pause (e.g. after scrolling/clicking
+     * on a static page or pausing a video) so the displayed image is always 100% up to date.
+     */
+    private void flushPendingPboFrame() {
+        if (_released || _isPaused || !_useGles3Pbo || !_pboPrimed || !_pboHasUnflushedFrame) return;
+        if (_pboIds[0] == 0 || _pboIds[1] == 0) return;
+
+        try {
+            ByteBuffer targetBuf;
+            int currentWriteIdx;
+            synchronized (_frameLock) {
+                currentWriteIdx = pickWriteIndexLocked();
+                targetBuf = _buffers[currentWriteIdx];
+            }
+            if (targetBuf == null) return;
+
+            int readPbo = 1 - _pboWriteIdx;
+            int frameByteSize = _width * _height * 4;
+            boolean published = false;
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[readPbo]);
+            java.nio.Buffer mapped = GLES30.glMapBufferRange(
+                    GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
+            if (mapped instanceof ByteBuffer) {
+                ByteBuffer src = (ByteBuffer) mapped;
+                src.position(0);
+                src.limit(frameByteSize);
+                targetBuf.clear();
+                targetBuf.put(src);
+                targetBuf.flip();
+                published = true;
+            }
+            GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+            _pboHasUnflushedFrame = false;
+
+            if (!published) return;
+
+            boolean hasPairedDepth = false;
+            long minNewSeq = Math.max(_lastCopiedDepthSeq, _lastDeliveredDepthSeq);
+            long copiedSeq = minNewSeq;
+            int depthW = 0;
+            int depthH = 0;
+            QuestLiteRTDepthEngine depthEngine = _pairedDepthEnabled ? QuestLiteRTDepthEngine.getInstance() : null;
+            if (depthEngine != null && depthEngine.isInitialized()) {
+                depthW = depthEngine.getWidth();
+                depthH = depthEngine.getHeight();
+                ByteBuffer targetDepthBuf;
+                synchronized (_frameLock) {
+                    targetDepthBuf = _depthBuffers[currentWriteIdx];
+                }
+                if (targetDepthBuf != null && depthW > 0 && depthH > 0) {
+                    long newSeq = depthEngine.copyMatchedPairedDepth(
+                            targetDepthBuf, depthW, depthH, _pboPendingDepthFrameId, minNewSeq);
+                    if (newSeq > minNewSeq) {
+                        _lastCopiedDepthSeq = newSeq;
+                        copiedSeq = newSeq;
+                        hasPairedDepth = true;
+                    }
+                }
+            }
+
+            synchronized (_frameLock) {
+                _bufferVideoPosMs[currentWriteIdx] = _pboPendingVideoPosMs;
+                _bufferHasDepth[currentWriteIdx] = hasPairedDepth && _depthBufferWidth == depthW && _depthBufferHeight == depthH;
+                _bufferDepthSeqs[currentWriteIdx] = hasPairedDepth ? copiedSeq : 0L;
+                _readyIndex = currentWriteIdx;
+                _hasNewFrame = true;
+                _frameCounter++;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "flushPendingPboFrame error: " + t.getMessage());
         }
     }
 
@@ -1585,6 +1962,7 @@ public class QuestInAppBrowser {
             if (_released || _webView == null) return;
             if (paused) {
                 _uiHandler.removeCallbacks(_videoTelemetryTicker);
+                _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
                 stopTwinLookahead();
                 // Pause any playing HTML5 video/audio immediately so sound stops when leaving browser mode
                 _webView.evaluateJavascript(
@@ -1594,6 +1972,8 @@ public class QuestInAppBrowser {
             } else {
                 _webView.onResume();
                 _webView.invalidate();
+                _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
+                _uiHandler.postDelayed(_youtubeWatchdogTicker, 2000);
                 if (_isFullscreenVideo) {
                     _uiHandler.removeCallbacks(_videoTelemetryTicker);
                     _uiHandler.post(_videoTelemetryTicker);
@@ -1608,8 +1988,7 @@ public class QuestInAppBrowser {
         _uiHandler.post(() -> {
             if (_released || _webView == null) return;
             WebSettings settings = _webView.getSettings();
-            _activeUserAgent = desktop ? DESKTOP_USER_AGENT : (_defaultUserAgent != null ? _defaultUserAgent : DESKTOP_USER_AGENT);
-            settings.setUserAgentString(_activeUserAgent);
+            applyUserAgentAndClientHints(settings, desktop);
             _webView.reload();
         });
     }
@@ -2369,7 +2748,11 @@ public class QuestInAppBrowser {
     // ==================== Zero-Copy Frame Lock API (called from Unity Update) ====================
 
     public void setPairedDepthEnabled(boolean enabled) {
+        boolean wasEnabled = _pairedDepthEnabled;
         _pairedDepthEnabled = enabled;
+        if (enabled && !wasEnabled) {
+            _pboPendingDepthFrameId = -1L;
+        }
     }
 
     public boolean isPairedDepthSupported() {
@@ -2510,6 +2893,7 @@ public class QuestInAppBrowser {
         _uiHandler.post(() -> {
             _uiHandler.removeCallbacks(_softwareCaptureTicker);
             _uiHandler.removeCallbacks(_videoTelemetryTicker);
+            _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
             try {
                 hideCustomFullscreenViewInternal();
                 if (_webView != null) {
@@ -2520,6 +2904,10 @@ public class QuestInAppBrowser {
                     if (parent != null) parent.removeView(_webView);
                     _webView.destroy();
                     _webView = null;
+                }
+                if (_defaultVideoPoster != null && !_defaultVideoPoster.isRecycled()) {
+                    _defaultVideoPoster.recycle();
+                    _defaultVideoPoster = null;
                 }
                 if (_usingSoftwareFallback && _rootContainer != null && _rootContainer.getParent() instanceof ViewGroup) {
                     ((ViewGroup) _rootContainer.getParent()).removeView(_rootContainer);
@@ -2547,6 +2935,7 @@ public class QuestInAppBrowser {
         }
 
         if (_eglHandler != null) {
+            _eglHandler.removeCallbacks(_pboFlushRunnable);
             _eglHandler.post(() -> {
                 try {
                     if (_surface != null) {
@@ -2558,7 +2947,6 @@ public class QuestInAppBrowser {
                         _surfaceTexture = null;
                     }
                     if (_pboIds[0] != 0 || _pboIds[1] != 0) GLES30.glDeleteBuffers(2, _pboIds, 0);
-                    if (_depthPboIds[0] != 0 || _depthPboIds[1] != 0) GLES30.glDeleteBuffers(2, _depthPboIds, 0);
                     if (_depthFboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _depthFboTexId }, 0);
                     if (_depthFboId != 0) GLES20.glDeleteFramebuffers(1, new int[]{ _depthFboId }, 0);
                     if (_fboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _fboTexId }, 0);

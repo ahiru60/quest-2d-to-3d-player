@@ -37,8 +37,8 @@ Material:
     - _AtmosphereDensity: 0.12
     - _Cutoff: 0.491
     - _FlutterStrength: 0.025
-    - _SSSStrength: 0.5
-    - _SpecStrength: 0.14
+    - _SSSStrength: 1.52
+    - _SpecStrength: 0.428
     - _WindSpeed: 2
     - _WindStrength: 0.09
     m_Colors:

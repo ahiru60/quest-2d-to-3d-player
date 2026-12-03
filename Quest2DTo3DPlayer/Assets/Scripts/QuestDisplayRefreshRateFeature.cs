@@ -124,20 +124,28 @@ namespace Quest2DTo3D
 
         /// <summary>
         /// Automatically matches Quest display refresh rate to a rock-steady cadence for video playback
-        /// without exceeding the Adreno GPU frame budget (never requests 120 Hz, which causes SpaceWarp
-        /// 120↔60 Hz oscillation with 4x MSAA + Beach + AI 3D depth):
-        ///   - 23–25.5 FPS (24p cinema) -> 72 Hz (exact 3:1 cadence, 13.9 ms GPU budget)
-        ///   - 28–32 FPS (30p) -> 90 Hz (exact 3:1 cadence, 11.1 ms GPU budget)
-        ///   - 48–62 FPS (50–60p) -> 90 Hz (steady 11.1 ms budget, no SpaceWarp drop)
-        ///   - Idle / Menu (videoFps <= 0) -> 90 Hz
+        /// without exceeding the Adreno GPU frame budget:
+        ///   - When 3D AI depth is active on Quest: prefers 72 Hz (13.9 ms GPU budget, exact 3:1 for 24p,
+        ///     rock-solid with zero SpaceWarp 90↔45 Hz drops!) unless 30p video explicitly stays well under 90 Hz.
+        ///   - Idle / Menu / 2D Flat -> 90 Hz for crisp UI smoothness.
         /// </summary>
-        public void RequestRefreshRateForVideoFps(float videoFps)
+        public void RequestRefreshRateForVideoFps(float videoFps, bool is3DActive = false)
         {
             float targetHz = 90f;
-            if (videoFps >= 22f && videoFps <= 25.5f)
+            if (is3DActive)
+            {
+                // 72 Hz gives +25% GPU headroom (13.9 ms vs 11.1 ms) so 4x MSAA + Beach + 3D AI Depth
+                // stays locked with ZERO Meta SpaceWarp 90↔45 Hz judder!
                 targetHz = 72f;
+            }
+            else if (videoFps >= 22f && videoFps <= 25.5f)
+            {
+                targetHz = 72f;
+            }
             else if (videoFps >= 28f && videoFps <= 62f)
+            {
                 targetHz = 90f;
+            }
 
             if (Mathf.Abs(ActiveTargetRefreshRate - targetHz) > 1f)
                 RequestRefreshRate(targetHz);

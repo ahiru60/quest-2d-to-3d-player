@@ -80,7 +80,8 @@ namespace Quest2DTo3D.Editor
                 bool isData = isMetSmooth || lower.Contains("_rough") || lower.Contains("_ao")
                            || lower.Contains("_metal") || lower.Contains("_mask")
                            || lower.Contains("_opacity") || lower.Contains("_alpha")
-                           || lower.Contains("_disp");
+                           || lower.Contains("_disp") || lower.Contains("_height")
+                           || lower.Contains("_orh");
 
                 bool changed = false;
                 if (isNormal)
@@ -297,21 +298,33 @@ namespace Quest2DTo3D.Editor
 
         private static void UpgradeBeachPbrMaterialsAndAtmosphere()
         {
-            // 1. BeachSand.mat: ZERO dry sand reflection + real Poly Haven AO & Roughness + reduced atmosphere!
+            // 1. BeachSand.mat: Quest + PC Dual-Tier URP Cook-Torrance GGX PBR + Packed ORH + Grazing Reflections!
             Material sandMat = AssetDatabase.LoadAssetAtPath<Material>($"{MatDir}/BeachSand.mat");
             if (sandMat != null)
             {
                 sandMat.shader = Shader.Find("Quest2DTo3D/BeachSand");
-                sandMat.SetTexture("_DryAO", LoadTex($"{TexDir}/aerial_beach_01/aerial_beach_01_ao_1k.jpg"));
-                sandMat.SetTexture("_DryRough", LoadTex($"{TexDir}/aerial_beach_01/aerial_beach_01_rough_1k.jpg"));
-                sandMat.SetTexture("_WetAO", LoadTex($"{TexDir}/damp_beach_sand_02/damp_beach_sand_02_ao_1k.jpg"));
-                sandMat.SetTexture("_WetRough", LoadTex($"{TexDir}/damp_beach_sand_02/damp_beach_sand_02_rough_1k.jpg"));
-                sandMat.SetColor("_DryTint", new Color(1.02f, 0.92f, 0.80f, 1f));
-                sandMat.SetColor("_WetTint", new Color(0.45f, 0.40f, 0.35f, 1f));
+                sandMat.SetTexture("_DryORH", LoadTex($"{TexDir}/aerial_beach_01/aerial_beach_01_orh_1k.png"));
+                sandMat.SetTexture("_WetORH", LoadTex($"{TexDir}/damp_beach_sand_02/damp_beach_sand_02_orh_1k.png"));
+                sandMat.SetTexture("_GrainNormal", LoadTex($"{TexDir}/Generated/BeachSand_GrainNormal.png"));
+                sandMat.SetColor("_DryTint", new Color(1.06f, 0.96f, 0.84f, 1f));
+                sandMat.SetColor("_WetTint", new Color(0.58f, 0.52f, 0.46f, 1f));
                 sandMat.SetColor("_HorizonFogColor", CrispHorizonFogColor);
-                sandMat.SetFloat("_NormalStrength", 0.88f);
-                sandMat.SetFloat("_WetGloss", 0.72f);
-                sandMat.SetFloat("_AtmosphereDensity", 0.12f);
+                sandMat.SetFloat("_TileScale", 0.34f);
+                sandMat.SetFloat("_NormalStrength", 1.15f);
+                sandMat.SetFloat("_ParallaxHeight", 0.011f);
+                sandMat.SetFloat("_ParallaxShadow", 0.28f);
+                sandMat.SetFloat("_GrainScale", 3.8f);
+                sandMat.SetFloat("_GrainStrength", 0.58f);
+                sandMat.SetFloat("_SparkleStrength", 0.18f);
+                sandMat.SetFloat("_DryRoughnessMin", 0.76f);
+                sandMat.SetFloat("_DryRoughnessMax", 0.95f);
+                sandMat.SetFloat("_AOStrength", 0.78f);
+                sandMat.SetFloat("_WetPorosity", 1.55f);
+                sandMat.SetFloat("_WetGloss", 1.05f);
+                sandMat.SetFloat("_GrazingReflStrength", 0.72f);
+                sandMat.SetFloat("_GrazingReflPower", 3.4f);
+                sandMat.SetFloat("_GrazingReflRoughness", 0.26f);
+                sandMat.SetFloat("_AtmosphereDensity", 0.16f);
                 EditorUtility.SetDirty(sandMat);
             }
 

@@ -76,17 +76,25 @@ public final class QuestLiteRTDepthEngine {
     private FloatBuffer _inputFloatView;
     private FloatBuffer _outputFloatView;
 
-    // Pipelined zero-drop paired EGL path (latest-wins pending mailbox + ping-pong direct output buffers)
+    // Pipelined zero-drop paired EGL path (latest-wins pending mailbox + 4-slot frameId-indexed output ring)
+    private static final int PAIRED_OUT_SLOTS = 4;
     private final Object _pairedLock = new Object();
     private byte[] _pendingPairedRgba;
     private byte[] _workPairedRgba;
+    private int[] _downsampleXOffsets;
+    private int _downsampleSrcW = 0;
+    private int _downsampleDstW = 0;
     private long _pairedSubmitCounter = 0L;
     private long _pendingPairedFrameId = 0L;
     private boolean _hasPendingPaired = false;
+    private long _lastPairedSubmitNs = 0L;
     private final AtomicBoolean _pairedTaskQueued = new AtomicBoolean(false);
 
-    private final ByteBuffer[] _pairedOutBufs = new ByteBuffer[2];
-    private final FloatBuffer[] _pairedOutFloatViews = new FloatBuffer[2];
+    private final ByteBuffer[] _pairedOutBufs = new ByteBuffer[PAIRED_OUT_SLOTS];
+    private final FloatBuffer[] _pairedOutFloatViews = new FloatBuffer[PAIRED_OUT_SLOTS];
+    private final long[] _pairedOutFrameIds = new long[PAIRED_OUT_SLOTS];
+    private final long[] _pairedOutSeqs = new long[PAIRED_OUT_SLOTS];
+    private int _pairedWriteCursor = 0;
     private int _pairedReadyIdx = -1;
     private int _pairedAcquiredIdx = -1;
     private long _pairedOutSeq = 0L;
@@ -268,14 +276,18 @@ public final class QuestLiteRTDepthEngine {
             synchronized (_pairedLock) {
                 _pendingPairedRgba = new byte[pixelCount * 4];
                 _workPairedRgba = new byte[pixelCount * 4];
-                _pairedOutBufs[0] = ByteBuffer.allocateDirect(pixelCount * 4).order(ByteOrder.nativeOrder());
-                _pairedOutBufs[1] = ByteBuffer.allocateDirect(pixelCount * 4).order(ByteOrder.nativeOrder());
-                _pairedOutFloatViews[0] = _pairedOutBufs[0].asFloatBuffer();
-                _pairedOutFloatViews[1] = _pairedOutBufs[1].asFloatBuffer();
+                for (int i = 0; i < PAIRED_OUT_SLOTS; i++) {
+                    _pairedOutBufs[i] = ByteBuffer.allocateDirect(pixelCount * 4).order(ByteOrder.nativeOrder());
+                    _pairedOutFloatViews[i] = _pairedOutBufs[i].asFloatBuffer();
+                    _pairedOutFrameIds[i] = 0L;
+                    _pairedOutSeqs[i] = 0L;
+                }
+                _pairedWriteCursor = 0;
                 _pairedReadyIdx = -1;
                 _pairedAcquiredIdx = -1;
                 _hasPendingPaired = false;
                 _pendingPairedFrameId = 0L;
+                _lastPairedSubmitNs = 0L;
                 _pairedOutFrameId = 0L;
                 _lockedPairedSeq = 0L;
                 _lockedPairedWidth = 0;
@@ -355,10 +367,10 @@ public final class QuestLiteRTDepthEngine {
 
     /**
      * Submits a tiny OpenGL RGBA8888 (bottom-up) direct ByteBuffer into the pipelined latest-wins
-     * paired depth mailbox. NEVER blocks and NEVER drops into idle bubbles if an inference is in-flight:
-     * the worker picks up this snapshot the microsecond the current inference finishes!
+     * paired depth mailbox. NEVER blocks and adaptively paces OpenCL GPU load on 60 FPS video so
+     * LiteRT never starves Unity Vulkan VR rendering.
      *
-     * Returns a monotonic frameId (> 0) on success, or -1L if uninitialized / size mismatch.
+     * Returns a monotonic frameId (> 0) on success, -2L if adaptively paced, or -1L if uninitialized.
      */
     public long submitPairedRgbaPipelined(ByteBuffer rgbaBottomUpBuf, int width, int height) {
         if (!_initialized || rgbaBottomUpBuf == null) {
@@ -373,6 +385,21 @@ public final class QuestLiteRTDepthEngine {
             return -1L;
         }
 
+        // Adaptive GPU-share governor:
+        //   - When LiteRT is fast (<= 4.5 ms), run 100% of frames (up to 60 Hz paired depth).
+        //   - When LiteRT is heavier (> 4.5 ms, e.g. MiDaS 224x128 on Adreno), keep OpenCL compute
+        //     <= ~33% GPU share (minInterval = avgMs * 3.0, capped at 50 ms -> >=20 Hz) so Vulkan VR
+        //     and Media3 video PBOs NEVER stutter or stall! TemporalDepthFilter snaps edges at full video FPS.
+        final long nowNs = System.nanoTime();
+        final float avgMs = _avgInferenceMs;
+        if (avgMs > 4.5f && _lastPairedSubmitNs > 0L) {
+            float minIntervalMs = Math.min(50.0f, Math.max(16.0f, avgMs * 3.0f));
+            float elapsedMs = (nowNs - _lastPairedSubmitNs) * 1e-6f;
+            if (elapsedMs < minIntervalMs) {
+                return -2L;
+            }
+        }
+
         final long frameId;
         synchronized (_pairedLock) {
             if (_pendingPairedRgba == null || _pendingPairedRgba.length != expectedRgbaBytes) {
@@ -383,6 +410,7 @@ public final class QuestLiteRTDepthEngine {
             frameId = ++_pairedSubmitCounter;
             _pendingPairedFrameId = frameId;
             _hasPendingPaired = true;
+            _lastPairedSubmitNs = nowNs;
         }
 
         if (_pairedTaskQueued.compareAndSet(false, true)) {
@@ -392,26 +420,97 @@ public final class QuestLiteRTDepthEngine {
     }
 
     /**
-     * Copies the latest completed paired depth map into destDepthBuf (RFloat, bottom-up) without ever
-     * discarding a completed inference or stalling 60 FPS video capture!
+     * Zero-GL-stall paired submission: downsamples a full-res bottom-up RGBA8888 ByteBuffer
+     * (already in CPU RAM from the async GLES 3.0 PBO) directly into the LiteRT input buffer.
+     * Eliminates the synchronous glReadPixels GPU flush that previously caused video playback stutter!
      *
-     * Behavior:
-     *   1. If targetFrameId already finished during the overlapped video glReadPixels -> copies immediately (0-frame lag).
-     *   2. If maxGraceMs > 0 AND steady-state inference is fast enough to plausibly finish within the grace window,
-     *      waits up to maxGraceMs for targetFrameId (wakes immediately on completion).
-     *   3. If targetFrameId is still running after the short grace window, NEVER throws it away!
-     *      Instead copies the latest completed depth if newer than lastCopiedSeq (1-frame pipelined),
-     *      and when targetFrameId finishes a couple milliseconds later it will be acquired immediately via
-     *      lockNewPairedDepth() on the very next Unity Update() tick!
-     *
-     * Returns the sequence number copied (or lastCopiedSeq if no newer depth was ready yet).
+     * Checks the adaptive OpenCL GPU-share governor FIRST so paced frames do zero CPU work.
      */
-    public long copyLatestPairedDepth(
+    public long submitPairedFullResRgbaPipelined(ByteBuffer fullResRgbaBottomUp, int srcWidth, int srcHeight) {
+        if (!_initialized || fullResRgbaBottomUp == null || srcWidth <= 0 || srcHeight <= 0) {
+            return -1L;
+        }
+        final int dstW = _publishedWidth;
+        final int dstH = _publishedHeight;
+        if (dstW <= 0 || dstH <= 0) {
+            return -1L;
+        }
+        final int srcBytes = srcWidth * srcHeight * 4;
+        if (fullResRgbaBottomUp.capacity() < srcBytes) {
+            return -1L;
+        }
+
+        // Check OpenCL GPU-share governor BEFORE doing any pixel work
+        final long nowNs = System.nanoTime();
+        final float avgMs = _avgInferenceMs;
+        if (avgMs > 4.5f && _lastPairedSubmitNs > 0L) {
+            float minIntervalMs = Math.min(50.0f, Math.max(16.0f, avgMs * 3.0f));
+            float elapsedMs = (nowNs - _lastPairedSubmitNs) * 1e-6f;
+            if (elapsedMs < minIntervalMs) {
+                return -2L;
+            }
+        }
+
+        final int expectedDstBytes = dstW * dstH * 4;
+        final long frameId;
+        synchronized (_pairedLock) {
+            if (_pendingPairedRgba == null || _pendingPairedRgba.length != expectedDstBytes) {
+                return -1L;
+            }
+
+            if (_downsampleXOffsets == null || _downsampleSrcW != srcWidth || _downsampleDstW != dstW) {
+                _downsampleXOffsets = new int[dstW];
+                for (int x = 0; x < dstW; x++) {
+                    int sx = ((x * 2 + 1) * srcWidth) / (dstW * 2);
+                    if (sx >= srcWidth) sx = srcWidth - 1;
+                    _downsampleXOffsets[x] = sx * 4;
+                }
+                _downsampleSrcW = srcWidth;
+                _downsampleDstW = dstW;
+            }
+
+            final int[] xOffs = _downsampleXOffsets;
+            final byte[] dst = _pendingPairedRgba;
+            final int srcRowStride = srcWidth * 4;
+            int dstIdx = 0;
+            for (int y = 0; y < dstH; y++) {
+                int sy = ((y * 2 + 1) * srcHeight) / (dstH * 2);
+                if (sy >= srcHeight) sy = srcHeight - 1;
+                int rowBase = sy * srcRowStride;
+                for (int x = 0; x < dstW; x++) {
+                    int s = rowBase + xOffs[x];
+                    dst[dstIdx]     = fullResRgbaBottomUp.get(s);
+                    dst[dstIdx + 1] = fullResRgbaBottomUp.get(s + 1);
+                    dst[dstIdx + 2] = fullResRgbaBottomUp.get(s + 2);
+                    dstIdx += 4;
+                }
+            }
+
+            frameId = ++_pairedSubmitCounter;
+            _pendingPairedFrameId = frameId;
+            _hasPendingPaired = true;
+            _lastPairedSubmitNs = nowNs;
+        }
+
+        if (_pairedTaskQueued.compareAndSet(false, true)) {
+            _worker.execute(this::drainPairedQueueOnWorker);
+        }
+        return frameId;
+    }
+
+    /**
+     * Zero-stall frame-locked lookup: finds the exact completed depth map matching targetFrameId
+     * (which was submitted 1 video frame earlier when RGB entered the PBO, giving LiteRT the entire
+     * 16.7–41.7 ms frame interval to complete in parallel!). Falls back to the freshest completed
+     * depth newer than lastCopiedSeq if targetFrameId is still running.
+     *
+     * Returns the copied sequence number (or lastCopiedSeq if no newer depth is ready).
+     */
+    public long copyMatchedPairedDepth(
             ByteBuffer destDepthBuf,
             int expectedWidth,
             int expectedHeight,
             long targetFrameId,
-            long maxGraceMs,
             long lastCopiedSeq) {
         if (!_initialized || destDepthBuf == null || expectedWidth != _publishedWidth || expectedHeight != _publishedHeight) {
             return lastCopiedSeq;
@@ -422,38 +521,43 @@ public final class QuestLiteRTDepthEngine {
             return lastCopiedSeq;
         }
 
-        // Only spend a tiny grace wait if inference is fast enough to finish within the window;
-        // if inference is slower than video frame interval, don't stall EGL at all — pipeline cleanly!
-        final float avgMs = _avgInferenceMs;
-        final boolean shouldWaitGrace = targetFrameId > 0L && maxGraceMs > 0L && (avgMs <= 0.05f || avgMs <= (maxGraceMs + 8.0f));
-        final long deadlineNs = shouldWaitGrace ? (System.nanoTime() + maxGraceMs * 1_000_000L) : 0L;
-
         synchronized (_pairedLock) {
-            if (shouldWaitGrace) {
-                while (_pairedOutFrameId < targetFrameId && _initialized) {
-                    long remNs = deadlineNs - System.nanoTime();
-                    if (remNs <= 0L) {
+            if (_pairedReadyIdx < 0 || _modelWidth != expectedWidth || _modelHeight != expectedHeight) {
+                return lastCopiedSeq;
+            }
+
+            int chosenIdx = -1;
+            if (targetFrameId > 0L) {
+                // 1. Exact frameId match (100% atomic RGB + Depth frame lock!)
+                for (int i = 0; i < PAIRED_OUT_SLOTS; i++) {
+                    if (_pairedOutFrameIds[i] == targetFrameId && _pairedOutSeqs[i] > lastCopiedSeq) {
+                        chosenIdx = i;
                         break;
                     }
-                    long waitMs = remNs / 1_000_000L;
-                    int waitNs = (int) (remNs % 1_000_000L);
-                    try {
-                        _pairedLock.wait(waitMs, waitNs);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
+                }
+                // 2. Best completed frameId <= targetFrameId that hasn't been delivered yet
+                if (chosenIdx < 0) {
+                    long bestFid = -1L;
+                    for (int i = 0; i < PAIRED_OUT_SLOTS; i++) {
+                        long fid = _pairedOutFrameIds[i];
+                        if (fid > bestFid && fid <= targetFrameId && _pairedOutSeqs[i] > lastCopiedSeq) {
+                            bestFid = fid;
+                            chosenIdx = i;
+                        }
                     }
                 }
             }
 
-            if (_pairedReadyIdx < 0 || _pairedOutSeq <= lastCopiedSeq) {
-                return lastCopiedSeq;
+            // 3. Fallback: latest completed depth if newer than lastCopiedSeq
+            if (chosenIdx < 0 && _pairedOutSeqs[_pairedReadyIdx] > lastCopiedSeq) {
+                chosenIdx = _pairedReadyIdx;
             }
-            if (_modelWidth != expectedWidth || _modelHeight != expectedHeight) {
+
+            if (chosenIdx < 0) {
                 return lastCopiedSeq;
             }
 
-            ByteBuffer srcBuf = _pairedOutBufs[_pairedReadyIdx];
+            ByteBuffer srcBuf = _pairedOutBufs[chosenIdx];
             if (srcBuf == null || srcBuf.capacity() < expectedBytes) {
                 return lastCopiedSeq;
             }
@@ -465,8 +569,44 @@ public final class QuestLiteRTDepthEngine {
             destDepthBuf.put(srcBuf);
             destDepthBuf.clear();
             srcBuf.clear();
-            return _pairedOutSeq;
+            return _pairedOutSeqs[chosenIdx];
         }
+    }
+
+    /**
+     * Copies the latest completed paired depth map into destDepthBuf (RFloat, bottom-up).
+     */
+    public long copyLatestPairedDepth(
+            ByteBuffer destDepthBuf,
+            int expectedWidth,
+            int expectedHeight,
+            long targetFrameId,
+            long maxGraceMs,
+            long lastCopiedSeq) {
+        if (maxGraceMs <= 0L) {
+            return copyMatchedPairedDepth(destDepthBuf, expectedWidth, expectedHeight, targetFrameId, lastCopiedSeq);
+        }
+        if (!_initialized || destDepthBuf == null || expectedWidth != _publishedWidth || expectedHeight != _publishedHeight) {
+            return lastCopiedSeq;
+        }
+        final float avgMs = _avgInferenceMs;
+        final boolean shouldWaitGrace = targetFrameId > 0L && (avgMs <= 0.05f || avgMs <= (maxGraceMs + 8.0f));
+        if (shouldWaitGrace) {
+            final long deadlineNs = System.nanoTime() + maxGraceMs * 1_000_000L;
+            synchronized (_pairedLock) {
+                while (_pairedOutFrameId < targetFrameId && _initialized) {
+                    long remNs = deadlineNs - System.nanoTime();
+                    if (remNs <= 0L) break;
+                    try {
+                        _pairedLock.wait(remNs / 1_000_000L, (int) (remNs % 1_000_000L));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+        return copyMatchedPairedDepth(destDepthBuf, expectedWidth, expectedHeight, targetFrameId, lastCopiedSeq);
     }
 
     /**
@@ -561,16 +701,22 @@ public final class QuestLiteRTDepthEngine {
                 final float[] sanitized = sanitizeDepthFrame(_outputFloatScratch, pixelCount);
 
                 synchronized (_pairedLock) {
-                    int writeIdx = (_pairedAcquiredIdx == 0) ? 1 : 0;
+                    int writeIdx = _pairedWriteCursor % PAIRED_OUT_SLOTS;
+                    if (writeIdx == _pairedAcquiredIdx) {
+                        writeIdx = (writeIdx + 1) % PAIRED_OUT_SLOTS;
+                    }
                     FloatBuffer outView = _pairedOutFloatViews[writeIdx];
                     if (outView != null && outView.capacity() >= pixelCount) {
                         outView.position(0);
                         for (int y = 0; y < h; y++) {
                             outView.put(sanitized, (h - 1 - y) * w, w);
                         }
-                        _pairedReadyIdx = writeIdx;
-                        _pairedOutFrameId = frameId;
                         _pairedOutSeq++;
+                        _pairedOutFrameIds[writeIdx] = frameId;
+                        _pairedOutSeqs[writeIdx] = _pairedOutSeq;
+                        _pairedReadyIdx = writeIdx;
+                        _pairedWriteCursor = (writeIdx + 1) % PAIRED_OUT_SLOTS;
+                        _pairedOutFrameId = frameId;
                         _pairedLock.notifyAll();
                     }
                 }

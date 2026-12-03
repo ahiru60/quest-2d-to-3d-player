@@ -48,6 +48,8 @@ namespace Quest2DTo3D
         public long TwinAvailAheadMs { get; private set; }
         public int TwinResetVersion { get; private set; }
         public bool HasPairedDepthThisTick { get; private set; }
+        public bool HasPairedDepthGridThisTick { get; private set; }
+        public float[] PairedDepthGrid16x9 => _pairedDepthGrid;
         public bool IsHardwarePairedDepthActive { get; private set; }
         public Texture DisplayTexture
         {
@@ -84,12 +86,15 @@ namespace Quest2DTo3D
         private bool _disposed;
         private float _statePollTimer;
         private RenderTexture _pairedDepthRT;
+        private readonly float[] _pairedDepthGrid = new float[16 * 9];
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         private AndroidJavaObject _javaBrowser;
         private Texture2D _uploadTexture;
         private Texture2D _twinUploadTexture;
         private Texture2D _pairedDepthUploadTex;
+        private bool _awaitingLateDepth;
+        private int _gridSampleCountdown;
 #else
         private Texture2D _editorPreviewTex;
         private Color32[] _editorPixels;
@@ -228,6 +233,7 @@ namespace Quest2DTo3D
         {
             if (_disposed) return;
 #if UNITY_ANDROID && !UNITY_EDITOR
+            if (!enabled) _awaitingLateDepth = false;
             _javaBrowser?.Call("setPairedDepthEnabled", enabled);
 #endif
         }
@@ -237,6 +243,7 @@ namespace Quest2DTo3D
             if (_disposed) return;
             IsPaused = paused;
 #if UNITY_ANDROID && !UNITY_EDITOR
+            if (paused) _awaitingLateDepth = false;
             _javaBrowser?.Call("setPaused", paused);
 #endif
         }
@@ -648,6 +655,7 @@ namespace Quest2DTo3D
             }
 
             HasPairedDepthThisTick = false;
+            HasPairedDepthGridThisTick = false;
             bool uploaded = false;
             using (AndroidJavaObject bufObj = _javaBrowser.Call<AndroidJavaObject>("lockLatestFrame"))
             {
@@ -680,7 +688,7 @@ namespace Quest2DTo3D
                             }
                             uploaded = true;
 
-                            // Zero-lag paired depth map computed on native LiteRT GPU thread for this exact browser frame!
+                            // Atomic frame-locked paired depth map computed on native LiteRT GPU thread for this exact browser frame!
                             using (AndroidJavaObject depthBufObj = _javaBrowser.Call<AndroidJavaObject>("getLockedDepthBuffer"))
                             {
                                 if (depthBufObj != null)
@@ -700,9 +708,19 @@ namespace Quest2DTo3D
                                         _pairedDepthUploadTex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
                                         HasPairedDepthThisTick = true;
                                         IsHardwarePairedDepthActive = true;
+                                        _awaitingLateDepth = false;
+
+                                        if (++_gridSampleCountdown >= 5)
+                                        {
+                                            _gridSampleCountdown = 0;
+                                            HasPairedDepthGridThisTick = DynamicConvergenceAnalyzer.SampleRFloatBottomUpToGrid16x9(depthPtr, dw, dh, _pairedDepthGrid);
+                                        }
                                     }
                                 }
                             }
+
+                            if (!HasPairedDepthThisTick)
+                                _awaitingLateDepth = true;
                         }
                     }
                     finally
@@ -712,9 +730,9 @@ namespace Quest2DTo3D
                 }
             }
 
-            // Zero-drop async depth poll: deliver any LiteRT depth map that finished asynchronously
-            // after renderLatestFrame() published the browser RGB frame!
-            if (!HasPairedDepthThisTick)
+            // Fallback async depth poll ONLY when the latest published RGB frame arrived without paired depth
+            // (eliminates out-of-phase mid-frame stereo snaps when atomic paired depth already arrived!).
+            if (!HasPairedDepthThisTick && _awaitingLateDepth)
             {
                 using (AndroidJavaObject asyncDepthObj = _javaBrowser.Call<AndroidJavaObject>("lockAsyncPairedDepth"))
                 {
@@ -737,6 +755,13 @@ namespace Quest2DTo3D
                                 _pairedDepthUploadTex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
                                 HasPairedDepthThisTick = true;
                                 IsHardwarePairedDepthActive = true;
+                                _awaitingLateDepth = false;
+
+                                if (++_gridSampleCountdown >= 5)
+                                {
+                                    _gridSampleCountdown = 0;
+                                    HasPairedDepthGridThisTick = DynamicConvergenceAnalyzer.SampleRFloatBottomUpToGrid16x9(depthPtr, dw, dh, _pairedDepthGrid);
+                                }
                             }
                         }
                         finally

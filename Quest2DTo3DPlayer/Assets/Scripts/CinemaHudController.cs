@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.XR;
 
 namespace Quest2DTo3D
 {
@@ -60,10 +61,39 @@ namespace Quest2DTo3D
         [HideInInspector, SerializeField] private TMP_Text environmentToggleLabel;
         [HideInInspector, SerializeField] private TMP_Text screenFlatToggleLabel;
 
+        // Dock proximity & layout constants (ergonomic close arm's-reach distance near user)
+        private const float DockDefaultDistance = 1.05f;
+        private const float DockVerticalOffset = -0.28f;
+        private const float DockPitchTiltDegrees = 14f;
+        private const float DockCanvasScale = 0.00095f;
+        private const float DockCompactHeight = 134f;
+        private const float DockExpandedHeight = 182f;
+
+        private MovableHudPanel _movablePanel;
+        private bool _userMovedHud;
+        private bool _hasAlignedToTrackedHead;
+        private float _startupElapsed;
+        private Vector3 _initialHeadLocalPos;
+        private Quaternion _initialHeadLocalRot = Quaternion.identity;
+
         // Redesigned Dock UI
         private Shader _glassShader;
         private TMP_FontAsset _sdfFont;
+        private RectTransform _dockRt;
+        private Image _dockBg;
+        private BoxCollider _dockCollider;
+        private RectTransform _pillRowRt;
         private TMP_Text _nowPlayingTitle;
+        private GameObject _seekerRow;
+        private Slider _seekerSlider;
+        private TMP_Text _seekerElapsedLabel;
+        private TMP_Text _seekerDurationLabel;
+        private bool _isDockExpanded;
+        private float _seekerRefreshTimer;
+        private float _lastSeekerUserInputTime = -10f;
+        private float _lastSeekDispatchTime = -10f;
+        private bool _hasPendingSeek;
+        private double _pendingSeekSeconds;
         private Button _mediaPickerBtn;
         private TMP_Text _mediaPickerBtnLabel;
         private Button _playPauseBtn;
@@ -120,6 +150,12 @@ namespace Quest2DTo3D
         private Button _uiTimeBtn;
         private TMP_Text _uiTimeLabel;
 
+        // Development Debug Telemetry Panel (auto-hidden when Quest2DTo3DPlayerController.IsDevDebugEnabled == false)
+        private GameObject _devDebugPanel;
+        private TMP_Text _devDebugText;
+        private Button _devModelBtn;
+        private TMP_Text _devModelBtnLabel;
+
         private float _uiRefreshTimer;
 
         public event Action<bool> OnDrawerOpenChanged;
@@ -164,8 +200,9 @@ namespace Quest2DTo3D
 
             BuildConsumerCinemaDock();
 
-            if (GetComponent<MovableHudPanel>() == null)
-                gameObject.AddComponent<MovableHudPanel>();
+            _movablePanel = GetComponent<MovableHudPanel>();
+            if (_movablePanel == null)
+                _movablePanel = gameObject.AddComponent<MovableHudPanel>();
         }
 
         private void OnEnable()
@@ -213,6 +250,14 @@ namespace Quest2DTo3D
 
         private void Start()
         {
+            Camera cam = Camera.main;
+            if (cam != null)
+            {
+                _initialHeadLocalPos = cam.transform.localPosition;
+                _initialHeadLocalRot = cam.transform.localRotation;
+                HandleRecenter(cam.transform);
+            }
+
             SyncDisplaySlidersFromController();
             RebuildFilteredMedia();
             RefreshDockState();
@@ -224,6 +269,46 @@ namespace Quest2DTo3D
 
         private void Update()
         {
+            if (_movablePanel != null && _movablePanel.IsBeingMoved)
+                _userMovedHud = true;
+
+            // On Quest OpenXR, 6DoF head tracking often locks in a few frames after Awake/Start.
+            // Snap the dock once to the user's real tracked head pose during startup so it always opens close by!
+            if (!_hasAlignedToTrackedHead && !_userMovedHud)
+            {
+                _startupElapsed += Time.unscaledDeltaTime;
+                Camera cam = Camera.main;
+                if (cam != null)
+                {
+                    bool poseChanged = (cam.transform.localPosition - _initialHeadLocalPos).sqrMagnitude > 0.0004f ||
+                                       Quaternion.Angle(cam.transform.localRotation, _initialHeadLocalRot) > 2.0f;
+                    if ((XRSettings.isDeviceActive && poseChanged) || _startupElapsed >= 0.45f)
+                    {
+                        HandleRecenter(cam.transform);
+                        if (poseChanged || !XRSettings.isDeviceActive || _startupElapsed >= 1.5f)
+                            _hasAlignedToTrackedHead = true;
+                    }
+                }
+                else if (_startupElapsed >= 1.5f)
+                {
+                    _hasAlignedToTrackedHead = true;
+                }
+            }
+
+            if (_hasPendingSeek && Time.unscaledTime - _lastSeekDispatchTime >= 0.14f)
+            {
+                _hasPendingSeek = false;
+                _lastSeekDispatchTime = Time.unscaledTime;
+                playerController?.SeekLocalMediaSeconds(_pendingSeekSeconds);
+            }
+
+            _seekerRefreshTimer += Time.unscaledDeltaTime;
+            if (_seekerRefreshTimer >= 0.10f)
+            {
+                _seekerRefreshTimer = 0f;
+                RefreshSeekerProgress();
+            }
+
             _uiRefreshTimer += Time.unscaledDeltaTime;
             if (_uiRefreshTimer >= 0.35f)
             {
@@ -244,8 +329,8 @@ namespace Quest2DTo3D
             flatFwd.Normalize();
 
             Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
-            transform.position = head.position + flatFwd * 2.05f + Vector3.up * -0.58f;
-            transform.rotation = yawRot * Quaternion.Euler(14f, 0f, 0f);
+            transform.position = head.position + flatFwd * DockDefaultDistance + Vector3.up * DockVerticalOffset;
+            transform.rotation = yawRot * Quaternion.Euler(DockPitchTiltDegrees, 0f, 0f);
         }
 
         private void HandleScreenScaleChanged(float newScale)
@@ -292,10 +377,17 @@ namespace Quest2DTo3D
                 Destroy(child.gameObject);
             }
 
-            // Configure sleek compact World-Space Cinema Dock Canvas
-            transform.position = new Vector3(0f, 0.74f, 2.05f);
-            transform.rotation = Quaternion.Euler(14f, 0f, 0f);
-            transform.localScale = Vector3.one * 0.00158f;
+            // Configure sleek compact World-Space Cinema Dock Canvas right in front of the user's head
+            transform.localScale = Vector3.one * DockCanvasScale;
+            Camera headCam = Camera.main;
+            if (headCam != null)
+            {
+                HandleRecenter(headCam.transform);
+            }
+            else
+            {
+                transform.rotation = Quaternion.Euler(DockPitchTiltDegrees, 0f, 0f);
+            }
 
             var canvas = GetComponent<Canvas>();
             if (canvas != null)
@@ -312,22 +404,22 @@ namespace Quest2DTo3D
                 scaler.referencePixelsPerUnit = 100f;
             }
 
-            var dockRt = GetComponent<RectTransform>();
-            if (dockRt != null)
-                dockRt.sizeDelta = new Vector2(900f, 134f);
+            _dockRt = GetComponent<RectTransform>();
+            if (_dockRt != null)
+                _dockRt.sizeDelta = new Vector2(900f, DockCompactHeight);
 
-            var dockBg = GetComponent<Image>();
-            if (dockBg == null)
-                dockBg = gameObject.AddComponent<Image>();
-            dockBg.color = VisionOsGlassStyle.PanelGlassBg;
-            dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 900f, 134f, 34f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
+            _dockBg = GetComponent<Image>();
+            if (_dockBg == null)
+                _dockBg = gameObject.AddComponent<Image>();
+            _dockBg.color = VisionOsGlassStyle.PanelGlassBg;
+            _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 900f, DockCompactHeight, 34f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
 
-            // Ensure Dock background collider matches new compact dimensions
-            var existingCol = GetComponent<BoxCollider>();
-            if (existingCol != null)
+            // Ensure Dock background collider sits slightly behind interactive buttons/sliders
+            _dockCollider = GetComponent<BoxCollider>();
+            if (_dockCollider != null)
             {
-                existingCol.center = new Vector3(0f, 0f, 2f);
-                existingCol.size = new Vector3(900f, 134f, 4f);
+                _dockCollider.center = new Vector3(0f, 0f, 6f);
+                _dockCollider.size = new Vector3(900f, DockCompactHeight, 2f);
             }
 
             // Subtle clean title capsule at top of dock
@@ -337,36 +429,264 @@ namespace Quest2DTo3D
                 VisionOsGlassStyle.SecondaryTextColor);
             _nowPlayingTitle.overflowMode = TextOverflowModes.Ellipsis;
 
+            // Local Media Timeline Seeker Row (visible when playing local video)
+            BuildLocalMediaSeekerRow();
+
             // Main Action Pill Row (6 large, clean, hand-tracking-friendly glass pills)
-            float rowY = -18f;
+            var pillRowGo = new GameObject("DockActionRow");
+            pillRowGo.transform.SetParent(transform, false);
+            _pillRowRt = pillRowGo.AddComponent<RectTransform>();
+            _pillRowRt.anchoredPosition = new Vector2(0f, -18f);
+            _pillRowRt.sizeDelta = new Vector2(860f, 60f);
+
             float pillH = 54f;
 
-            _mediaPickerBtn = CreatePillButton("MediaBtn", transform, "Media",
-                new Vector2(-355f, rowY), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillActiveBlueBg, out _mediaPickerBtnLabel);
+            _mediaPickerBtn = CreatePillButton("MediaBtn", _pillRowRt, "Media",
+                new Vector2(-355f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillActiveBlueBg, out _mediaPickerBtnLabel);
             _mediaPickerBtn.onClick.AddListener(ToggleMediaPicker);
 
-            _playPauseBtn = CreatePillButton("PlayPauseBtn", transform, "Play",
-                new Vector2(-207f, rowY), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _playPauseBtnLabel);
+            _playPauseBtn = CreatePillButton("PlayPauseBtn", _pillRowRt, "Play",
+                new Vector2(-207f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _playPauseBtnLabel);
             _playPauseBtn.onClick.AddListener(OnPlayPauseClicked);
 
-            _stopBtn = CreatePillButton("StopBtn", transform, "Stop",
-                new Vector2(-77f, rowY), new Vector2(102f, pillH), 20f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
+            _stopBtn = CreatePillButton("StopBtn", _pillRowRt, "Stop",
+                new Vector2(-77f, 0f), new Vector2(102f, pillH), 20f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
             _stopBtn.onClick.AddListener(OnStopClicked);
 
-            _browserBtn = CreatePillButton("BrowserBtn", transform, "Browser",
-                new Vector2(53f, rowY), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _browserBtnLabel);
+            _browserBtn = CreatePillButton("BrowserBtn", _pillRowRt, "Browser",
+                new Vector2(53f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _browserBtnLabel);
             _browserBtn.onClick.AddListener(OnBrowserClicked);
 
-            _toggle3DBtn = CreatePillButton("Toggle3DBtn", transform, "3D On",
-                new Vector2(201f, rowY), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillActiveTealBg, out _toggle3DBtnLabel);
+            _toggle3DBtn = CreatePillButton("Toggle3DBtn", _pillRowRt, "3D On",
+                new Vector2(201f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillActiveTealBg, out _toggle3DBtnLabel);
             _toggle3DBtn.onClick.AddListener(OnToggle3DClicked);
 
-            _displayDrawerBtn = CreatePillButton("DisplayBtn", transform, "Display",
-                new Vector2(349f, rowY), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _displayDrawerBtnLabel);
+            _displayDrawerBtn = CreatePillButton("DisplayBtn", _pillRowRt, "Display",
+                new Vector2(349f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _displayDrawerBtnLabel);
             _displayDrawerBtn.onClick.AddListener(ToggleDisplayDrawer);
 
             BuildMediaPickerDrawer();
             BuildDisplayDrawer();
+            BuildDevDebugPanel();
+            ApplyDockExpandedLayout(false, force: true);
+        }
+
+        private void BuildDevDebugPanel()
+        {
+            _devDebugPanel = new GameObject("DevDebugTelemetryPanel");
+            _devDebugPanel.transform.SetParent(transform, false);
+            var rt = _devDebugPanel.AddComponent<RectTransform>();
+            rt.anchoredPosition = new Vector2(0f, -158f);
+            rt.sizeDelta = new Vector2(880f, 156f);
+
+            var bg = _devDebugPanel.AddComponent<Image>();
+            bg.color = new Color(0.04f, 0.06f, 0.10f, 0.88f);
+            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 880f, 156f, 20f, 1.4f);
+            bg.raycastTarget = false;
+
+            _devDebugText = CreateText("DevDebugText", _devDebugPanel.transform, "DEV DEBUG — Initializing...", 15.5f,
+                new Vector2(-78f, 0f), new Vector2(692f, 140f), TextAlignmentOptions.MidlineLeft,
+                new Color(0.86f, 0.96f, 1.0f, 0.98f));
+            _devDebugText.textWrappingMode = TextWrappingModes.Normal;
+            _devDebugText.raycastTarget = false;
+
+            _devModelBtn = CreatePillButton("DevModelCycleBtn", _devDebugPanel.transform, "Model",
+                new Vector2(354f, 0f), new Vector2(144f, 54f), 17f, VisionOsGlassStyle.PillNeutralBg, out _devModelBtnLabel);
+            _devModelBtn.onClick.AddListener(OnDevCycleModelClicked);
+
+            bool showDev = playerController != null && playerController.IsDevDebugEnabled;
+            _devDebugPanel.SetActive(showDev);
+        }
+
+        private void OnDevCycleModelClicked()
+        {
+            if (playerController == null || depthEstimator == null) return;
+            int next = ((int)depthEstimator.ActivePreset + 1) % 3;
+            playerController.SetModelPreset(next);
+            RefreshDockState();
+        }
+
+        private void BuildLocalMediaSeekerRow()
+        {
+            _seekerRow = new GameObject("LocalMediaSeekerRow");
+            _seekerRow.transform.SetParent(transform, false);
+            var rowRt = _seekerRow.AddComponent<RectTransform>();
+            rowRt.anchoredPosition = new Vector2(0f, 20f);
+            rowRt.sizeDelta = new Vector2(840f, 34f);
+
+            _seekerElapsedLabel = CreateText("SeekerElapsed", _seekerRow.transform, "0:00", 17f,
+                new Vector2(-378f, 0f), new Vector2(84f, 30f), TextAlignmentOptions.MidlineRight,
+                VisionOsGlassStyle.SecondaryTextColor);
+
+            var sliderGo = new GameObject("LocalMediaSeekerSlider");
+            sliderGo.transform.SetParent(_seekerRow.transform, false);
+            var sliderRt = sliderGo.AddComponent<RectTransform>();
+            sliderRt.anchoredPosition = Vector2.zero;
+            sliderRt.sizeDelta = new Vector2(656f, 34f);
+
+            var col = sliderGo.AddComponent<BoxCollider>();
+            col.size = new Vector3(656f, 40f, 8f);
+
+            var bgGo = new GameObject("Background");
+            bgGo.transform.SetParent(sliderGo.transform, false);
+            var bgRt = bgGo.AddComponent<RectTransform>();
+            bgRt.anchorMin = new Vector2(0f, 0.34f);
+            bgRt.anchorMax = new Vector2(1f, 0.66f);
+            bgRt.sizeDelta = Vector2.zero;
+            var bgImg = bgGo.AddComponent<Image>();
+            bgImg.color = VisionOsGlassStyle.SliderTrackBg;
+            bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 656f, 12f, 6f, 1.0f);
+
+            var fillArea = new GameObject("Fill Area");
+            fillArea.transform.SetParent(sliderGo.transform, false);
+            var fillAreaRt = fillArea.AddComponent<RectTransform>();
+            fillAreaRt.anchorMin = new Vector2(0f, 0.34f);
+            fillAreaRt.anchorMax = new Vector2(1f, 0.66f);
+            fillAreaRt.sizeDelta = Vector2.zero;
+
+            var fill = new GameObject("Fill");
+            fill.transform.SetParent(fillArea.transform, false);
+            var fillRt = fill.AddComponent<RectTransform>();
+            fillRt.sizeDelta = Vector2.zero;
+            var fillImg = fill.AddComponent<Image>();
+            fillImg.color = VisionOsGlassStyle.SliderFillBg;
+            fillImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 656f, 12f, 6f, 0.8f);
+
+            var handleArea = new GameObject("Handle Slide Area");
+            handleArea.transform.SetParent(sliderGo.transform, false);
+            var handleAreaRt = handleArea.AddComponent<RectTransform>();
+            handleAreaRt.anchorMin = Vector2.zero;
+            handleAreaRt.anchorMax = Vector2.one;
+            handleAreaRt.sizeDelta = Vector2.zero;
+
+            var handle = new GameObject("Handle");
+            handle.transform.SetParent(handleArea.transform, false);
+            var handleRt = handle.AddComponent<RectTransform>();
+            handleRt.sizeDelta = new Vector2(24f, 24f);
+            var handleImg = handle.AddComponent<Image>();
+            handleImg.color = VisionOsGlassStyle.SliderKnobBg;
+            handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 24f, 24f, 12f, 1.2f);
+
+            _seekerSlider = sliderGo.AddComponent<Slider>();
+            _seekerSlider.fillRect = fillRt;
+            _seekerSlider.handleRect = handleRt;
+            _seekerSlider.targetGraphic = handleImg;
+            _seekerSlider.minValue = 0f;
+            _seekerSlider.maxValue = 1f;
+            _seekerSlider.value = 0f;
+            _seekerSlider.onValueChanged.AddListener(OnSeekerSliderChanged);
+
+            _seekerDurationLabel = CreateText("SeekerDuration", _seekerRow.transform, "0:00", 17f,
+                new Vector2(378f, 0f), new Vector2(84f, 30f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.SecondaryTextColor);
+
+            _seekerRow.SetActive(false);
+        }
+
+        private void OnSeekerSliderChanged(float normalizedValue)
+        {
+            if (playerController == null || !playerController.CanSeekLocalMedia)
+                return;
+
+            double duration = playerController.LocalMediaDurationSeconds;
+            if (duration <= 0.1)
+                return;
+
+            double targetSec = Mathf.Clamp01(normalizedValue) * duration;
+            if (_seekerElapsedLabel != null)
+                _seekerElapsedLabel.text = FormatTimeSeconds(targetSec);
+
+            _lastSeekerUserInputTime = Time.unscaledTime;
+            _pendingSeekSeconds = targetSec;
+            _hasPendingSeek = true;
+
+            if (Time.unscaledTime - _lastSeekDispatchTime >= 0.14f)
+            {
+                _hasPendingSeek = false;
+                _lastSeekDispatchTime = Time.unscaledTime;
+                playerController.SeekLocalMediaSeconds(targetSec);
+            }
+        }
+
+        private void ApplyDockExpandedLayout(bool expanded, bool force = false)
+        {
+            if (!force && _isDockExpanded == expanded)
+                return;
+
+            _isDockExpanded = expanded;
+            float dockH = expanded ? DockExpandedHeight : DockCompactHeight;
+
+            if (_dockRt != null)
+                _dockRt.sizeDelta = new Vector2(900f, dockH);
+
+            if (_dockBg != null)
+                _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 900f, dockH, 34f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
+
+            if (_dockCollider == null)
+                _dockCollider = GetComponent<BoxCollider>();
+            if (_dockCollider != null)
+            {
+                _dockCollider.center = new Vector3(0f, 0f, 6f);
+                _dockCollider.size = new Vector3(900f, dockH, 2f);
+            }
+
+            if (_nowPlayingTitle != null)
+                _nowPlayingTitle.rectTransform.anchoredPosition = new Vector2(0f, expanded ? 62f : 38f);
+
+            if (_seekerRow != null)
+                _seekerRow.SetActive(expanded);
+
+            if (_pillRowRt != null)
+                _pillRowRt.anchoredPosition = new Vector2(0f, expanded ? -42f : -18f);
+
+            float halfDock = dockH * 0.5f;
+            if (_mediaPickerPanel != null)
+            {
+                var rt = _mediaPickerPanel.GetComponent<RectTransform>();
+                if (rt != null)
+                    rt.anchoredPosition = new Vector2(0f, halfDock + 17f + rt.sizeDelta.y * 0.5f);
+            }
+            if (_displayDrawerPanel != null)
+            {
+                var rt = _displayDrawerPanel.GetComponent<RectTransform>();
+                if (rt != null)
+                    rt.anchoredPosition = new Vector2(0f, halfDock + 17f + rt.sizeDelta.y * 0.5f);
+            }
+        }
+
+        private void RefreshSeekerProgress()
+        {
+            bool showSeeker = playerController != null && playerController.CanSeekLocalMedia;
+            ApplyDockExpandedLayout(showSeeker);
+
+            if (!showSeeker)
+                return;
+
+            double duration = playerController.LocalMediaDurationSeconds;
+            if (_seekerDurationLabel != null)
+                _seekerDurationLabel.text = FormatTimeSeconds(duration);
+
+            // Avoid overwriting slider knob while user is scrubbing or waiting for ExoPlayer seek settle
+            if (Time.unscaledTime - _lastSeekerUserInputTime < 0.45f)
+                return;
+
+            double pos = playerController.LocalMediaPositionSeconds;
+            float norm = duration > 0.1 ? Mathf.Clamp01((float)(pos / duration)) : 0f;
+            if (_seekerSlider != null)
+                _seekerSlider.SetValueWithoutNotify(norm);
+            if (_seekerElapsedLabel != null)
+                _seekerElapsedLabel.text = FormatTimeSeconds(pos);
+        }
+
+        private static string FormatTimeSeconds(double seconds)
+        {
+            if (seconds < 0.0 || double.IsNaN(seconds) || double.IsInfinity(seconds))
+                seconds = 0.0;
+            int total = (int)Math.Floor(seconds);
+            int hours = total / 3600;
+            int mins = (total % 3600) / 60;
+            int secs = total % 60;
+            return hours > 0 ? $"{hours}:{mins:D2}:{secs:D2}" : $"{mins}:{secs:D2}";
         }
 
         private void BuildMediaPickerDrawer()
@@ -978,8 +1298,12 @@ namespace Quest2DTo3D
             if (_uiCurveSlider != null)
                 _uiCurveSlider.SetValueWithoutNotify(playerController.ScreenCurvature);
 
-            if (_uiDepthVal != null && _uiDepthSlider != null)
-                _uiDepthVal.text = $"{Mathf.RoundToInt((_uiDepthSlider.value / 0.06f) * 100f)}%";
+            if (_uiDepthSlider != null)
+            {
+                _uiDepthSlider.SetValueWithoutNotify(playerController.UserDepthStrength);
+                if (_uiDepthVal != null)
+                    _uiDepthVal.text = $"{Mathf.RoundToInt((playerController.UserDepthStrength / 0.06f) * 100f)}%";
+            }
 
             if (beachEnvironment == null)
                 beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
@@ -1091,11 +1415,21 @@ namespace Quest2DTo3D
 
             if (_toggle3DBtn != null && _toggle3DBtn.targetGraphic != null)
             {
-                _toggle3DBtn.targetGraphic.color = is3D
-                    ? VisionOsGlassStyle.PillActiveTealBg
-                    : VisionOsGlassStyle.PillInactiveDarkBg;
-                if (_toggle3DBtnLabel != null)
-                    _toggle3DBtnLabel.text = is3D ? "3D On" : "2D";
+                StereoViewMode vm = playerController.CurrentViewMode;
+                if (vm == StereoViewMode.Depth_Debug)
+                {
+                    _toggle3DBtn.targetGraphic.color = new Color(0.76f, 0.44f, 0.12f, 0.95f);
+                    if (_toggle3DBtnLabel != null)
+                        _toggle3DBtnLabel.text = "Depth";
+                }
+                else
+                {
+                    _toggle3DBtn.targetGraphic.color = is3D
+                        ? VisionOsGlassStyle.PillActiveTealBg
+                        : VisionOsGlassStyle.PillInactiveDarkBg;
+                    if (_toggle3DBtnLabel != null)
+                        _toggle3DBtnLabel.text = is3D ? "3D On" : "2D";
+                }
             }
 
             if (_displayDrawerBtn != null && _displayDrawerBtn.targetGraphic != null)
@@ -1110,6 +1444,53 @@ namespace Quest2DTo3D
 
             if (_displayDrawerPanel != null && _displayDrawerPanel.activeSelf)
                 RefreshDisplayDrawerState();
+
+            RefreshDevDebugOverlay();
+            RefreshSeekerProgress();
+        }
+
+        private void RefreshDevDebugOverlay()
+        {
+            if (_devDebugPanel == null || playerController == null) return;
+
+            bool devEnabled = playerController.IsDevDebugEnabled;
+            if (_devDebugPanel.activeSelf != devEnabled)
+                _devDebugPanel.SetActive(devEnabled);
+            if (!devEnabled || _devDebugText == null)
+                return;
+
+            string viewStr = playerController.CurrentViewMode switch
+            {
+                StereoViewMode.VR_Stereo => "3D Stereo",
+                StereoViewMode.VR_Flat_2D => "2D Flat",
+                StereoViewMode.Depth_Debug => "DEPTH LAYER",
+                StereoViewMode.VR_Native_SBS => "Native SBS",
+                StereoViewMode.VR_Native_OU => "Native OU",
+                _ => playerController.CurrentViewMode.ToString()
+            };
+
+            string modelName = depthEstimator != null ? depthEstimator.ActivePresetDisplayName : "None";
+            string backend = depthEstimator != null ? depthEstimator.ActiveBackendLabel : "--";
+            float depthFps = depthEstimator != null ? depthEstimator.DepthFps : 0f;
+            int modelW = depthEstimator != null ? depthEstimator.ModelInputWidth : 0;
+            int modelH = depthEstimator != null ? depthEstimator.ModelInputHeight : 0;
+
+            string webExtra = string.IsNullOrEmpty(playerController.WebTwinStatusLabel)
+                ? ""
+                : $"  |  {playerController.WebTwinStatusLabel}";
+
+            _devDebugText.text =
+                $"<b>DEV DEBUG</b>  |  {playerController.ActivePipelineModeLabel}  |  View: <b>{viewStr}</b>\n" +
+                $"Model: {modelName}  |  Backend: {backend}\n" +
+                $"FPS — VR: {playerController.MeasuredVrFps:F0}  |  Video: <b>{playerController.MeasuredVideoFps:F1}</b>  |  Depth: <b>{depthFps:F1}</b>\n" +
+                $"Res — Video: {playerController.VideoResolutionLabel}  |  Model: {modelW}x{modelH}  |  Depth Out: {playerController.DepthOutputWidth}x{playerController.DepthOutputHeight}\n" +
+                $"Depth — Str: {playerController.UserDepthStrength:F3} (Eff: {playerController.EffectiveDepthStrength:F3})  |  Conv: {playerController.EffectiveConvergence:F2}  |  Contrast: {playerController.DepthContrastValue:F2}\n" +
+                $"Cache: {playerController.CachedTotalCount}f (+{playerController.CachedFramesAhead}f ahead, {playerController.CacheHitRatePercent:F0}% hit)  |  {playerController.BufferStatusText}{webExtra}";
+
+            if (_devModelBtnLabel != null && depthEstimator != null)
+            {
+                _devModelBtnLabel.text = $"{modelW}x{modelH}";
+            }
         }
 
         // ==================== UI Helpers ====================

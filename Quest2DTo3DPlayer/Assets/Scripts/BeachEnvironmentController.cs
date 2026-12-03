@@ -78,6 +78,7 @@ namespace Quest2DTo3D
         };
 
         private bool _isBeachActive;
+        private bool _isRestoringPrefs;
         private BeachTimeOfDay _timeOfDay = BeachTimeOfDay.Day;
         private float _activeCampfireIntensity = 3.6f;
         private float _baseCampfireIntensity = 3.6f;
@@ -89,6 +90,10 @@ namespace Quest2DTo3D
         private bool _envRefreshDirty;
         private float _nextEnvRefreshTime;
         private const float MinEnvRefreshInterval = 0.22f;
+        private int _startupProbeRefreshesRemaining = 2;
+        private float _nextStartupProbeRefreshTime;
+        private float _flickerAccumTime;
+        private const float FlickerUpdateInterval = 1f / 30f;
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -136,8 +141,64 @@ namespace Quest2DTo3D
                     _baseLanternIntensities[i] = lanternLights[i] != null ? lanternLights[i].intensity : 1.9f;
             }
 
-            _timeOfDay = initialTimeOfDay;
-            SetBeachEnabled(startInBeachEnvironment);
+            _isRestoringPrefs = true;
+            bool hasSavedSun = false;
+            if (UserPreferences.TryGetSunElevation(out float savedElev))
+            {
+                sunElevationDegrees = savedElev;
+                hasSavedSun = true;
+            }
+            if (UserPreferences.TryGetSunAzimuth(out float savedAzim))
+            {
+                sunAzimuthDegrees = savedAzim;
+                hasSavedSun = true;
+            }
+            if (UserPreferences.TryGetCloudCoverage(out float savedClouds))
+            {
+                cloudCoverage = savedClouds;
+            }
+
+            _timeOfDay = hasSavedSun ? ClassifyTimeOfDayFromSunElevation(sunElevationDegrees) : initialTimeOfDay;
+            bool initialBeachEnabled = UserPreferences.TryGetBeachEnabled(out bool savedBeach)
+                ? savedBeach
+                : startInBeachEnvironment;
+            SetBeachEnabled(initialBeachEnabled);
+            _isRestoringPrefs = false;
+            _startupProbeRefreshesRemaining = 2;
+            _nextStartupProbeRefreshTime = Time.unscaledTime + 0.15f;
+        }
+
+        private void Start()
+        {
+            // On Meta Quest OpenXR/Vulkan, Awake() runs before the XR session & skybox shaders finish initializing.
+            // Force a clean probe + SH GI refresh in Start() so ocean & sand reflections are never black/stale!
+            if (_isBeachActive)
+                RefreshEnvironmentLightingImmediate();
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (pauseStatus)
+                UserPreferences.SaveNow();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus)
+                UserPreferences.SaveNow();
+        }
+
+        private void OnDestroy()
+        {
+            UserPreferences.SaveNow();
+        }
+
+        private static BeachTimeOfDay ClassifyTimeOfDayFromSunElevation(float elevDeg)
+        {
+            if (elevDeg >= 14f) return BeachTimeOfDay.Day;
+            if (elevDeg >= -1.5f) return BeachTimeOfDay.Sunset;
+            if (elevDeg >= -11.5f) return BeachTimeOfDay.Night;
+            return BeachTimeOfDay.LateNight;
         }
 
         private void EnsureDynamicSkyMaterial()
@@ -155,8 +216,18 @@ namespace Quest2DTo3D
 
         private void Update()
         {
+            UserPreferences.FlushIfDue(Time.unscaledTime);
+
             if (!_isBeachActive)
                 return;
+
+            // Guaranteed post-startup probe/GI warm refresh on Quest OpenXR once first frames have rendered
+            if (_startupProbeRefreshesRemaining > 0 && Time.unscaledTime >= _nextStartupProbeRefreshTime)
+            {
+                _startupProbeRefreshesRemaining--;
+                _nextStartupProbeRefreshTime = Time.unscaledTime + 0.45f;
+                RefreshEnvironmentLightingImmediate();
+            }
 
             // Process debounced GI / ReflectionProbe refresh cleanly without frame spikes
             if (_envRefreshDirty && Time.unscaledTime >= _nextEnvRefreshTime)
@@ -166,10 +237,16 @@ namespace Quest2DTo3D
                 RefreshEnvironmentLightingImmediate();
             }
 
+            // Throttle slow organic campfire/lantern flicker to 30 Hz (saves CPU + RenderThread MPB churn at 72-90 Hz)
+            _flickerAccumTime += Time.unscaledDeltaTime;
+            if (_flickerAccumTime < FlickerUpdateInterval)
+                return;
+            _flickerAccumTime = 0f;
+
             float t = Time.time;
 
             // Organic warm beach campfire flicker
-            if (campfireLight != null)
+            if (campfireLight != null && campfireLight.enabled)
             {
                 float flicker = 0.86f
                     + 0.10f * Mathf.Sin(t * 7.3f)
@@ -178,7 +255,7 @@ namespace Quest2DTo3D
                 campfireLight.intensity = _activeCampfireIntensity * flicker;
             }
 
-            if (campfireEmberRenderer != null)
+            if (campfireEmberRenderer != null && campfireEmberRenderer.enabled)
             {
                 float pulse = 0.85f + 0.15f * Mathf.Sin(t * 4.1f) * Mathf.Cos(t * 2.7f);
                 float nightBoost = sunElevationDegrees < 4f ? 1.35f : 1.0f;
@@ -189,25 +266,25 @@ namespace Quest2DTo3D
                 campfireEmberRenderer.SetPropertyBlock(_mpb);
             }
 
-            // Gentle cozy candlelight shimmer inside coastal wooden lanterns
-            if (lanternLights != null && _baseLanternIntensities != null)
+            // Gentle cozy candlelight shimmer inside coastal wooden lanterns (skip when lanterns are dimmed off in daylight)
+            if (_lanternScale > 0.01f && lanternLights != null && _baseLanternIntensities != null)
             {
                 for (int i = 0; i < lanternLights.Length; i++)
                 {
-                    if (lanternLights[i] == null) continue;
+                    if (lanternLights[i] == null || !lanternLights[i].enabled) continue;
                     float ph = i * 2.13f;
                     float glow = 0.93f + 0.07f * Mathf.Sin(t * 3.8f + ph) * Mathf.Cos(t * 2.1f + ph);
                     lanternLights[i].intensity = _baseLanternIntensities[i] * _lanternScale * glow;
                 }
             }
 
-            if (lanternCandleRenderers != null)
+            if (_lanternScale > 0.01f && lanternCandleRenderers != null)
             {
                 float nightBoost = sunElevationDegrees < 4f ? 1.45f : 1.0f;
                 for (int i = 0; i < lanternCandleRenderers.Length; i++)
                 {
                     var r = lanternCandleRenderers[i];
-                    if (r == null) continue;
+                    if (r == null || !r.enabled) continue;
                     float ph = i * 1.77f;
                     float glow = (0.90f + 0.10f * Mathf.Sin(t * 4.4f + ph)) * nightBoost;
                     Color c = new Color(1.0f * glow, 0.74f * glow, 0.36f * glow, 1f);
@@ -257,9 +334,17 @@ namespace Quest2DTo3D
                     break;
             }
 
+            if (!_isRestoringPrefs)
+            {
+                UserPreferences.SetSunElevation(sunElevationDegrees);
+                UserPreferences.SetSunAzimuth(sunAzimuthDegrees);
+                UserPreferences.SetCloudCoverage(cloudCoverage);
+            }
+
             if (!_isBeachActive)
             {
                 SetBeachEnabled(true);
+                OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
                 return;
             }
 
@@ -288,11 +373,14 @@ namespace Quest2DTo3D
             sunElevationDegrees = clampedElev;
             sunAzimuthDegrees = clampedAzim;
 
+            if (!_isRestoringPrefs)
+            {
+                UserPreferences.SetSunElevation(sunElevationDegrees);
+                UserPreferences.SetSunAzimuth(sunAzimuthDegrees);
+            }
+
             // Classify nearest TimeOfDay label from live sun height
-            if (sunElevationDegrees >= 14f) _timeOfDay = BeachTimeOfDay.Day;
-            else if (sunElevationDegrees >= -1.5f) _timeOfDay = BeachTimeOfDay.Sunset;
-            else if (sunElevationDegrees >= -11.5f) _timeOfDay = BeachTimeOfDay.Night;
-            else _timeOfDay = BeachTimeOfDay.LateNight;
+            _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
 
             if (_isBeachActive)
             {
@@ -304,6 +392,8 @@ namespace Quest2DTo3D
         public void SetCloudCoverage(float coverage)
         {
             cloudCoverage = Mathf.Clamp01(coverage);
+            if (!_isRestoringPrefs)
+                UserPreferences.SetCloudCoverage(cloudCoverage);
             if (dynamicSkyboxMaterial != null)
                 dynamicSkyboxMaterial.SetFloat(CloudCoverageId, cloudCoverage);
         }
@@ -311,6 +401,8 @@ namespace Quest2DTo3D
         public void SetBeachEnabled(bool enabled)
         {
             _isBeachActive = enabled;
+            if (!_isRestoringPrefs)
+                UserPreferences.SetBeachEnabled(enabled);
 
             if (beachRoot != null)
                 beachRoot.SetActive(enabled);
@@ -519,10 +611,15 @@ namespace Quest2DTo3D
 
         private void RefreshEnvironmentLightingImmediate()
         {
+            QualitySettings.realtimeReflectionProbes = true;
             DynamicGI.UpdateEnvironment();
             if (skyboxReflectionProbe != null)
             {
-                skyboxReflectionProbe.intensity = sunElevationDegrees < -12f ? 0.22f : (sunElevationDegrees < -6f ? 0.55f : 1.0f);
+                skyboxReflectionProbe.mode = ReflectionProbeMode.Realtime;
+                skyboxReflectionProbe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+                skyboxReflectionProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+                skyboxReflectionProbe.boxProjection = false;
+                skyboxReflectionProbe.intensity = sunElevationDegrees < -12f ? 0.25f : (sunElevationDegrees < -6f ? 0.58f : 1.05f);
                 skyboxReflectionProbe.RenderProbe();
             }
         }

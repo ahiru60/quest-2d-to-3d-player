@@ -163,55 +163,96 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
                 half accumWeight = 1.25h;
                 half minNeighborDepth = (half)centerDepth;
                 half maxNeighborDepth = (half)centerDepth;
+                float lR = centerLuma, lL = centerLuma, lU = centerLuma, lD = centerLuma;
+                bool hasCardinalLuma = false;
 
                 if (_BilateralStrength > 0.001)
                 {
-                    const float2 offsets[8] = {
-                        // Tight inner cardinal ring (sub-texel edge alignment)
-                        float2( 0.65,  0.00), float2(-0.65,  0.00),
-                        float2( 0.00,  0.65), float2( 0.00, -0.65),
-                        // Outer diagonal ring (removes diagonal stair-stepping & blocky plateaus)
-                        float2( 1.10,  1.10), float2(-1.10,  1.10),
-                        float2( 1.10, -1.10), float2(-1.10, -1.10)
-                    };
-                    const half spatialWeights[8] = {
-                        1.00h, 1.00h, 1.00h, 1.00h,
-                        0.62h, 0.62h, 0.62h, 0.62h
-                    };
-
                     half3 cRgb = (half3)centerRgb;
                     half cDepth = (half)centerDepth;
                     half bStrength = (half)_BilateralStrength;
 
-                    [unroll]
-                    for (int i = 0; i < 8; i++)
-                    {
-                        float2 sampleUv = saturate(uv + offsets[i] * dTexel);
-                        half sampleDepth = (half)SampleRawDepth(sampleUv);
-                        minNeighborDepth = min(minNeighborDepth, sampleDepth);
-                        maxNeighborDepth = max(maxNeighborDepth, sampleDepth);
+                    #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                        // Fast 4-tap cardinal rational bilateral kernel for locked 72-90 Hz Meta Quest VR
+                        // Also captures cardinal RGB luminances so Edge-AA & Micro-Relief reuse them with ZERO extra taps!
+                        const float2 offsets[4] = {
+                            float2( 0.72,  0.00), float2(-0.72,  0.00),
+                            float2( 0.00,  0.72), float2( 0.00, -0.72)
+                        };
+                        float cardLuma[4];
 
-                        half3 sampleRgb = (half3)SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, sampleUv).rgb;
-                        half3 rgbDiff = sampleRgb - cRgb;
-                        half colorDistSq = dot(rgbDiff, rgbDiff);
-                        half depthDiff = sampleDepth - cDepth;
+                        [unroll]
+                        for (int i = 0; i < 4; i++)
+                        {
+                            float2 sampleUv = saturate(uv + offsets[i] * dTexel);
+                            half sampleDepth = (half)SampleRawDepth(sampleUv);
+                            minNeighborDepth = min(minNeighborDepth, sampleDepth);
+                            maxNeighborDepth = max(maxNeighborDepth, sampleDepth);
 
-                        // Perceptual RGB + depth-range bilateral kernel preserves crisp silhouettes without haloing
-                        half colorAffinity = exp(-colorDistSq * 26.0h);
-                        half depthAffinity = exp(-depthDiff * depthDiff * 16.0h);
-                        half edgeWeight = spatialWeights[i] * colorAffinity * lerp(1.0h, depthAffinity, 0.60h) * bStrength;
-                        accumDepth += sampleDepth * edgeWeight;
-                        accumWeight += edgeWeight;
-                    }
+                            half3 sampleRgb = (half3)SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, sampleUv).rgb;
+                            cardLuma[i] = Luminance709((float3)sampleRgb);
+                            half3 rgbDiff = sampleRgb - cRgb;
+                            half colorDistSq = dot(rgbDiff, rgbDiff);
+                            half depthDiff = sampleDepth - cDepth;
+
+                            half colorAffinity = rcp(1.0h + colorDistSq * 32.0h);
+                            half depthAffinity = rcp(1.0h + depthDiff * depthDiff * 20.0h);
+                            half edgeWeight = colorAffinity * lerp(1.0h, depthAffinity, 0.60h) * bStrength;
+                            accumDepth += sampleDepth * edgeWeight;
+                            accumWeight += edgeWeight;
+                        }
+                        lR = cardLuma[0];
+                        lL = cardLuma[1];
+                        lU = cardLuma[2];
+                        lD = cardLuma[3];
+                        hasCardinalLuma = true;
+                    #else
+                        const float2 offsets[8] = {
+                            // Tight inner cardinal ring (sub-texel edge alignment)
+                            float2( 0.65,  0.00), float2(-0.65,  0.00),
+                            float2( 0.00,  0.65), float2( 0.00, -0.65),
+                            // Outer diagonal ring (removes diagonal stair-stepping & blocky plateaus)
+                            float2( 1.10,  1.10), float2(-1.10,  1.10),
+                            float2( 1.10, -1.10), float2(-1.10, -1.10)
+                        };
+                        const half spatialWeights[8] = {
+                            1.00h, 1.00h, 1.00h, 1.00h,
+                            0.62h, 0.62h, 0.62h, 0.62h
+                        };
+
+                        [unroll]
+                        for (int i = 0; i < 8; i++)
+                        {
+                            float2 sampleUv = saturate(uv + offsets[i] * dTexel);
+                            half sampleDepth = (half)SampleRawDepth(sampleUv);
+                            minNeighborDepth = min(minNeighborDepth, sampleDepth);
+                            maxNeighborDepth = max(maxNeighborDepth, sampleDepth);
+
+                            half3 sampleRgb = (half3)SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, sampleUv).rgb;
+                            half3 rgbDiff = sampleRgb - cRgb;
+                            half colorDistSq = dot(rgbDiff, rgbDiff);
+                            half depthDiff = sampleDepth - cDepth;
+
+                            // Perceptual RGB + depth-range bilateral kernel preserves crisp silhouettes without haloing
+                            half colorAffinity = exp(-colorDistSq * 26.0h);
+                            half depthAffinity = exp(-depthDiff * depthDiff * 16.0h);
+                            half edgeWeight = spatialWeights[i] * colorAffinity * lerp(1.0h, depthAffinity, 0.60h) * bStrength;
+                            accumDepth += sampleDepth * edgeWeight;
+                            accumWeight += edgeWeight;
+                        }
+                    #endif
                 }
 
                 float upsampledDepth = (float)(accumDepth / accumWeight);
 
-                // Compute high-res RGB luminance cross (reused for BOTH tangent Edge-AA and Micro-Relief!)
-                float lL = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv - float2(rgbStep.x, 0.0))).rgb);
-                float lR = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv + float2(rgbStep.x, 0.0))).rgb);
-                float lU = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv + float2(0.0, rgbStep.y))).rgb);
-                float lD = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv - float2(0.0, rgbStep.y))).rgb);
+                // Compute high-res RGB luminance cross only when not already captured by the mobile bilateral pass
+                if (!hasCardinalLuma)
+                {
+                    lL = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv - float2(rgbStep.x, 0.0))).rgb);
+                    lR = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv + float2(rgbStep.x, 0.0))).rgb);
+                    lU = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv + float2(0.0, rgbStep.y))).rgb);
+                    lD = Luminance709(SAMPLE_TEXTURE2D(_CurrRgbTex, sampler_CurrRgbTex, saturate(uv - float2(0.0, rgbStep.y))).rgb);
+                }
 
                 // 2. Edge-Directed Morphological Anti-Aliasing along depth silhouettes!
                 //    Blends strictly ALONG the tangent of object contours (never across them) to melt away jagged diagonal edges.
@@ -230,8 +271,8 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
                     float tDepthB = SampleRawDepth(uv - aaStep);
 
                     // Bilateral guard so we only smooth along coherent contour pixels
-                    float wA = exp(-abs(tDepthA - upsampledDepth) * 14.0);
-                    float wB = exp(-abs(tDepthB - upsampledDepth) * 14.0);
+                    float wA = rcp(1.0 + abs(tDepthA - upsampledDepth) * 16.0);
+                    float wB = rcp(1.0 + abs(tDepthB - upsampledDepth) * 16.0);
                     float tangentAvg = (upsampledDepth * 1.4 + tDepthA * wA + tDepthB * wB) / (1.4 + wA + wB);
 
                     float edgeBlend = smoothstep(0.015, 0.095, depthEdge) * _EdgeAAStrength * 0.68;
@@ -276,35 +317,59 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
                     float bestErr = rawErr;
                     float2 bestUv = uv;
 
-                    // Only run 8-tap motion search when matched-res center RGB actually changed
-                    if (rawErr > 0.025)
-                    {
-                        const float2 searchOffsets[8] = {
-                            float2( 1.0,  0.0), float2(-1.0,  0.0),
-                            float2( 0.0,  1.0), float2( 0.0, -1.0),
-                            float2( 1.75,  1.75), float2(-1.75,  1.75),
-                            float2( 1.75, -1.75), float2(-1.75, -1.75)
-                        };
-                        const float distPenalties[8] = {
-                            0.015, 0.015, 0.015, 0.015,
-                            0.026, 0.026, 0.026, 0.026
-                        };
-
-                        [unroll]
-                        for (int m = 0; m < 8; m++)
+                    // Run lightweight motion search only when matched-res center RGB actually changed
+                    #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                        if (rawErr > 0.035)
                         {
-                            float2 candUv = saturate(uv + searchOffsets[m] * searchStep);
-                            float3 candRgb = SAMPLE_TEXTURE2D(_PrevRgbTex, sampler_PrevRgbTex, candUv).rgb;
-                            float err = length(candRgb - currRgbLow);
-                            float score = err + distPenalties[m];
-                            if (score < bestScore)
+                            const float2 searchOffsets[4] = {
+                                float2( 1.25,  0.00), float2(-1.25,  0.00),
+                                float2( 0.00,  1.25), float2( 0.00, -1.25)
+                            };
+                            [unroll]
+                            for (int m = 0; m < 4; m++)
                             {
-                                bestScore = score;
-                                bestErr = err;
-                                bestUv = candUv;
+                                float2 candUv = saturate(uv + searchOffsets[m] * searchStep);
+                                float3 candRgb = SAMPLE_TEXTURE2D(_PrevRgbTex, sampler_PrevRgbTex, candUv).rgb;
+                                float err = length(candRgb - currRgbLow);
+                                float score = err + 0.016;
+                                if (score < bestScore)
+                                {
+                                    bestScore = score;
+                                    bestErr = err;
+                                    bestUv = candUv;
+                                }
                             }
                         }
-                    }
+                    #else
+                        if (rawErr > 0.025)
+                        {
+                            const float2 searchOffsets[8] = {
+                                float2( 1.0,  0.0), float2(-1.0,  0.0),
+                                float2( 0.0,  1.0), float2( 0.0, -1.0),
+                                float2( 1.75,  1.75), float2(-1.75,  1.75),
+                                float2( 1.75, -1.75), float2(-1.75, -1.75)
+                            };
+                            const float distPenalties[8] = {
+                                0.015, 0.015, 0.015, 0.015,
+                                0.026, 0.026, 0.026, 0.026
+                            };
+
+                            [unroll]
+                            for (int m = 0; m < 8; m++)
+                            {
+                                float2 candUv = saturate(uv + searchOffsets[m] * searchStep);
+                                float3 candRgb = SAMPLE_TEXTURE2D(_PrevRgbTex, sampler_PrevRgbTex, candUv).rgb;
+                                float err = length(candRgb - currRgbLow);
+                                float score = err + distPenalties[m];
+                                if (score < bestScore)
+                                {
+                                    bestScore = score;
+                                    bestErr = err;
+                                    bestUv = candUv;
+                                }
+                            }
+                        }
+                    #endif
 
                     // Motion-compensated previous depth + RGB-confidence-aware neighborhood clamp:
                     //   - When matched RGB is stable (rgbStability -> 1), allow wide margin so MiDaS per-frame
@@ -321,12 +386,14 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
                     float clampedPrevDepth = clamp(reprojPrevDepth, nMin - clampMargin, nMax + clampMargin);
 
                     float depthDelta = abs(clearDepth - clampedPrevDepth);
-                    float jitterGate = smoothstep(0.008, 0.10, depthDelta);
-                    float stableAlphaScale = lerp(0.20, 0.85, jitterGate);
+                    // Tight static-pixel deadzone prevents ±1px MiDaS micro-oscillation/buzzing on still silhouettes
+                    // while staying fully responsive to real motion or scene cuts (when rgbStability drops).
+                    float jitterGate = smoothstep(0.006, 0.085, depthDelta);
+                    float stableAlphaScale = lerp(0.04, 0.85, jitterGate);
                     float baseAlpha = _SmoothingAlpha * lerp(1.0, stableAlphaScale, rgbStability);
 
-                    float handheldAlpha = baseAlpha * lerp(1.0, 0.28, motionBoost);
-                    float residualMotion = max(0.0, bestErr - 0.040);
+                    float handheldAlpha = baseAlpha * lerp(1.0, 0.24, motionBoost);
+                    float residualMotion = max(0.0, bestErr - 0.038);
                     float adaptiveAlpha = saturate(handheldAlpha + residualMotion * _MotionSensitivity);
                     smoothedDepth = lerp(clampedPrevDepth, clearDepth, adaptiveAlpha);
                 }
@@ -337,10 +404,10 @@ Shader "Quest2DTo3D/TemporalDepthSmoothing"
                     float rgbStability = 1.0 - smoothstep(0.025, 0.14, rgbErr);
                     float depthDelta = abs(clearDepth - prevDepth);
 
-                    float jitterGate = smoothstep(0.008, 0.10, depthDelta);
-                    float stableAlphaScale = lerp(0.20, 0.85, jitterGate);
+                    float jitterGate = smoothstep(0.006, 0.085, depthDelta);
+                    float stableAlphaScale = lerp(0.04, 0.85, jitterGate);
                     float baseAlpha = _SmoothingAlpha * lerp(1.0, stableAlphaScale, rgbStability);
-                    float residualMotion = max(0.0, rgbErr - 0.040);
+                    float residualMotion = max(0.0, rgbErr - 0.038);
                     float adaptiveAlpha = saturate(baseAlpha + residualMotion * _MotionSensitivity);
                     smoothedDepth = lerp(prevDepth, clearDepth, adaptiveAlpha);
                 }

@@ -16,6 +16,9 @@ namespace Quest2DTo3D
         private Vector3 _baseScale = Vector3.one;
         private bool _isHovered;
         private bool _isDragging;
+        private float _visibilityAlpha = 0f;
+
+        public bool IsInteracting => _isHovered || _isDragging;
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -34,6 +37,17 @@ namespace Quest2DTo3D
             ApplyVisualState();
         }
 
+        public void SetVisibilityAlpha(float alpha)
+        {
+            float clamped = Mathf.Clamp01(alpha);
+            bool shouldRender = clamped > 0.002f;
+            if (Mathf.Abs(_visibilityAlpha - clamped) < 0.002f &&
+                (_renderer == null || _renderer.enabled == shouldRender))
+                return;
+            _visibilityAlpha = clamped;
+            ApplyVisualState();
+        }
+
         public void SetHovered(bool hovered)
         {
             if (_isHovered == hovered)
@@ -53,16 +67,22 @@ namespace Quest2DTo3D
         private void ApplyVisualState()
         {
             Color targetCol = _isDragging ? ActiveColor : (_isHovered ? HoverColor : IdleColor);
+            targetCol.a *= _visibilityAlpha;
             float scaleMult = _isDragging ? 1.28f : (_isHovered ? 1.16f : 1.0f);
             transform.localScale = _baseScale * scaleMult;
 
             if (_renderer != null)
             {
-                if (_mpb == null) _mpb = new MaterialPropertyBlock();
-                _renderer.GetPropertyBlock(_mpb);
-                _mpb.SetColor(BaseColorId, targetCol);
-                _mpb.SetColor(ColorId, targetCol);
-                _renderer.SetPropertyBlock(_mpb);
+                bool visible = _visibilityAlpha > 0.002f;
+                _renderer.enabled = visible;
+                if (visible)
+                {
+                    if (_mpb == null) _mpb = new MaterialPropertyBlock();
+                    _renderer.GetPropertyBlock(_mpb);
+                    _mpb.SetColor(BaseColorId, targetCol);
+                    _mpb.SetColor(ColorId, targetCol);
+                    _renderer.SetPropertyBlock(_mpb);
+                }
             }
         }
     }
@@ -80,6 +100,9 @@ namespace Quest2DTo3D
         private Vector3 _baseScale = Vector3.one;
         private bool _isHovered;
         private bool _isDragging;
+        private float _visibilityAlpha = 0f;
+
+        public bool IsInteracting => _isHovered || _isDragging;
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -94,6 +117,17 @@ namespace Quest2DTo3D
             _renderer = renderer;
             _baseScale = transform.localScale;
             _mpb = new MaterialPropertyBlock();
+            ApplyVisualState();
+        }
+
+        public void SetVisibilityAlpha(float alpha)
+        {
+            float clamped = Mathf.Clamp01(alpha);
+            bool shouldRender = clamped > 0.002f;
+            if (Mathf.Abs(_visibilityAlpha - clamped) < 0.002f &&
+                (_renderer == null || _renderer.enabled == shouldRender))
+                return;
+            _visibilityAlpha = clamped;
             ApplyVisualState();
         }
 
@@ -116,16 +150,22 @@ namespace Quest2DTo3D
         private void ApplyVisualState()
         {
             Color targetCol = _isDragging ? ActiveColor : (_isHovered ? HoverColor : IdleColor);
+            targetCol.a *= _visibilityAlpha;
             float scaleMult = _isDragging ? 1.12f : (_isHovered ? 1.07f : 1.0f);
             transform.localScale = _baseScale * scaleMult;
 
             if (_renderer != null)
             {
-                if (_mpb == null) _mpb = new MaterialPropertyBlock();
-                _renderer.GetPropertyBlock(_mpb);
-                _mpb.SetColor(BaseColorId, targetCol);
-                _mpb.SetColor(ColorId, targetCol);
-                _renderer.SetPropertyBlock(_mpb);
+                bool visible = _visibilityAlpha > 0.002f;
+                _renderer.enabled = visible;
+                if (visible)
+                {
+                    if (_mpb == null) _mpb = new MaterialPropertyBlock();
+                    _renderer.GetPropertyBlock(_mpb);
+                    _mpb.SetColor(BaseColorId, targetCol);
+                    _mpb.SetColor(ColorId, targetCol);
+                    _renderer.SetPropertyBlock(_mpb);
+                }
             }
         }
     }
@@ -148,12 +188,20 @@ namespace Quest2DTo3D
         [SerializeField] private float moveBarHeight = 0.062f;
         [SerializeField] private float moveBarVerticalOffset = 0.19f;
 
+        [Header("Auto-Hide Visibility")]
+        [SerializeField] private float fadeInDuration = 0.20f;
+        [SerializeField] private float hideDelayAfterPointerLeaves = 0.60f;
+        [SerializeField] private float fadeOutDuration = 2.40f;
+
         private CurvedCinemaScreen _screen;
         private readonly ScreenCornerGripHandle[] _handles = new ScreenCornerGripHandle[4];
         private ScreenMoveBarHandle _moveBarHandle;
         private Mesh _bracketMesh;
         private Mesh _moveBarMesh;
         private Material _bracketMaterial;
+        private bool _pointerOnScreenThisFrame;
+        private float _timeSincePointerLeft = 999f;
+        private float _currentVisibilityAlpha = 0f;
 
         // Corner definitions: (u, v, zRotationDegrees for curved L-bracket facing outward)
         private static readonly (string name, float u, float v, float zRot)[] CornerSpecs =
@@ -169,6 +217,58 @@ namespace Quest2DTo3D
             _screen = GetComponent<CurvedCinemaScreen>();
             EnsureGripsCreated();
             UpdateGripTransforms();
+            ApplyVisibilityToHandles(_currentVisibilityAlpha);
+        }
+
+        public void NotifyPointerOnScreen()
+        {
+            _pointerOnScreenThisFrame = true;
+        }
+
+        private void LateUpdate()
+        {
+            bool anyHandleInteracting = (_moveBarHandle != null && _moveBarHandle.IsInteracting) ||
+                                        (_screen != null && _screen.IsBeingMoved);
+            if (!anyHandleInteracting)
+            {
+                for (int i = 0; i < _handles.Length; i++)
+                {
+                    if (_handles[i] != null && _handles[i].IsInteracting)
+                    {
+                        anyHandleInteracting = true;
+                        break;
+                    }
+                }
+            }
+
+            bool pointerActive = _pointerOnScreenThisFrame || anyHandleInteracting;
+            _pointerOnScreenThisFrame = false;
+
+            float dt = Time.unscaledDeltaTime;
+            if (pointerActive)
+            {
+                _timeSincePointerLeft = 0f;
+                float step = fadeInDuration > 0.001f ? dt / fadeInDuration : 1f;
+                _currentVisibilityAlpha = Mathf.MoveTowards(_currentVisibilityAlpha, 1f, step);
+            }
+            else if (_currentVisibilityAlpha > 0f)
+            {
+                _timeSincePointerLeft += dt;
+                if (_timeSincePointerLeft >= hideDelayAfterPointerLeaves)
+                {
+                    float step = fadeOutDuration > 0.001f ? dt / fadeOutDuration : 1f;
+                    _currentVisibilityAlpha = Mathf.MoveTowards(_currentVisibilityAlpha, 0f, step);
+                }
+            }
+
+            ApplyVisibilityToHandles(_currentVisibilityAlpha);
+        }
+
+        private void ApplyVisibilityToHandles(float alpha)
+        {
+            for (int i = 0; i < _handles.Length; i++)
+                _handles[i]?.SetVisibilityAlpha(alpha);
+            _moveBarHandle?.SetVisibilityAlpha(alpha);
         }
 
         private void OnEnable()

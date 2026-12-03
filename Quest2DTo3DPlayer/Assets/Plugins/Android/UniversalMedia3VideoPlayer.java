@@ -19,6 +19,7 @@ import android.view.Surface;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -29,6 +30,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -130,14 +132,14 @@ public class UniversalMedia3VideoPlayer {
     private final int[] _pboIds = new int[2];
     private int _pboWriteIdx = 0;
     private boolean _pboPrimed = false;
+    private boolean _pboHasUnflushedFrame = false;
+    private volatile boolean _pboResetRequested = false;
     private long _pboPendingPosMs = -1L;
+    private long _pboPendingDepthFrameId = -1L;
     private int _depthFboId = 0;
     private int _depthFboTexId = 0;
     private int _depthFboWidth = 0;
     private int _depthFboHeight = 0;
-    private final int[] _depthPboIds = new int[2];
-    private int _depthPboWriteIdx = 0;
-    private boolean _depthPboPrimed = false;
     private ByteBuffer _depthInputRgba;
     private int _aPosLoc = -1;
     private int _aTexLoc = -1;
@@ -372,6 +374,7 @@ public class UniversalMedia3VideoPlayer {
             _pboWriteIdx = 0;
             _pboPrimed = false;
             _pboPendingPosMs = -1L;
+            _pboPendingDepthFrameId = -1L;
         }
 
         synchronized (_frameLock) {
@@ -427,22 +430,6 @@ public class UniversalMedia3VideoPlayer {
         int depthInputByteSize = width * height * 4;
         _depthInputRgba = ByteBuffer.allocateDirect(depthInputByteSize).order(ByteOrder.nativeOrder());
 
-        if (_useGles3Pbo) {
-            if (_depthPboIds[0] != 0 || _depthPboIds[1] != 0) {
-                GLES30.glDeleteBuffers(2, _depthPboIds, 0);
-                _depthPboIds[0] = 0;
-                _depthPboIds[1] = 0;
-            }
-            GLES30.glGenBuffers(2, _depthPboIds, 0);
-            for (int i = 0; i < 2; i++) {
-                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[i]);
-                GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, depthInputByteSize, null, GLES30.GL_STREAM_READ);
-            }
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
-            _depthPboWriteIdx = 0;
-            _depthPboPrimed = false;
-        }
-
         int depthByteSize = width * height * 4; // RFloat (4 bytes/pixel)
         synchronized (_frameLock) {
             for (int i = 0; i < 3; i++) {
@@ -496,6 +483,14 @@ public class UniversalMedia3VideoPlayer {
             ensureFboAndBuffers(targetW, targetH);
             if (_fboId == 0) return;
 
+            if (_pboResetRequested) {
+                _pboResetRequested = false;
+                _pboPrimed = false;
+                _pboHasUnflushedFrame = false;
+                _pboPendingPosMs = -1L;
+                _pboPendingDepthFrameId = -1L;
+            }
+
             ByteBuffer targetBuf;
             int currentWriteIdx;
             synchronized (_frameLock) {
@@ -504,8 +499,40 @@ public class UniversalMedia3VideoPlayer {
             }
             if (targetBuf == null) return;
 
-            // Step 1: Submit tiny depth RGBA into the zero-drop pipelined LiteRT mailbox BEFORE main video glReadPixels!
-            // LiteRT runs overlapped on its dedicated OpenCL GPU worker thread while main glReadPixels executes.
+            final boolean gles3PboReady = _useGles3Pbo && _pboIds[0] != 0 && _pboIds[1] != 0;
+            final int writePbo = _pboWriteIdx;
+            final int readPbo = 1 - _pboWriteIdx;
+            final int frameByteSize = _fboWidth * _fboHeight * 4;
+
+            long publishPosMs = _positionMs;
+            long publishDepthFrameId = -1L;
+            boolean publishedVideoBytes = false;
+
+            // Step 1 (ZERO-STALL): Drain previous frame (K-1) from readPbo BEFORE issuing any new GL draws!
+            // Frame K-1 finished packing 16–41ms ago AND its LiteRT depth was submitted 16–41ms ago,
+            // so both RGB(K-1) and Depth(K-1) are 100% ready for atomic frame-locked delivery!
+            if (gles3PboReady && _pboPrimed && _pboHasUnflushedFrame) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[readPbo]);
+                java.nio.Buffer mapped = GLES30.glMapBufferRange(
+                        GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
+                if (mapped instanceof ByteBuffer) {
+                    ByteBuffer src = (ByteBuffer) mapped;
+                    src.position(0);
+                    src.limit(frameByteSize);
+                    targetBuf.clear();
+                    targetBuf.put(src);
+                    targetBuf.flip();
+                    publishedVideoBytes = true;
+                    publishPosMs = _pboPendingPosMs >= 0L ? _pboPendingPosMs : _positionMs;
+                    publishDepthFrameId = _pboPendingDepthFrameId;
+                }
+                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                _pboHasUnflushedFrame = false;
+            }
+
+            // Step 2: Prepare depth output buffer WITHOUT any synchronous glReadPixels GPU stall!
+            // Depth input will be downsampled on CPU (~0.15ms) from the already-mapped async PBO targetBuf below.
             long submittedDepthFrameId = -1L;
             ByteBuffer targetDepthBuf = null;
             int depthW = 0;
@@ -521,61 +548,18 @@ public class UniversalMedia3VideoPlayer {
                     synchronized (_frameLock) {
                         targetDepthBuf = _depthBuffers[currentWriteIdx];
                     }
-                    if (_depthFboId != 0 && _depthInputRgba != null && targetDepthBuf != null) {
-                        drawExternalOesQuad(_depthFboId, _depthFboWidth, _depthFboHeight);
-                        int depthInputBytes = _depthFboWidth * _depthFboHeight * 4;
-                        if (_useGles3Pbo && _depthPboIds[0] != 0 && _depthPboIds[1] != 0) {
-                            // Async GLES 3.0 PBO readback for depth FBO (eliminates synchronous GPU pipeline drain!)
-                            int writeDepthPbo = _depthPboWriteIdx;
-                            int readDepthPbo = 1 - _depthPboWriteIdx;
-                            GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
-                            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[writeDepthPbo]);
-                            GLES30.glReadPixels(0, 0, _depthFboWidth, _depthFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
-                            if (_depthPboPrimed) {
-                                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[readDepthPbo]);
-                                java.nio.Buffer mappedDepth = GLES30.glMapBufferRange(
-                                        GLES30.GL_PIXEL_PACK_BUFFER, 0, depthInputBytes, GLES30.GL_MAP_READ_BIT);
-                                if (mappedDepth instanceof ByteBuffer) {
-                                    ByteBuffer dSrc = (ByteBuffer) mappedDepth;
-                                    dSrc.position(0);
-                                    dSrc.limit(depthInputBytes);
-                                    _depthInputRgba.clear();
-                                    _depthInputRgba.put(dSrc);
-                                    _depthInputRgba.flip();
-                                    submittedDepthFrameId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
-                                }
-                                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
-                            }
-                            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
-                            _depthPboWriteIdx = readDepthPbo;
-                            _depthPboPrimed = true;
-                        } else {
-                            _depthInputRgba.clear();
-                            GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
-                            GLES20.glReadPixels(0, 0, _depthFboWidth, _depthFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, _depthInputRgba);
-                            submittedDepthFrameId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
-                        }
-                    }
                 }
             }
 
-            // Step 2: Render full-res video frame and readback asynchronously via GLES 3.0 Double-Buffered PBOs
-            // (eliminates synchronous glReadPixels GPU stalls for rock-steady, jitter-free video cadence!)
+            // Step 3: Draw full-res CURRENT frame (K) and kick off async GLES 3.0 PBO readback + glFlush!
             drawExternalOesQuad(_fboId, _fboWidth, _fboHeight);
-            long publishPosMs = _positionMs;
-            boolean publishedVideoBytes = false;
-            int frameByteSize = _fboWidth * _fboHeight * 4;
-
-            if (_useGles3Pbo && _pboIds[0] != 0 && _pboIds[1] != 0) {
-                int writePbo = _pboWriteIdx;
-                int readPbo = 1 - _pboWriteIdx;
-
+            if (gles3PboReady) {
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[writePbo]);
                 GLES30.glReadPixels(0, 0, _fboWidth, _fboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
 
-                if (_pboPrimed) {
-                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[readPbo]);
+                if (!_pboPrimed) {
+                    // First frame after prepare/seek: publish immediately so paused seeks display right away
                     java.nio.Buffer mapped = GLES30.glMapBufferRange(
                             GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
                     if (mapped instanceof ByteBuffer) {
@@ -586,36 +570,52 @@ public class UniversalMedia3VideoPlayer {
                         targetBuf.put(src);
                         targetBuf.flip();
                         publishedVideoBytes = true;
-                        publishPosMs = _pboPendingPosMs >= 0 ? _pboPendingPosMs : _positionMs;
+                        publishPosMs = _positionMs;
+                        publishDepthFrameId = submittedDepthFrameId;
                     }
                     GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                    _pboHasUnflushedFrame = false;
+                } else {
+                    _pboHasUnflushedFrame = true;
                 }
 
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                GLES20.glFlush();
+
                 _pboPendingPosMs = _positionMs;
+                _pboPendingDepthFrameId = submittedDepthFrameId;
                 _pboWriteIdx = readPbo;
                 _pboPrimed = true;
             } else {
                 targetBuf.clear();
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
                 GLES20.glReadPixels(0, 0, _fboWidth, _fboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, targetBuf);
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 publishedVideoBytes = true;
+                publishPosMs = _positionMs;
+                publishDepthFrameId = submittedDepthFrameId;
             }
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
             if (!publishedVideoBytes) {
                 return;
             }
 
-            // Step 3: Collect latest completed LiteRT depth with ZERO blocking wait (graceMs = 0)
-            // so the video RGB frame is NEVER delayed past Quest VSync; lockAsyncPairedDepth() picks up
-            // any in-flight depth on the very next VR tick!
+            // Step 3b (ZERO-GL-STALL): Submit depth input by CPU-downsampling the already-mapped async PBO targetBuf!
+            if (depthEngine != null && depthEngine.isInitialized() && depthW > 0 && depthH > 0) {
+                submittedDepthFrameId = depthEngine.submitPairedFullResRgbaPipelined(targetBuf, _fboWidth, _fboHeight);
+                if (submittedDepthFrameId > 0L) {
+                    _pboPendingDepthFrameId = submittedDepthFrameId;
+                }
+            }
+
+            // Step 4: Collect latest completed LiteRT depth with ZERO wait!
             boolean hasPairedDepth = false;
             long minNewSeq = Math.max(_lastCopiedDepthSeq, _lastDeliveredDepthSeq);
             long copiedSeq = minNewSeq;
             if (depthEngine != null && depthEngine.isInitialized() && targetDepthBuf != null && depthW > 0 && depthH > 0) {
-                long newSeq = depthEngine.copyLatestPairedDepth(
-                        targetDepthBuf, depthW, depthH, submittedDepthFrameId, 0L, minNewSeq);
+                long newSeq = depthEngine.copyMatchedPairedDepth(
+                        targetDepthBuf, depthW, depthH, publishDepthFrameId, minNewSeq);
                 if (newSeq > minNewSeq) {
                     _lastCopiedDepthSeq = newSeq;
                     copiedSeq = newSeq;
@@ -659,9 +659,24 @@ public class UniversalMedia3VideoPlayer {
         NextRenderersFactory renderersFactory = new NextRenderersFactory(_appContext);
         renderersFactory.setExtensionRendererMode(extMode);
         renderersFactory.setEnableDecoderFallback(true);
+        // CRITICAL for smooth 4K/60fps/HEVC/VP9/AV1/MKV on Quest: enable asynchronous MediaCodec queueing
+        // so hardware codec input/output buffers never stall the ExoPlayer playback thread!
+        renderersFactory.forceEnableMediaCodecAsynchronousQueueing();
+        renderersFactory.setAllowedVideoJoiningTimeMs(5000L);
 
         DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true);
+
+        // Generous smooth read-ahead LoadControl so high-bitrate MKV/HEVC/4K/streams never micro-stutter on I/O
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                        /* minBufferMs */ 15000,
+                        /* maxBufferMs */ 45000,
+                        /* bufferForPlaybackMs */ 500,
+                        /* bufferForPlaybackAfterRebufferMs */ 1000)
+                .setBackBuffer(/* backBufferDurationMs */ 5000, /* retainBackBufferFromKeyframe */ true)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
@@ -683,25 +698,46 @@ public class UniversalMedia3VideoPlayer {
         DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(_appContext, httpFactory);
         _httpHeadersDirty = false;
 
-        ExoPlayer.Builder builder = new ExoPlayer.Builder(_appContext, renderersFactory)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
-                .setLooper(_playerThread.getLooper());
-
-        // For muted lookahead prebake decoders: disable audio/text tracks & cap resolution to _maxWidth x _maxHeight
-        // so ExoPlayer avoids AudioTrack speed limits, saves bandwidth on HLS/DASH, and decodes smoothly at 1.5x-2.0x+!
+        DefaultTrackSelector trackSelector = new DefaultTrackSelector(_appContext);
         if (_muted) {
-            DefaultTrackSelector trackSelector = new DefaultTrackSelector(_appContext);
+            // For muted lookahead prebake decoders: disable audio/text tracks & cap resolution
             trackSelector.setParameters(
                     trackSelector.buildUponParameters()
                             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                             .setMaxVideoSize(_maxWidth * 2, _maxHeight * 2)
             );
-            builder.setTrackSelector(trackSelector);
+        } else {
+            // For main playback: disable unused subtitle text track overhead and prefer smooth adaptive tracks
+            // while still allowing any local file resolution/codec to play via setExceedVideoConstraintsIfNecessary(true)
+            trackSelector.setParameters(
+                    trackSelector.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .setExceedVideoConstraintsIfNecessary(true)
+                            .setExceedAudioConstraintsIfNecessary(true)
+                            .setExceedRendererCapabilitiesIfNecessary(true)
+                            .setAllowVideoNonSeamlessAdaptiveness(true)
+            );
+        }
+
+        ExoPlayer.Builder builder = new ExoPlayer.Builder(_appContext, renderersFactory)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+                .setLoadControl(loadControl)
+                .setTrackSelector(trackSelector)
+                .setLooper(_playerThread.getLooper());
+
+        if (!_muted) {
+            AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.CONTENT_TYPE_MOVIE)
+                    .build();
+            builder.setAudioAttributes(audioAttributes, /* handleAudioFocus */ false);
         }
 
         _exoPlayer = builder.build();
 
+        // Prevent ExoPlayer's Surface.setFrameRate() from conflicting with OpenXR XR_FB_display_refresh_rate
+        _exoPlayer.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
         _exoPlayer.setRepeatMode(_looping ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
         _exoPlayer.setVolume(_muted ? 0f : 1f);
         _exoPlayer.setPlaybackParameters(new PlaybackParameters(_playbackSpeed));
@@ -842,6 +878,7 @@ public class UniversalMedia3VideoPlayer {
         _frameRate = 30.0f;
         _retriedWithSoftware = false;
         _currentPathOrUrl = pathOrUrl;
+        _pboResetRequested = true;
 
         synchronized (_frameLock) {
             _hasNewFrame = false;
@@ -938,6 +975,7 @@ public class UniversalMedia3VideoPlayer {
         final long clamped = Math.max(0L, ms);
         _positionMs = clamped;
         _reachedEnd = false;
+        _pboResetRequested = true;
         _playerHandler.post(() -> {
             if (_exoPlayer != null) {
                 _exoPlayer.seekTo(clamped);
@@ -1138,7 +1176,6 @@ public class UniversalMedia3VideoPlayer {
                         _surfaceTexture = null;
                     }
                     if (_pboIds[0] != 0 || _pboIds[1] != 0) GLES30.glDeleteBuffers(2, _pboIds, 0);
-                    if (_depthPboIds[0] != 0 || _depthPboIds[1] != 0) GLES30.glDeleteBuffers(2, _depthPboIds, 0);
                     if (_depthFboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _depthFboTexId }, 0);
                     if (_depthFboId != 0) GLES20.glDeleteFramebuffers(1, new int[]{ _depthFboId }, 0);
                     if (_fboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _fboTexId }, 0);

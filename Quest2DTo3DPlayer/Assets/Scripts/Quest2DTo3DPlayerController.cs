@@ -46,10 +46,13 @@ namespace Quest2DTo3D
         [SerializeField] private int defaultWidth = 1920;
         [SerializeField] private int defaultHeight = 1080;
 
-        [Header("Lookahead Depth Pre-Buffering (Disabled — Real-Time Zero-Lag Depth is Default)")]
-        [SerializeField] private bool enableLookaheadPrebuffer = false;
-        [SerializeField, Range(6, 180)] private int initialPrebufferFrames = 18;
+        [Header("Lookahead Depth Pre-Buffering (Detailed Ahead-of-Play Depth Cache)")]
+        [SerializeField] private bool enableLookaheadPrebuffer = true;
+        [SerializeField, Range(6, 180)] private int initialPrebufferFrames = 24;
         [SerializeField, Range(60, 3600)] private int maxAheadFrames = 1800;
+
+        [Header("Development Debug Overlay (Turn OFF for Production Builds)")]
+        [SerializeField] private bool enableDevDebug = true;
 
         [Header("3D Stereo Parameters")]
         [SerializeField, Range(0.0f, 0.08f)] private float depthStrength = 0.032f;
@@ -62,18 +65,18 @@ namespace Quest2DTo3D
         [SerializeField, Range(0.1f, 2.0f)] private float autoConvergenceSmoothTime = 0.30f;
         [SerializeField, Range(0.0f, 0.08f)] private float autoConvergenceDeadzone = 0.012f;
         [SerializeField, Range(0.10f, 1.50f)] private float autoConvergenceMaxSlewPerSec = 0.65f;
-        [SerializeField, Range(0.004f, 0.040f)] private float maxFarParallaxShift = 0.0085f;
+        [SerializeField, Range(0.004f, 0.040f)] private float maxFarParallaxShift = 0.0135f;
         [SerializeField] private bool enforceNonDivergentComfortLimit = true;
         [SerializeField, Range(0.055f, 0.072f)] private float comfortIpdMeters = 0.063f;
 
         [Header("Dynamic Auto-Depth Strength (Per-Frame 3D Maximizer)")]
         [SerializeField] private bool enableAutoDepthStrength = true;
-        [SerializeField, Range(0.018f, 0.048f)] private float autoDepthTargetSpanShift = 0.030f;
-        [SerializeField, Range(0.012f, 0.036f)] private float maxNearParallaxShift = 0.022f;
-        [SerializeField, Range(0.012f, 0.036f)] private float maxDisocclusionShift = 0.022f;
-        [SerializeField, Range(0.006f, 0.024f)] private float maxBorderPopOutShift = 0.012f;
-        [SerializeField, Range(0.004f, 0.025f)] private float autoDepthMinStrength = 0.010f;
-        [SerializeField, Range(0.035f, 0.075f)] private float autoDepthMaxStrength = 0.060f;
+        [SerializeField, Range(0.018f, 0.048f)] private float autoDepthTargetSpanShift = 0.038f;
+        [SerializeField, Range(0.012f, 0.036f)] private float maxNearParallaxShift = 0.028f;
+        [SerializeField, Range(0.012f, 0.036f)] private float maxDisocclusionShift = 0.028f;
+        [SerializeField, Range(0.006f, 0.024f)] private float maxBorderPopOutShift = 0.016f;
+        [SerializeField, Range(0.004f, 0.025f)] private float autoDepthMinStrength = 0.014f;
+        [SerializeField, Range(0.035f, 0.075f)] private float autoDepthMaxStrength = 0.065f;
         [SerializeField, Range(0.15f, 2.0f)] private float autoDepthSmoothTimeUp = 0.50f;
         [SerializeField, Range(0.08f, 1.0f)] private float autoDepthSmoothTimeDown = 0.20f;
         [SerializeField, Range(0.0f, 0.005f)] private float autoDepthDeadzone = 0.0012f;
@@ -82,8 +85,8 @@ namespace Quest2DTo3D
         [Header("Handheld Camera Motion Smoothing")]
         [SerializeField] private bool enableHandheldMotionSmoothing = true;
 
-        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS Anti-Aliased)")]
-        [SerializeField, Range(0.85f, 1.5f)] private float vrEyeResolutionScale = 1.25f;
+        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS High-Res 4x MSAA)")]
+        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.40f;
         [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.0f;
         [SerializeField, Range(0.0f, 1.0f)] private float screenSharpness = 0.15f;
 
@@ -102,6 +105,11 @@ namespace Quest2DTo3D
 
         public bool IsBrowserMode => _isBrowserMode;
         public bool IsIdleBlackScreen => _isIdleBlackScreen;
+        public bool CanSeekLocalMedia =>
+            !_isIdleBlackScreen && !_isBrowserMode && !_isDemoMode && !_isPreparingVideo &&
+            _mainBackend != null && _mainBackend.IsPrepared && _mainBackend.DurationSeconds > 0.1;
+        public double LocalMediaPositionSeconds => CanSeekLocalMedia ? _mainBackend.PositionSeconds : 0.0;
+        public double LocalMediaDurationSeconds => CanSeekLocalMedia ? _mainBackend.DurationSeconds : 0.0;
         public bool IsPlayingMedia
         {
             get
@@ -124,6 +132,74 @@ namespace Quest2DTo3D
         public bool HandheldMotionSmoothingEnabled => enableHandheldMotionSmoothing;
         public float CameraMotionLevel => _smoothedCameraMotion;
         public StereoViewMode CurrentViewMode => viewMode;
+        public bool IsDevDebugEnabled => enableDevDebug;
+        public float MeasuredVideoFps { get; private set; }
+        public float MeasuredVrFps { get; private set; }
+        public int CachedFramesAhead { get; private set; }
+        public int CachedTotalCount => _depthCache != null ? _depthCache.CachedCount : 0;
+        public float CacheHitRatePercent => _cacheLookupTotal > 0 ? (100f * _cacheLookupHits / _cacheLookupTotal) : 0f;
+        public float DepthContrastValue => _temporalFilter != null ? _temporalFilter.DepthContrast : 1.0f;
+        public int DepthOutputWidth => _temporalFilter != null ? _temporalFilter.OutputWidth : 0;
+        public int DepthOutputHeight => _temporalFilter != null ? _temporalFilter.OutputHeight : 0;
+        public string VideoResolutionLabel
+        {
+            get
+            {
+                if (_isBrowserMode && _browserBackend != null)
+                {
+                    if (_browserBackend.ActiveVideoWidth > 0 && _browserBackend.ActiveVideoHeight > 0)
+                        return $"{_browserBackend.ActiveVideoWidth}x{_browserBackend.ActiveVideoHeight}";
+                    return $"{_browserBackend.Width}x{_browserBackend.Height}";
+                }
+                if (_videoRT != null)
+                    return $"{_videoRT.width}x{_videoRT.height}";
+                return "--";
+            }
+        }
+        public string ActivePipelineModeLabel
+        {
+            get
+            {
+                if (_isIdleBlackScreen) return "Idle";
+                if (_isDemoMode) return "Demo RT";
+                if (_isBrowserMode)
+                {
+                    if (_browserBackend == null || !_browserBackend.IsFullscreenVideo)
+                        return "Web Browse (2D Only)";
+                    return _browserCacheMode switch
+                    {
+                        BrowserFullscreenCacheMode.TwinLookaheadBuffering => "Web FS: MSE Twin Buf",
+                        BrowserFullscreenCacheMode.TwinLookaheadPlaying => "Web FS: MSE Twin Cache",
+                        BrowserFullscreenCacheMode.Media3Preparing => "Web FS: Media3 Prep",
+                        BrowserFullscreenCacheMode.Media3Buffering => "Web FS: Media3 Buf",
+                        BrowserFullscreenCacheMode.Media3Playing => "Web FS: Media3 Cache",
+                        BrowserFullscreenCacheMode.BurstBuffering => "Web FS: Burst Cache",
+                        BrowserFullscreenCacheMode.LiveFallback => _browserUsingLowResFallback
+                            ? "Web FS: RT Low-Res Fallback"
+                            : "Web FS: RT Live",
+                        _ => "Web FS: Init"
+                    };
+                }
+                if (IsDepthBypassed) return "Local 2D Bypass";
+                if (IsPrebufferActive) return _isBufferingDepth ? "Local PreBuf (Fill)" : "Local PreBuf Cache";
+                return "Local RT Paired";
+            }
+        }
+        public string WebTwinStatusLabel
+        {
+            get
+            {
+                if (!_isBrowserMode || _browserBackend == null) return "";
+                if (!_browserBackend.IsFullscreenVideo) return "FS: No (3D off)";
+                if (_browserBackend.IsTwinLookaheadActive)
+                    return $"FS: Yes | Twin OK (+{_browserBackend.TwinAvailAheadMs / 1000f:F1}s)";
+                if (!string.IsNullOrEmpty(_browserBackend.TwinLastError))
+                    return $"FS: Yes | Fallback ({_browserBackend.TwinLastError})";
+                return _browserUsingLowResFallback ? "FS: Yes | RT Low-Res" : "FS: Yes";
+            }
+        }
+        public float UserDepthStrength => depthStrength;
+        public float UserConvergence => convergence;
         public float EffectiveConvergence => enableAutoConvergence ? _effectiveConvergence : convergence;
         public float EffectiveDepthStrength => ((enableAutoDepthStrength || enableAutoConvergence) && _hasAutoConvergenceSample) ? _effectiveDepthStrength : depthStrength;
         public float ScreenCurvature => _curvedScreen != null ? _curvedScreen.Curvature : 0.0f;
@@ -183,6 +259,7 @@ namespace Quest2DTo3D
         private RenderTexture _prebakeRT;
         private RenderTexture _frozenBrowserRT;
         private Material _demoMaterial;
+        private CinemaCompositionLayerController _compositionLayer;
         private long _lastProcessedFrame = -1;
 
         private enum BrowserFullscreenCacheMode
@@ -256,7 +333,23 @@ namespace Quest2DTo3D
         private static readonly int DemoTimeId = Shader.PropertyToID("_DemoTime");
 
         private bool _appliedFoveation;
+        private int _xrMsaaRetryFrames;
+        private bool _isRestoringPrefs;
+        private float _lastRequestedRefreshFps = -1f;
+        private bool _lastRequestedRefresh3D;
+        private string _lastBrowserPageTitle = "";
+        private string _lastRtBackendLabel = "";
         private readonly List<XRDisplaySubsystem> _xrDisplays = new List<XRDisplaySubsystem>();
+
+        // Dev debug telemetry & web low-res realtime fallback state
+        private DepthModelPreset _preferredHighResPreset = DepthModelPreset.MiDaS224x128_Balanced;
+        private bool _browserUsingLowResFallback;
+        private float _fpsSampleTimer;
+        private int _vrFrameCounter;
+        private int _videoFrameCounter;
+        private int _cacheLookupHits;
+        private int _cacheLookupTotal;
+        private float _pendingPrebakeTimer;
 
         private bool IsNative3DMode => viewMode == StereoViewMode.VR_Native_SBS || viewMode == StereoViewMode.VR_Native_OU;
         private bool IsDepthBypassed => IsNative3DMode || viewMode == StereoViewMode.VR_Flat_2D;
@@ -270,9 +363,15 @@ namespace Quest2DTo3D
             _videoPlayer = GetComponent<VideoPlayer>();
             _curvedScreen = GetComponent<CurvedCinemaScreen>();
             if (_curvedScreen != null)
+            {
                 _curvedScreen.OnScaleChanged += HandleScreenScaleChanged;
+                _curvedScreen.OnScreenLayoutCommitted += HandleScreenLayoutCommitted;
+            }
             _depthEstimator = GetComponent<DepthEstimator>();
             _temporalFilter = GetComponent<TemporalDepthFilter>();
+
+            RestoreSavedUserPreferencesInAwake();
+
             _temporalFilter.EnableHandheldMotionSmoothing = enableHandheldMotionSmoothing;
             _depthCache = new DepthFrameCache { InvertDepthForAnalysis = invertDepth };
             _liveConvergenceAnalyzer = new DynamicConvergenceAnalyzer();
@@ -285,15 +384,10 @@ namespace Quest2DTo3D
             if (enableLookaheadPrebuffer)
                 CreatePrebakeResources();
 
-            // Cap video capture at 1280x720 on Quest Android so PBO glReadPixels + Texture2D upload stays <1.5ms
-            // for locked 60 FPS video playback alongside 72-90 Hz VR rendering and zero-lag LiteRT depth!
-#if UNITY_ANDROID && !UNITY_EDITOR
-            const int maxVideoW = 1280;
-            const int maxVideoH = 720;
-#else
+            // Native 1080p video capture on Quest Android (paired with OpenXR Composition Layer offloading
+            // so 3D synthesis runs once per video frame instead of per-VR-eye at 90 Hz!).
             const int maxVideoW = 1920;
             const int maxVideoH = 1080;
-#endif
             _mainBackend = new UniversalVideoPlayerBackend(_videoPlayer, muted: false, maxWidth: maxVideoW, maxHeight: maxVideoH);
             _mainBackend.TargetTexture = _videoRT;
             _mainBackend.SetPairedDepthEnabled(!IsDepthBypassed);
@@ -314,6 +408,11 @@ namespace Quest2DTo3D
                 stereoMaterial.SetTexture(MainTexId, _videoRT);
             }
 
+            _compositionLayer = GetComponent<CinemaCompositionLayerController>();
+            if (_compositionLayer == null)
+                _compositionLayer = gameObject.AddComponent<CinemaCompositionLayerController>();
+            _compositionLayer.Initialize(_curvedScreen, screenRenderer, stereoMaterial);
+
             if (demoSceneShader == null)
                 demoSceneShader = Shader.Find("Quest2DTo3D/Demo2DScene");
             if (demoSceneShader != null)
@@ -326,7 +425,7 @@ namespace Quest2DTo3D
         private void ApplyProductionVrDisplaySettings()
         {
             bool isXrRunning = XRSettings.isDeviceActive;
-            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.40f) : 1.0f;
+            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f) : 1.0f;
             const int targetMsaa = 4;
 
             if (isXrRunning)
@@ -337,20 +436,22 @@ namespace Quest2DTo3D
 
             QualitySettings.antiAliasing = targetMsaa;
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            QualitySettings.realtimeReflectionProbes = true;
 
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
             {
-                // In Unity 6 URP, UniversalRenderPipeline calls XRSystem.SetRenderScale(asset.renderScale)
-                // and XRSystem.SetDisplayMSAASamples(asset.msaaSampleCount) every frame — so urp.renderScale
-                // MUST carry the target XR supersampling scale (1.30x) directly!
+                // High-res 1.40x Supersampling + 4x Hardware MSAA + Underlay-safe 64-bit HDR + ACES/Bloom:
+                // Foveated Rendering stays OFF (0.0) and SMAA stays OFF so the entire beach, deck, and
+                // horizon render at crisp 1.40x native resolution with zero foveation blocks or SMAA blur!
                 urp.renderScale = targetScale;
                 urp.msaaSampleCount = targetMsaa;
 #if UNITY_ANDROID && !UNITY_EDITOR
-                urp.supportsHDR = false;
+                urp.supportsHDR = true;
+                urp.hdrColorBufferPrecision = HDRColorBufferPrecision._64Bits;
                 urp.supportsCameraOpaqueTexture = false;
                 urp.supportsCameraDepthTexture = false;
-                urp.shadowCascadeCount = 1;
-                urp.shadowDistance = 28f;
+                urp.shadowCascadeCount = 2;
+                urp.shadowDistance = 45f;
 #else
                 urp.supportsHDR = true;
 #endif
@@ -361,10 +462,13 @@ namespace Quest2DTo3D
             if (cam != null)
             {
                 cam.allowMSAA = true;
+                cam.allowHDR = true;
                 var camData = cam.GetUniversalAdditionalCameraData();
                 if (camData != null)
                 {
-                    camData.renderPostProcessing = false;
+                    // ACES Filmic Tonemapping + ColorAdjustments + Bloom ON (AllowPostProcessAlphaOutput preserves Underlay 3D video);
+                    // AntialiasingMode.None keeps crisp 1.40x SSAA + 4x MSAA without SMAA softening.
+                    camData.renderPostProcessing = true;
                     camData.antialiasing = AntialiasingMode.None;
                     camData.requiresColorOption = CameraOverrideOption.Off;
                     camData.requiresDepthOption = CameraOverrideOption.Off;
@@ -378,6 +482,7 @@ namespace Quest2DTo3D
 
         private void ApplyFoveatedRenderingLevel()
         {
+            const int targetMsaa = 4;
             _xrDisplays.Clear();
             SubsystemManager.GetSubsystems(_xrDisplays);
             for (int i = 0; i < _xrDisplays.Count; i++)
@@ -385,19 +490,69 @@ namespace Quest2DTo3D
                 var display = _xrDisplays[i];
                 if (display != null && display.running)
                 {
-                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.40f);
+                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f);
                     XRSettings.eyeTextureResolutionScale = targetScale;
                     XRSettings.useOcclusionMesh = true;
+
+                    // CRITICAL FIX for Unity 6 URP + OpenXR 1x MSAA bug:
+                    // URP's constructor calls XRSystem.SetDisplayMSAASamples(4) BEFORE OpenXRLoader starts
+                    // XRDisplaySubsystem, caching s_MSAASamples = 4 while s_DisplayList is empty. On every
+                    // subsequent frame, XRSystem.SetDisplayMSAASamples(4) early-returns without ever calling
+                    // display.SetMSAALevel(4), leaving the actual Quest swapchain stuck at 1x MSAA!
+                    display.SetMSAALevel(targetMsaa);
+                    display.scaleOfAllRenderTargets = targetScale;
+                    QualitySettings.antiAliasing = targetMsaa;
+
                     if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
                     {
                         urp.renderScale = targetScale;
-                        urp.msaaSampleCount = 4;
+                        urp.msaaSampleCount = targetMsaa;
                     }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    QualitySettings.realtimeReflectionProbes = true;
+                    Camera cam = Camera.main;
+                    if (cam != null)
+                    {
+                        cam.allowMSAA = true;
+                        cam.allowHDR = true;
+                        var camData = cam.GetUniversalAdditionalCameraData();
+                        if (camData != null)
+                        {
+                            camData.renderPostProcessing = true;
+                            camData.antialiasing = AntialiasingMode.None;
+                            camData.requiresColorOption = CameraOverrideOption.Off;
+                            camData.requiresDepthOption = CameraOverrideOption.Off;
+                            camData.allowHDROutput = false;
+                        }
+                    }
+#endif
 
                     display.foveatedRenderingFlags = XRDisplaySubsystem.FoveatedRenderingFlags.None;
                     display.foveatedRenderingLevel = Mathf.Clamp01(vrFoveatedRenderingLevel);
-                    _appliedFoveation = true;
-                    Debug.Log($"[Quest2DTo3D] Applied VR AA: eyeScale={targetScale:F2} ({XRSettings.eyeTextureWidth}x{XRSettings.eyeTextureHeight}), MSAA={QualitySettings.antiAliasing}x, foveation={display.foveatedRenderingLevel:F2}");
+
+                    // Verify the actual hardware OpenXR render pass MSAA sample count!
+                    int actualPassMsaa = 0;
+                    int actualPassW = XRSettings.eyeTextureWidth;
+                    int actualPassH = XRSettings.eyeTextureHeight;
+                    if (display.GetRenderPassCount() > 0)
+                    {
+                        display.GetRenderPass(0, out XRDisplaySubsystem.XRRenderPass renderPass);
+                        actualPassMsaa = renderPass.renderTargetDesc.msaaSamples;
+                        actualPassW = renderPass.renderTargetDesc.width;
+                        actualPassH = renderPass.renderTargetDesc.height;
+                    }
+
+                    // Keep retrying for up to 30 frames until OpenXR reallocates the swapchain at 4x MSAA
+                    if (actualPassMsaa >= targetMsaa || _xrMsaaRetryFrames >= 30)
+                    {
+                        _appliedFoveation = true;
+                        Debug.Log($"[Quest2DTo3D] Verified VR AA: eyeScale={targetScale:F2} ({actualPassW}x{actualPassH}), PassMSAA={actualPassMsaa}x (requested {targetMsaa}x), foveation={display.foveatedRenderingLevel:F2}");
+                    }
+                    else
+                    {
+                        _xrMsaaRetryFrames++;
+                    }
                 }
             }
         }
@@ -429,20 +584,77 @@ namespace Quest2DTo3D
             _prebakeBackend.OnError += OnPrebakeError;
         }
 
+        private void RestoreSavedUserPreferencesInAwake()
+        {
+            _isRestoringPrefs = true;
+            if (UserPreferences.TryGetDepthStrength(out float savedDepth))
+                depthStrength = savedDepth;
+            if (UserPreferences.TryGetConvergence(out float savedConv))
+                convergence = savedConv;
+            if (UserPreferences.TryGetAutoDepthStrength(out bool savedAutoDepth))
+                enableAutoDepthStrength = savedAutoDepth;
+            if (UserPreferences.TryGetAutoConvergence(out bool savedAutoConv))
+                enableAutoConvergence = savedAutoConv;
+            if (UserPreferences.TryGetHandheldSmoothing(out bool savedHandheld))
+                enableHandheldMotionSmoothing = savedHandheld;
+            if (UserPreferences.TryGetPrefer3D(out bool savedPrefer3D))
+                viewMode = savedPrefer3D ? StereoViewMode.VR_Stereo : StereoViewMode.VR_Flat_2D;
+            if (_curvedScreen != null && UserPreferences.TryGetScreenCurvature(out float savedCurve))
+                _curvedScreen.SetCurvature(savedCurve);
+            _isRestoringPrefs = false;
+        }
+
+        private void RestoreSavedScreenTransformInStart()
+        {
+            if (_curvedScreen == null)
+                return;
+
+            Transform head = Camera.main != null ? Camera.main.transform : null;
+            _isRestoringPrefs = true;
+            if (UserPreferences.TryGetScreenScale(out float savedScale))
+                _curvedScreen.SetScale(savedScale, head);
+            if (UserPreferences.TryGetScreenDistance(out float savedDist) && head != null)
+                _curvedScreen.SetDistance(savedDist, head);
+            _isRestoringPrefs = false;
+        }
+
         private void Start()
         {
             if (!_appliedFoveation)
                 ApplyFoveatedRenderingLevel();
+
+            RestoreSavedScreenTransformInStart();
 
             // Always start on a clean black screen (never auto-play videos or demo on launch)
             EnterIdleBlackScreen();
             RequestStoragePermissionAndScan();
         }
 
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (pauseStatus)
+                UserPreferences.SaveNow();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus)
+                UserPreferences.SaveNow();
+        }
+
+        private void OnApplicationQuit()
+        {
+            UserPreferences.SaveNow();
+        }
+
         private void OnDestroy()
         {
+            UserPreferences.SaveNow();
             if (_curvedScreen != null)
+            {
                 _curvedScreen.OnScaleChanged -= HandleScreenScaleChanged;
+                _curvedScreen.OnScreenLayoutCommitted -= HandleScreenLayoutCommitted;
+            }
             if (_depthEstimator != null)
                 _depthEstimator.OnDepthFrameReady -= HandleDepthReady;
 
@@ -524,17 +736,11 @@ namespace Quest2DTo3D
             _mainPrepared = true;
             _lastProcessedFrame = -1;
 
-            // Cap video RenderTexture at 1280x720 on Quest Android (1920x1080 on PC) preserving aspect ratio
-            // so 60 FPS video uploads stay <1.5ms with zero main-thread stalls on Vulkan.
+            // Full 1080p video RenderTexture on Quest & PC preserving aspect ratio for crisp OpenXR Composition Layers
             int srcW = Mathf.Max(320, _mainBackend.Width);
             int srcH = Mathf.Max(180, _mainBackend.Height);
-#if UNITY_ANDROID && !UNITY_EDITOR
-            const float maxRtW = 1280f;
-            const float maxRtH = 720f;
-#else
             const float maxRtW = 1920f;
             const float maxRtH = 1080f;
-#endif
             float scale = Mathf.Min(1.0f, Mathf.Min(maxRtW / srcW, maxRtH / srcH));
             int targetW = Mathf.Max(320, (Mathf.RoundToInt(srcW * scale) / 2) * 2);
             int targetH = Mathf.Max(180, (Mathf.RoundToInt(srcH * scale) / 2) * 2);
@@ -548,9 +754,8 @@ namespace Quest2DTo3D
             // and fit the CurvedCinemaScreen aspect ratio to the video!
             ApplyAutoStereoAndAspect(videoUrl, srcW, srcH);
 
-            // Match Quest display refresh rate to an exact integer multiple of video FPS (24p->72Hz, 30p->90Hz, 60p->120Hz)
-            // to eliminate 3:2 / 2:1 playback judder!
-            QuestDisplayRefreshRateFeature.Instance?.RequestRefreshRateForVideoFps(_mainBackend.FrameRate);
+            // Match Quest display refresh rate to video FPS and active 3D workload (72 Hz steady budget in 3D)
+            UpdateDisplayRefreshRateForCurrentState();
 
             _temporalFilter.ResetHistory();
             _depthEstimator.ResetPendingInference();
@@ -822,14 +1027,11 @@ namespace Quest2DTo3D
 
         private void CreateOrResizeVideoRT(int width, int height)
         {
-            // Always enable GPU hardware mipmaps + Trilinear + 8x Aniso on the cinema screen RT.
-            // Without mipmaps, minified 720p/1080p video on a 3D VR screen shimmers and aliases severely;
-            // Vulkan GPU vkCmdBlitImage mip generation costs ~0.15ms per video frame on Quest Adreno.
+            // Always enable GPU hardware mipmaps + Trilinear + 8x Aniso with neutral 0.0 mipMapBias
+            // (negative mipMapBias shifts toward high-frequency mips and causes fine-line shimmer in VR!).
             const bool useMips = true;
-#if UNITY_ANDROID && !UNITY_EDITOR
-            width = Mathf.Min(width, 1280);
-            height = Mathf.Min(height, 720);
-#endif
+            width = Mathf.Min(width, 1920);
+            height = Mathf.Min(height, 1080);
             if (_videoRT != null && _videoRT.width == width && _videoRT.height == height && _videoRT.useMipMap == useMips)
                 return;
 
@@ -853,7 +1055,7 @@ namespace Quest2DTo3D
                 anisoLevel = useMips ? 8 : 2,
                 useMipMap = useMips,
                 autoGenerateMips = useMips,
-                mipMapBias = useMips ? -0.25f : 0f,
+                mipMapBias = 0f,
                 wrapMode = TextureWrapMode.Clamp,
                 name = $"VideoSourceRT_{width}x{height}"
             };
@@ -866,10 +1068,38 @@ namespace Quest2DTo3D
                 _browserBackend.TargetTexture = _videoRT;
             if (stereoMaterial != null)
                 stereoMaterial.SetTexture(MainTexId, _videoRT);
+            _compositionLayer?.MarkContentDirty();
         }
 
         private void Update()
         {
+            UserPreferences.FlushIfDue(Time.unscaledTime);
+
+            _vrFrameCounter++;
+            _fpsSampleTimer += Time.unscaledDeltaTime;
+            if (_fpsSampleTimer >= 0.75f)
+            {
+                MeasuredVrFps = _vrFrameCounter / _fpsSampleTimer;
+                MeasuredVideoFps = _videoFrameCounter / _fpsSampleTimer;
+                _vrFrameCounter = 0;
+                _videoFrameCounter = 0;
+                _fpsSampleTimer = 0f;
+            }
+
+            if (_pendingPrebakeFrameIndex >= 0)
+            {
+                _pendingPrebakeTimer += Time.unscaledDeltaTime;
+                if (_pendingPrebakeTimer >= 0.65f)
+                {
+                    _pendingPrebakeFrameIndex = -1;
+                    _pendingPrebakeTimer = 0f;
+                }
+            }
+            else
+            {
+                _pendingPrebakeTimer = 0f;
+            }
+
             if (!_appliedFoveation && XRSettings.isDeviceActive)
                 ApplyFoveatedRenderingLevel();
 
@@ -887,6 +1117,11 @@ namespace Quest2DTo3D
             if (!_isDemoMode)
             {
                 mainUploaded = _mainBackend != null && _mainBackend.Tick();
+                if (mainUploaded)
+                {
+                    _videoFrameCounter++;
+                    _compositionLayer?.MarkContentDirty();
+                }
                 _prebakeBackend?.Tick();
             }
 
@@ -900,6 +1135,7 @@ namespace Quest2DTo3D
                     _demoTime += Time.deltaTime;
                     _demoMaterial.SetFloat(DemoTimeId, _demoTime);
                     Graphics.Blit(null, _videoRT, _demoMaterial);
+                    _compositionLayer?.MarkContentDirty();
                     if (!IsDepthBypassed)
                         _depthEstimator.SubmitVideoFrame(_videoRT);
                 }
@@ -932,22 +1168,40 @@ namespace Quest2DTo3D
                     if (mainUploaded)
                         _lastProcessedFrame = curFrame;
                     _depthEstimator.ReportDeliveredDepthFrame();
-                    HandlePairedDepthReady(_mainBackend.PairedDepthTexture, displayTex);
-                    BufferStatusText = $"RT {_depthEstimator.ActiveBackendLabel}";
+                    float[] preSampledGrid = _mainBackend.HasPairedDepthGridThisTick ? _mainBackend.PairedDepthGrid16x9 : null;
+                    HandlePairedDepthReady(_mainBackend.PairedDepthTexture, displayTex, preSampledGrid, skipGpuReadback: _depthEstimator.IsUsingNativeLiteRT);
+                    string rtLabel = _depthEstimator.ActiveBackendLabel;
+                    if (!string.Equals(rtLabel, _lastRtBackendLabel, StringComparison.Ordinal))
+                    {
+                        _lastRtBackendLabel = rtLabel;
+                        BufferStatusText = $"RT {rtLabel}";
+                    }
                 }
                 else if (_mainBackend.IsUsingMedia3 && _depthEstimator.IsUsingNativeLiteRT)
                 {
-                    // On Android Media3 + LiteRT, paired depth runs continuously on the native EGL/LiteRT thread
-                    // and is polled non-blocking every Unity tick via lockAsyncPairedDepth() — never launch a
-                    // competing Unity AsyncGPUReadback!
+                    // On Android Media3 + LiteRT, paired depth runs continuously on the native EGL/LiteRT thread.
+                    // If a 60fps RGB frame arrived while LiteRT adaptively paced depth, re-project the latest
+                    // depth map onto the fresh RGB edges so moving silhouettes glide smoothly without stalling!
                     if (mainUploaded)
+                    {
                         _lastProcessedFrame = curFrame;
+                        if (_mainBackend.PairedDepthTexture != null && displayTex != null && stereoMaterial != null)
+                        {
+                            RenderTexture smoothed = _temporalFilter.Process(_mainBackend.PairedDepthTexture, displayTex);
+                            stereoMaterial.SetTexture(DepthTexId, smoothed);
+                        }
+                    }
                 }
                 else if (_mainBackend.IsPlaying && ((curFrame > 0 && curFrame != _lastProcessedFrame) || (mainUploaded && !_depthEstimator.IsBusy)))
                 {
                     _lastProcessedFrame = curFrame;
                     _depthEstimator.SubmitVideoFrame(_videoRT);
-                    BufferStatusText = $"RT {_depthEstimator.ActiveBackendLabel}";
+                    string rtLabel = _depthEstimator.ActiveBackendLabel;
+                    if (!string.Equals(rtLabel, _lastRtBackendLabel, StringComparison.Ordinal))
+                    {
+                        _lastRtBackendLabel = rtLabel;
+                        BufferStatusText = $"RT {rtLabel}";
+                    }
                 }
             }
 
@@ -961,7 +1215,11 @@ namespace Quest2DTo3D
 
             bool browserUploaded = _browserBackend.Tick();
             if (browserUploaded)
+            {
                 _browserNeedsDepth = true;
+                _compositionLayer?.MarkContentDirty();
+                _videoFrameCounter++;
+            }
 
             // Pump Media3 lookahead decoder whenever browser fullscreen Tier-1 caching or bg upgrade is active
             if (_browserCacheMode == BrowserFullscreenCacheMode.Media3Preparing ||
@@ -972,35 +1230,53 @@ namespace Quest2DTo3D
                 _prebakeBackend?.Tick();
             }
 
-            // Detect entering / exiting HTML5 fullscreen video inside the browser
+            // Enforce fullscreen-only 3D for web streams:
+            //   - Normal browsing is always flat 2D (zero depth GPU cost, crisp web UI).
+            //   - Entering HTML5 fullscreen automatically enables 3D + lookahead caching (MSE Twin / Media3),
+            //     falling back to realtime low-res model only if web stream blocks lookahead access.
             bool isFullNow = _browserBackend.IsFullscreenVideo;
             if (isFullNow && !_wasBrowserFullscreen)
             {
                 _wasBrowserFullscreen = true;
-                if (autoFlat2DWhileBrowsing && !_browserManualStereoOverride && viewMode == StereoViewMode.VR_Flat_2D)
+                _browserManualStereoOverride = false;
+                if (viewMode == StereoViewMode.VR_Flat_2D)
                 {
                     viewMode = StereoViewMode.VR_Stereo;
                     _browserNeedsDepth = true;
                     ApplyShaderParameters();
                 }
+                UpdateDisplayRefreshRateForCurrentState();
                 if (enableLookaheadPrebuffer && !IsDepthBypassed)
                     BeginBrowserFullscreenCaching();
             }
             else if (!isFullNow && _wasBrowserFullscreen)
             {
                 _wasBrowserFullscreen = false;
+                _browserManualStereoOverride = false;
                 CancelBrowserFullscreenCaching(restoreVideoIfBursted: true);
-                if (autoFlat2DWhileBrowsing && !_browserManualStereoOverride && viewMode == StereoViewMode.VR_Stereo)
+                if (viewMode != StereoViewMode.VR_Flat_2D)
                 {
                     viewMode = StereoViewMode.VR_Flat_2D;
                     ApplyShaderParameters();
                 }
+                UpdateDisplayRefreshRateForCurrentState();
+            }
+            else if (!isFullNow && viewMode != StereoViewMode.VR_Flat_2D)
+            {
+                // Strict guard: never run 3D depth outside fullscreen in web browser mode
+                viewMode = StereoViewMode.VR_Flat_2D;
+                ApplyShaderParameters();
             }
 
-            string title = string.IsNullOrWhiteSpace(_browserBackend.PageTitle) ? "Browser" : _browserBackend.PageTitle;
-            if (title.Length > 26)
-                title = title.Substring(0, 25) + "…";
-            CurrentSourceName = $"Web: {title}";
+            string rawTitle = _browserBackend.PageTitle ?? "";
+            if (!string.Equals(rawTitle, _lastBrowserPageTitle, StringComparison.Ordinal) || string.IsNullOrEmpty(CurrentSourceName))
+            {
+                _lastBrowserPageTitle = rawTitle;
+                string title = string.IsNullOrWhiteSpace(rawTitle) ? "Browser" : rawTitle;
+                if (title.Length > 26)
+                    title = title.Substring(0, 25) + "…";
+                CurrentSourceName = $"Web: {title}";
+            }
 
             Texture browserDisplayTex = _browserBackend.DisplayTexture != null ? _browserBackend.DisplayTexture : _videoRT;
 
@@ -1052,20 +1328,27 @@ namespace Quest2DTo3D
                 // Zero-drop paired / async-completed LiteRT GPU depth path (delivers up to 60 FPS!)
                 _browserNeedsDepth = false;
                 _depthEstimator.ReportDeliveredDepthFrame();
-                HandlePairedDepthReady(_browserBackend.PairedDepthTexture, browserDisplayTex);
+                float[] preSampledGrid = _browserBackend.HasPairedDepthGridThisTick ? _browserBackend.PairedDepthGrid16x9 : null;
+                HandlePairedDepthReady(_browserBackend.PairedDepthTexture, browserDisplayTex, preSampledGrid, skipGpuReadback: _depthEstimator.IsUsingNativeLiteRT);
                 if (!(_browserBackend.IsLoading && _browserBackend.LoadProgress < 100))
                     BufferStatusText = $"Web RT {_depthEstimator.ActiveBackendLabel}";
             }
-            else if (_browserBackend.IsHardwarePairedDepthActive && _depthEstimator.IsUsingNativeLiteRT)
+            else if (_browserBackend.IsHardwarePairedDepthActive && _depthEstimator.IsUsingNativeLiteRT && _browserBackend.PairedDepthTexture != null)
             {
-                // On Quest Android WebView + LiteRT, paired depth runs continuously on the native EGL/LiteRT thread
-                // and is polled non-blocking every Unity tick via lockAsyncPairedDepth().
+                // On Quest Android WebView + LiteRT, paired depth runs continuously on the native EGL/LiteRT thread.
+                // Re-project latest depth onto fresh RGB edges whenever a paced 60fps RGB frame arrives.
                 _browserNeedsDepth = false;
+                if (browserUploaded && browserDisplayTex != null && stereoMaterial != null)
+                {
+                    RenderTexture smoothed = _temporalFilter.Process(_browserBackend.PairedDepthTexture, browserDisplayTex);
+                    stereoMaterial.SetTexture(DepthTexId, smoothed);
+                    _depthEstimator.ReportDeliveredDepthFrame();
+                }
             }
-            else if (_browserNeedsDepth && _videoRT != null && !_depthEstimator.IsBusy)
+            else if (_browserNeedsDepth && browserDisplayTex != null && !_depthEstimator.IsBusy)
             {
-                _browserNeedsDepth = false;
-                _depthEstimator.SubmitVideoFrame(_videoRT);
+                if (_depthEstimator.SubmitVideoFrame(browserDisplayTex))
+                    _browserNeedsDepth = false;
             }
 
             UpdateDynamicConvergence();
@@ -1095,7 +1378,7 @@ namespace Quest2DTo3D
                 anisoLevel = 8,
                 useMipMap = true,
                 autoGenerateMips = true,
-                mipMapBias = -0.35f,
+                mipMapBias = 0f,
                 wrapMode = TextureWrapMode.Clamp,
                 name = $"FrozenBrowserRT_{_videoRT.width}x{_videoRT.height}"
             };
@@ -1229,6 +1512,7 @@ namespace Quest2DTo3D
             _depthEstimator.IsPrebaking = true;
             _depthEstimator.CountInferenceInDisplayFps = false;
             _browserCacheMode = BrowserFullscreenCacheMode.TwinLookaheadBuffering;
+            ApplyShaderParameters();
             BufferStatusText = "Buffering 3D: 0%";
             Debug.Log($"[Quest2DTo3D] Started in-browser MSE Twin Lookahead at frame {_browserStartFrame} (target={_bufferTargetFrame}).");
         }
@@ -1382,6 +1666,31 @@ namespace Quest2DTo3D
 
             _browserCacheMode = BrowserFullscreenCacheMode.LiveFallback;
             _browserNeedsDepth = true;
+
+            // Web stream blocked lookahead (e.g. YouTube DRM/live/MSE restriction):
+            // drop to fast realtime low-res model so depth stays locked at video FPS with zero stutter!
+            if (_depthEstimator != null && _depthEstimator.ActivePreset == DepthModelPreset.MiDaS224x128_Balanced)
+            {
+                _preferredHighResPreset = _depthEstimator.ActivePreset;
+                _browserUsingLowResFallback = true;
+                _temporalFilter?.ResetHistory();
+                _depthEstimator.SwitchModel(DepthModelPreset.MiDaS160x96_Turbo);
+                Debug.Log("[Quest2DTo3D] Web stream lookahead unavailable -> switched to realtime low-res MiDaS 160x96 Turbo.");
+            }
+            ApplyShaderParameters();
+        }
+
+        private void RestorePreferredModelAfterBrowserFallback()
+        {
+            if (!_browserUsingLowResFallback)
+                return;
+            _browserUsingLowResFallback = false;
+            if (_depthEstimator != null && _depthEstimator.ActivePreset != _preferredHighResPreset)
+            {
+                _temporalFilter?.ResetHistory();
+                _depthEstimator.SwitchModel(_preferredHighResPreset);
+                Debug.Log($"[Quest2DTo3D] Restored high-res depth preset {_preferredHighResPreset} after web fallback.");
+            }
         }
 
         private void CancelBrowserFullscreenCaching(bool restoreVideoIfBursted)
@@ -1404,8 +1713,10 @@ namespace Quest2DTo3D
             _prebakeBackend?.Stop();
             _browserBackend?.StopTwinLookahead();
             _depthCache.Clear();
+            CachedFramesAhead = 0;
             _depthEstimator.IsPrebaking = false;
             _depthEstimator.CountInferenceInDisplayFps = true;
+            RestorePreferredModelAfterBrowserFallback();
 
             if (restoreVideoIfBursted && _browserBackend != null)
             {
@@ -1527,12 +1838,18 @@ namespace Quest2DTo3D
                             if (twinFrame != _lastPrebakeSubmittedFrame)
                             {
                                 _prebakeStallTimer = 0f;
-                                _lastPrebakeSubmittedFrame = twinFrame;
                                 _pendingPrebakeFrameIndex = twinFrame;
-                                _depthEstimator.SubmitVideoFrame(_prebakeRT);
-
-                                if (!isInitialBuf && framesAhead >= Mathf.RoundToInt(fps * 12f))
-                                    _bgPrebakeCooldownFrames = 1;
+                                _pendingPrebakeTimer = 0f;
+                                if (_depthEstimator.SubmitVideoFrame(_prebakeRT))
+                                {
+                                    _lastPrebakeSubmittedFrame = twinFrame;
+                                    if (!isInitialBuf && framesAhead >= Mathf.RoundToInt(fps * 12f))
+                                        _bgPrebakeCooldownFrames = 1;
+                                }
+                                else
+                                {
+                                    _pendingPrebakeFrameIndex = -1;
+                                }
                             }
                         }
                     }
@@ -1642,13 +1959,19 @@ namespace Quest2DTo3D
                             if (prebakeFrame >= 0 && prebakeFrame != _lastPrebakeSubmittedFrame)
                             {
                                 _prebakeStallTimer = 0f;
-                                _lastPrebakeSubmittedFrame = prebakeFrame;
                                 _pendingPrebakeFrameIndex = prebakeFrame;
-                                _depthEstimator.SubmitVideoFrame(_prebakeRT);
-
-                                // Only yield 1 idle VR frame once we already have 10+ seconds safely cached ahead
-                                if (!isInitialBuf && framesAhead >= Mathf.RoundToInt(fps * 10f))
-                                    _bgPrebakeCooldownFrames = 1;
+                                _pendingPrebakeTimer = 0f;
+                                if (_depthEstimator.SubmitVideoFrame(_prebakeRT))
+                                {
+                                    _lastPrebakeSubmittedFrame = prebakeFrame;
+                                    // Only yield 1 idle VR frame once we already have 10+ seconds safely cached ahead
+                                    if (!isInitialBuf && framesAhead >= Mathf.RoundToInt(fps * 10f))
+                                        _bgPrebakeCooldownFrames = 1;
+                                }
+                                else
+                                {
+                                    _pendingPrebakeFrameIndex = -1;
+                                }
                             }
                             else if (isInitialBuf)
                             {
@@ -1794,6 +2117,7 @@ namespace Quest2DTo3D
                     stereoMaterial.SetTexture(MainTexId, _videoRT);
                     stereoMaterial.SetTexture(DepthTexId, smoothed);
                 }
+                _compositionLayer?.MarkContentDirty();
                 _depthEstimator.ReportDeliveredDepthFrame();
             }
             else if (_pendingPrebakeFrameIndex < 0 && !_depthEstimator.IsBusy && _videoRT != null)
@@ -1805,6 +2129,7 @@ namespace Quest2DTo3D
                 if (!lookaheadRunning || (++_liveMissSkipCounter >= 3))
                 {
                     _liveMissSkipCounter = 0;
+                    _depthEstimator.CountInferenceInDisplayFps = true;
                     _depthEstimator.SubmitVideoFrame(_videoRT);
                 }
             }
@@ -1815,6 +2140,7 @@ namespace Quest2DTo3D
             }
 
             int ahead = _depthCache.CountFramesAhead(currentPlayFrame);
+            CachedFramesAhead = ahead;
             if (_browserCacheMode == BrowserFullscreenCacheMode.Media3Playing && _prebakeReachedEnd)
             {
                 BufferStatusText = "Cached (Web)";
@@ -1880,13 +2206,25 @@ namespace Quest2DTo3D
                         if (prebakeFrame >= 0 && prebakeFrame != _lastPrebakeSubmittedFrame)
                         {
                             _prebakeStallTimer = 0f;
-                            _lastPrebakeSubmittedFrame = prebakeFrame;
                             _pendingPrebakeFrameIndex = prebakeFrame;
-                            _depthEstimator.SubmitVideoFrame(_prebakeRT);
-
-                            // Only yield 1 idle VR frame once we already have 10+ seconds safely cached ahead
-                            if (!_isBufferingDepth && framesAhead >= Mathf.RoundToInt(fps * 10f))
-                                _bgPrebakeCooldownFrames = 1;
+                            _pendingPrebakeTimer = 0f;
+                            if (_depthEstimator.SubmitVideoFrame(_prebakeRT))
+                            {
+                                _lastPrebakeSubmittedFrame = prebakeFrame;
+                                // Smooth GPU-share pacing: once safely buffered ahead, yield idle VR frames so
+                                // LiteRT OpenCL never contends with 60 FPS video decode or 72-90 Hz VR rendering!
+                                if (!_isBufferingDepth)
+                                {
+                                    if (framesAhead >= Mathf.RoundToInt(fps * 4f))
+                                        _bgPrebakeCooldownFrames = 2;
+                                    else if (framesAhead >= Mathf.RoundToInt(fps * 1.5f))
+                                        _bgPrebakeCooldownFrames = 1;
+                                }
+                            }
+                            else
+                            {
+                                _pendingPrebakeFrameIndex = -1;
+                            }
                         }
                         else if (_isBufferingDepth)
                         {
@@ -1939,22 +2277,26 @@ namespace Quest2DTo3D
 
                 _lastProcessedFrame = _mainBackend.Frame;
                 int maxGap = ComputeSafeMaxGapFrames(fps);
+                Texture displayTex = _mainBackend.DisplayTexture != null ? _mainBackend.DisplayTexture : _videoRT;
+                _cacheLookupTotal++;
 
                 if (_depthCache.TryBindInterpolatedKeyframes(_lastProcessedFrame, maxGapFrames: maxGap))
                 {
+                    _cacheLookupHits++;
                     _liveMissSkipCounter = 0;
                     ApplyConvergenceMeta(_depthCache.CurrentConvergenceMeta);
-                    // Zero-CPU-loop GPU dual-keyframe interpolation + 960x540 13-tap RGB-guided upsample + micro-relief!
+                    // Zero-CPU-loop GPU dual-keyframe interpolation + 512x288 RGB-guided bilateral upsample + micro-relief!
                     RenderTexture smoothed = _temporalFilter.ProcessInterpolated(
                         _depthCache.KeyframeTexA,
                         _depthCache.KeyframeTexB,
                         _depthCache.CurrentInterpT,
-                        _videoRT);
+                        displayTex);
                     if (stereoMaterial != null)
                     {
-                        stereoMaterial.SetTexture(MainTexId, _videoRT);
+                        stereoMaterial.SetTexture(MainTexId, displayTex);
                         stereoMaterial.SetTexture(DepthTexId, smoothed);
                     }
+                    _compositionLayer?.MarkContentDirty();
                     _depthEstimator.ReportDeliveredDepthFrame();
                 }
                 else if (_pendingPrebakeFrameIndex < 0 && !_depthEstimator.IsBusy)
@@ -1963,7 +2305,7 @@ namespace Quest2DTo3D
                     if (_prebakeReachedEnd || (++_liveMissSkipCounter >= 3))
                     {
                         _liveMissSkipCounter = 0;
-                        _depthEstimator.SubmitVideoFrame(_videoRT);
+                        _depthEstimator.SubmitVideoFrame(displayTex);
                     }
                 }
 
@@ -1973,6 +2315,7 @@ namespace Quest2DTo3D
                 }
 
                 int ahead = _depthCache.CountFramesAhead(_lastProcessedFrame);
+                CachedFramesAhead = ahead;
                 if (_prebakeReachedEnd)
                 {
                     BufferStatusText = "Cached";
@@ -2060,7 +2403,7 @@ namespace Quest2DTo3D
             HandlePairedDepthReady(rawDepthRT, matchedColorRT);
         }
 
-        private void HandlePairedDepthReady(Texture rawDepthTex, Texture matchedColorTex)
+        private void HandlePairedDepthReady(Texture rawDepthTex, Texture matchedColorTex, float[] preSampledGrid16x9 = null, bool skipGpuReadback = false)
         {
             if (_isPreparingVideo || rawDepthTex == null || IsDepthBypassed)
                 return;
@@ -2071,12 +2414,21 @@ namespace Quest2DTo3D
 
             if ((enableAutoConvergence || enableAutoDepthStrength || enableHandheldMotionSmoothing) && _liveConvergenceAnalyzer != null)
             {
-                _liveAnalysisFrameCounter++;
-                // Analyze depth distribution at ~10 Hz (every 6th depth frame at 60 FPS) to avoid Vulkan AsyncGPUReadback pressure
-                if (_liveAnalysisFrameCounter >= 6 && !_liveConvergenceAnalyzer.HasLiveReadbackInFlight)
+                if (preSampledGrid16x9 != null)
                 {
-                    _liveAnalysisFrameCounter = 0;
-                    _liveConvergenceAnalyzer.RequestLiveAnalysis(rawDepthTex, invertDepth, ApplyLiveConvergenceMeta);
+                    // Zero-GPU-readback CPU analysis directly from the locked native RFloat depth buffer (~3 us!)
+                    ConvergenceFrameMeta meta = _liveConvergenceAnalyzer.AnalyzePreSampledGrid16x9(preSampledGrid16x9, invertDepth);
+                    ApplyLiveConvergenceMeta(meta);
+                }
+                else if (!skipGpuReadback)
+                {
+                    _liveAnalysisFrameCounter++;
+                    // Analyze depth distribution at ~10 Hz (every 6th depth frame at 60 FPS) to avoid Vulkan AsyncGPUReadback pressure
+                    if (_liveAnalysisFrameCounter >= 6 && !_liveConvergenceAnalyzer.HasLiveReadbackInFlight)
+                    {
+                        _liveAnalysisFrameCounter = 0;
+                        _liveConvergenceAnalyzer.RequestLiveAnalysis(rawDepthTex, invertDepth, ApplyLiveConvergenceMeta);
+                    }
                 }
             }
 
@@ -2086,6 +2438,31 @@ namespace Quest2DTo3D
                 stereoMaterial.SetTexture(MainTexId, displayRgb);
                 stereoMaterial.SetTexture(DepthTexId, smoothed);
             }
+            _compositionLayer?.MarkContentDirty();
+        }
+
+        private void UpdateDisplayRefreshRateForCurrentState()
+        {
+            float fps = 0f;
+            bool is3DActive = false;
+
+            if (!_isIdleBlackScreen)
+            {
+                is3DActive = !IsDepthBypassed;
+                if (_isBrowserMode)
+                    fps = _browserVideoFps > 1f ? _browserVideoFps : 30f;
+                else if (_isDemoMode)
+                    fps = 60f;
+                else if (_mainBackend != null && _mainBackend.IsPrepared)
+                    fps = _mainBackend.FrameRate;
+            }
+
+            if (Mathf.Abs(fps - _lastRequestedRefreshFps) < 0.25f && is3DActive == _lastRequestedRefresh3D)
+                return;
+
+            _lastRequestedRefreshFps = fps;
+            _lastRequestedRefresh3D = is3DActive;
+            QuestDisplayRefreshRateFeature.Instance?.RequestRefreshRateForVideoFps(fps, is3DActive);
         }
 
         private void ScanLocalVideos()
@@ -2171,9 +2548,10 @@ namespace Quest2DTo3D
                 // Render clean flat black while idle (no stereo warp artifacts on black screen)
                 stereoMaterial.SetFloat(ViewModeId, (float)StereoViewMode.VR_Flat_2D);
             }
+            _compositionLayer?.MarkContentDirty();
 
             _curvedScreen?.SetAspectRatio(16f / 9f);
-            QuestDisplayRefreshRateFeature.Instance?.RequestRefreshRateForVideoFps(0f);
+            UpdateDisplayRefreshRateForCurrentState();
             CurrentSourceName = "";
             BufferStatusText = "";
             OnPlaybackStateChanged?.Invoke();
@@ -2188,10 +2566,24 @@ namespace Quest2DTo3D
                 return;
             }
 
-            if (viewMode == StereoViewMode.VR_Flat_2D)
-                SetViewMode((int)StereoViewMode.VR_Stereo);
+            if (enableDevDebug)
+            {
+                // Dev Debug mode: cycle 3D -> 2D -> Depth -> 3D
+                if (viewMode == StereoViewMode.VR_Stereo)
+                    SetViewMode((int)StereoViewMode.VR_Flat_2D);
+                else if (viewMode == StereoViewMode.VR_Flat_2D)
+                    SetViewMode((int)StereoViewMode.Depth_Debug);
+                else
+                    SetViewMode((int)StereoViewMode.VR_Stereo);
+            }
             else
-                SetViewMode((int)StereoViewMode.VR_Flat_2D);
+            {
+                // Production mode: clean 3D <-> 2D toggle
+                if (viewMode == StereoViewMode.VR_Flat_2D)
+                    SetViewMode((int)StereoViewMode.VR_Stereo);
+                else
+                    SetViewMode((int)StereoViewMode.VR_Flat_2D);
+            }
             OnPlaybackStateChanged?.Invoke();
         }
 
@@ -2266,13 +2658,8 @@ namespace Quest2DTo3D
                 ApplyShaderParameters();
             }
 
-#if UNITY_ANDROID && !UNITY_EDITOR
-            int bw = Mathf.Clamp((browserWidth / 2) * 2, 320, 1280);
-            int bh = Mathf.Clamp((browserHeight / 2) * 2, 180, 720);
-#else
             int bw = Mathf.Clamp((browserWidth / 2) * 2, 320, 1920);
             int bh = Mathf.Clamp((browserHeight / 2) * 2, 180, 1080);
-#endif
             CreateOrResizeVideoRT(bw, bh);
             _curvedScreen?.SetAspectRatio(bw / (float)bh);
 
@@ -2297,6 +2684,8 @@ namespace Quest2DTo3D
             if (stereoMaterial != null)
                 stereoMaterial.SetTexture(MainTexId, _videoRT);
 
+            UpdateDisplayRefreshRateForCurrentState();
+
             CurrentSourceName = "Web: " + (string.IsNullOrWhiteSpace(_browserBackend.PageTitle) ? "Browser" : _browserBackend.PageTitle);
             BufferStatusText = viewMode == StereoViewMode.VR_Flat_2D
                 ? $"2D Web ({_browserBackend.BackendLabel})"
@@ -2317,8 +2706,43 @@ namespace Quest2DTo3D
 
         public void ToggleBrowser3DMode()
         {
+            // Strict fullscreen-only 3D in browser mode: keep flat 2D while browsing pages
+            if (_isBrowserMode && (_browserBackend == null || !_browserBackend.IsFullscreenVideo))
+            {
+                viewMode = StereoViewMode.VR_Flat_2D;
+                ApplyShaderParameters();
+                UpdateDisplayRefreshRateForCurrentState();
+                return;
+            }
+
             _browserManualStereoOverride = true;
-            if (viewMode == StereoViewMode.VR_Flat_2D)
+            if (enableDevDebug)
+            {
+                // Dev Debug mode: cycle 3D -> 2D -> Depth -> 3D while in fullscreen web video
+                if (viewMode == StereoViewMode.VR_Stereo)
+                {
+                    viewMode = StereoViewMode.VR_Flat_2D;
+                    if (_isBrowserMode)
+                        CancelBrowserFullscreenCaching(restoreVideoIfBursted: true);
+                }
+                else if (viewMode == StereoViewMode.VR_Flat_2D)
+                {
+                    viewMode = StereoViewMode.Depth_Debug;
+                    _browserNeedsDepth = true;
+                    if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableLookaheadPrebuffer &&
+                        _browserCacheMode == BrowserFullscreenCacheMode.None)
+                        BeginBrowserFullscreenCaching();
+                }
+                else
+                {
+                    viewMode = StereoViewMode.VR_Stereo;
+                    _browserNeedsDepth = true;
+                    if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableLookaheadPrebuffer &&
+                        _browserCacheMode == BrowserFullscreenCacheMode.None)
+                        BeginBrowserFullscreenCaching();
+                }
+            }
+            else if (viewMode == StereoViewMode.VR_Flat_2D)
             {
                 viewMode = StereoViewMode.VR_Stereo;
                 _browserNeedsDepth = true;
@@ -2332,6 +2756,7 @@ namespace Quest2DTo3D
                     CancelBrowserFullscreenCaching(restoreVideoIfBursted: true);
             }
             ApplyShaderParameters();
+            UpdateDisplayRefreshRateForCurrentState();
         }
 
         private void DeactivateBrowserIfActive()
@@ -2473,9 +2898,36 @@ namespace Quest2DTo3D
             }
         }
 
+        public void SeekLocalMediaSeconds(double targetSeconds)
+        {
+            if (!CanSeekLocalMedia)
+                return;
+
+            double duration = _mainBackend.DurationSeconds;
+            double clamped = Math.Max(0.0, Math.Min(targetSeconds, duration));
+            _mainBackend.SeekToSeconds(clamped);
+
+            _lastProcessedFrame = -1;
+            _pendingSceneCutSnap = true;
+            _temporalFilter?.ResetHistory();
+            _depthEstimator?.ResetPendingInference();
+
+            if (IsPrebufferActive && _prebakeBackend != null && _prebakePrepared)
+            {
+                _depthCache?.Clear();
+                _lastPrebakeSubmittedFrame = -1;
+                _pendingPrebakeFrameIndex = -1;
+                _prebakeReachedEnd = false;
+                _prebakeCatchupSeekCooldown = 0.8f;
+                _prebakeBackend.SeekToSeconds(clamped);
+            }
+        }
+
         public void SetDepthStrength(float value)
         {
             depthStrength = Mathf.Clamp(value, 0.0f, 0.08f);
+            if (!_isRestoringPrefs)
+                UserPreferences.SetDepthStrength(depthStrength);
             if (enableAutoDepthStrength && _hasAutoConvergenceSample)
             {
                 float appliedConv = enableAutoConvergence ? _effectiveConvergence : convergence;
@@ -2490,6 +2942,8 @@ namespace Quest2DTo3D
         public void SetConvergence(float value)
         {
             convergence = Mathf.Clamp01(value);
+            if (!_isRestoringPrefs)
+                UserPreferences.SetConvergence(convergence);
             if (enableAutoConvergence || enableAutoDepthStrength)
             {
                 if (enableAutoDepthStrength && _hasAutoConvergenceSample)
@@ -2516,6 +2970,8 @@ namespace Quest2DTo3D
                 return;
 
             enableAutoConvergence = enabled;
+            if (!_isRestoringPrefs)
+                UserPreferences.SetAutoConvergence(enableAutoConvergence);
             if (enableAutoConvergence)
             {
                 if (_hasAutoConvergenceSample)
@@ -2538,6 +2994,8 @@ namespace Quest2DTo3D
                 return;
 
             enableAutoDepthStrength = enabled;
+            if (!_isRestoringPrefs)
+                UserPreferences.SetAutoDepthStrength(enableAutoDepthStrength);
             if (enableAutoDepthStrength)
             {
                 if (_hasAutoConvergenceSample)
@@ -2567,6 +3025,8 @@ namespace Quest2DTo3D
                 return;
 
             enableHandheldMotionSmoothing = enabled;
+            if (!_isRestoringPrefs)
+                UserPreferences.SetHandheldSmoothing(enableHandheldMotionSmoothing);
             if (_temporalFilter != null)
             {
                 _temporalFilter.EnableHandheldMotionSmoothing = enableHandheldMotionSmoothing;
@@ -2763,9 +3223,10 @@ namespace Quest2DTo3D
 
             // Optical infinity (parallel eyes, zero outward eye divergence) occurs when total screen
             // separation equals viewer IPD (~63 mm) -> per-eye UV shift = 0.5 * IPD / PhysicalArcWidth.
+            // Keep a minimum cinema floor of 0.010 so scaling up the screen doesn't flatten 3D depth.
             float arcWidth = _curvedScreen != null ? _curvedScreen.PhysicalArcWidthMeters : 5.34f;
             float ipdSafePerEyeShift = (0.5f * comfortIpdMeters) / Mathf.Max(1.0f, arcWidth);
-            return Mathf.Min(maxFarParallaxShift, ipdSafePerEyeShift * 1.15f);
+            return Mathf.Clamp(ipdSafePerEyeShift * 1.45f, 0.010f, maxFarParallaxShift);
         }
 
         private float ComputeTargetAutoDepthStrength(float appliedConvergence)
@@ -2785,9 +3246,9 @@ namespace Quest2DTo3D
             float idealFromSpan = targetSpanShift / effectiveSpan;
 
             // 3. Shot-scale & volumetric richness shaping:
-            //    Wide establishing shots reward extra depth; tight close-ups stay sculpted without bulbous distortion
-            float shotScaleFactor = Mathf.Lerp(1.12f, 0.78f, _currentCloseUpScore);
-            float richnessFactor = Mathf.Lerp(0.88f, 1.08f, Mathf.InverseLerp(0.12f, 0.42f, _currentDepthIqr));
+            //    Wide establishing shots reward extra depth; tight close-ups stay sculpted without flattening
+            float shotScaleFactor = Mathf.Lerp(1.15f, 0.88f, _currentCloseUpScore);
+            float richnessFactor = Mathf.Lerp(0.92f, 1.10f, Mathf.InverseLerp(0.12f, 0.42f, _currentDepthIqr));
             float desiredStrength = idealFromSpan * shotScaleFactor * richnessFactor;
 
             // 4. Hard optical & immersion guardrails (independent of aggressive span boosting):
@@ -2801,7 +3262,7 @@ namespace Quest2DTo3D
 
             //    4c. Epipolar horizontal disocclusion / halo-tearing guardrail
             float maxByDisocclusion = maxDisocclusionShift / Mathf.Max(0.18f, _currentMaxHorizontalJump);
-            float cliffAttenuation = Mathf.Lerp(1.0f, 0.76f, _currentDisocclusionRisk);
+            float cliffAttenuation = Mathf.Lerp(1.0f, 0.86f, _currentDisocclusionRisk);
 
             //    4d. Left/Right screen-edge stereo window-violation guardrail
             float edgePopOut = Mathf.Max(0f, _currentSideBorderNear - appliedConvergence);
@@ -2811,7 +3272,7 @@ namespace Quest2DTo3D
 
             //    4e. Handheld / rapid camera motion comfort attenuation
             float motionLevel = enableHandheldMotionSmoothing ? _smoothedCameraMotion : Mathf.Clamp01(_targetCameraMotion);
-            float motionAttenuation = Mathf.Lerp(1.0f, 0.72f, motionLevel);
+            float motionAttenuation = Mathf.Lerp(1.0f, 0.84f, motionLevel);
 
             float immersionCeiling = Mathf.Min(maxByFar, Mathf.Min(maxByNear, Mathf.Min(maxByDisocclusion, maxByBorder)));
             float boundedStrength = Mathf.Min(desiredStrength * cliffAttenuation, immersionCeiling) * motionAttenuation;
@@ -2868,11 +3329,15 @@ namespace Quest2DTo3D
         public void SetScreenCurvature(float curvature)
         {
             _curvedScreen?.SetCurvature(curvature);
+            if (!_isRestoringPrefs && _curvedScreen != null)
+                UserPreferences.SetScreenCurvature(_curvedScreen.Curvature);
         }
 
         public void ToggleScreenFlatCurved()
         {
             _curvedScreen?.ToggleFlatCurved();
+            if (!_isRestoringPrefs && _curvedScreen != null)
+                UserPreferences.SetScreenCurvature(_curvedScreen.Curvature);
         }
 
         public void SetScreenDistance(float distanceMeters)
@@ -2881,6 +3346,8 @@ namespace Quest2DTo3D
                 return;
             Transform head = Camera.main != null ? Camera.main.transform : null;
             _curvedScreen.SetDistance(distanceMeters, head);
+            if (!_isRestoringPrefs)
+                UserPreferences.SetScreenDistance(_curvedScreen.CurrentDistance);
         }
 
         public void SetScreenScale(float scale)
@@ -2889,6 +3356,8 @@ namespace Quest2DTo3D
                 return;
             Transform head = Camera.main != null ? Camera.main.transform : null;
             _curvedScreen.SetScale(scale, head);
+            if (!_isRestoringPrefs)
+                UserPreferences.SetScreenScale(_curvedScreen.CurrentScale);
         }
 
         private void HandleScreenScaleChanged(float newScale)
@@ -2896,11 +3365,27 @@ namespace Quest2DTo3D
             OnScreenScaleChanged?.Invoke(newScale);
         }
 
+        private void HandleScreenLayoutCommitted(float newDistance, float newScale)
+        {
+            if (!_isRestoringPrefs)
+            {
+                UserPreferences.SetScreenDistance(newDistance);
+                UserPreferences.SetScreenScale(newScale);
+            }
+        }
+
         public void RecenterScreen()
         {
             Transform head = Camera.main != null ? Camera.main.transform : null;
             if (_curvedScreen != null)
+            {
                 _curvedScreen.RecenterInFrontOfHead(head);
+                if (!_isRestoringPrefs)
+                {
+                    UserPreferences.SetScreenDistance(_curvedScreen.CurrentDistance);
+                    UserPreferences.SetScreenScale(_curvedScreen.CurrentScale);
+                }
+            }
             if (head != null)
                 OnRecenterRequested?.Invoke(head);
         }
@@ -2908,6 +3393,11 @@ namespace Quest2DTo3D
         public void SetViewMode(int modeIndex)
         {
             viewMode = (StereoViewMode)Mathf.Clamp(modeIndex, 0, 6);
+            if (!_isRestoringPrefs && !_isBrowserMode &&
+                (viewMode == StereoViewMode.VR_Stereo || viewMode == StereoViewMode.VR_Flat_2D))
+            {
+                UserPreferences.SetPrefer3D(viewMode != StereoViewMode.VR_Flat_2D);
+            }
             if (_isBrowserMode)
             {
                 if (IsDepthBypassed)
@@ -2925,12 +3415,16 @@ namespace Quest2DTo3D
                 }
             }
             ApplyShaderParameters();
+            UpdateDisplayRefreshRateForCurrentState();
         }
 
         public void SetModelPreset(int presetIndex)
         {
+            DepthModelPreset target = (DepthModelPreset)Mathf.Clamp(presetIndex, 0, 2);
+            _preferredHighResPreset = target;
+            _browserUsingLowResFallback = false;
             _temporalFilter.ResetHistory();
-            _depthEstimator.SwitchModel((DepthModelPreset)Mathf.Clamp(presetIndex, 0, 2));
+            _depthEstimator.SwitchModel(target);
 
             if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo &&
                 enableLookaheadPrebuffer && !IsDepthBypassed)
@@ -2989,8 +3483,13 @@ namespace Quest2DTo3D
         public void ApplyShaderParameters()
         {
             bool depthActive = !IsDepthBypassed;
-            _mainBackend?.SetPairedDepthEnabled(depthActive);
-            _browserBackend?.SetPairedDepthEnabled(depthActive);
+            // When local lookahead pre-buffering is active, disable main-player paired LiteRT so _mainBackend
+            // has ZERO OpenCL GPU contention while playing 30/60 FPS video!
+            _mainBackend?.SetPairedDepthEnabled(depthActive && !IsPrebufferActive);
+            // In browser mode, only enable live paired depth in fullscreen when NOT using lookahead caching
+            bool browserLivePaired = depthActive && _isBrowserMode && _browserBackend != null &&
+                                     _browserBackend.IsFullscreenVideo && !IsBrowserCacheWriteActive;
+            _browserBackend?.SetPairedDepthEnabled(browserLivePaired);
 
             if (_depthCache != null)
                 _depthCache.InvertDepthForAnalysis = invertDepth;
@@ -3010,6 +3509,7 @@ namespace Quest2DTo3D
             stereoMaterial.SetFloat(ViewModeId, (float)viewMode);
             stereoMaterial.SetFloat(InvertDepthId, invertDepth ? 1.0f : 0.0f);
             stereoMaterial.SetFloat(SharpnessId, Mathf.Clamp01(screenSharpness));
+            _compositionLayer?.MarkContentDirty();
         }
     }
 }

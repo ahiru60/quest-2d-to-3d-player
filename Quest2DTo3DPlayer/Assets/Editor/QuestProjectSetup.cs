@@ -100,6 +100,36 @@ namespace Quest2DTo3D.Editor
             PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLES3 });
             PlayerSettings.Android.forceSDCardPermission = true;
             PlayerSettings.allowUnsafeCode = true;
+
+            EnsureAlwaysIncludedShader("Quest2DTo3D/UnderlayPunchHole");
+        }
+
+        private static void EnsureAlwaysIncludedShader(string shaderName)
+        {
+            Shader shader = Shader.Find(shaderName);
+            if (shader == null)
+                return;
+
+            var graphicsSettings = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>("ProjectSettings/GraphicsSettings.asset");
+            if (graphicsSettings == null)
+                return;
+
+            var so = new SerializedObject(graphicsSettings);
+            var prop = so.FindProperty("m_AlwaysIncludedShaders");
+            if (prop == null || !prop.isArray)
+                return;
+
+            for (int i = 0; i < prop.arraySize; i++)
+            {
+                if (prop.GetArrayElementAtIndex(i).objectReferenceValue == shader)
+                    return;
+            }
+
+            int newIdx = prop.arraySize;
+            prop.InsertArrayElementAtIndex(newIdx);
+            prop.GetArrayElementAtIndex(newIdx).objectReferenceValue = shader;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssets();
         }
 
         public static void ConfigureAndroidOpenXR()
@@ -176,6 +206,22 @@ namespace Quest2DTo3D.Editor
                 {
                     refreshFeature.enabled = true;
                     EditorUtility.SetDirty(refreshFeature);
+                }
+
+                // Enable Native OpenXR Composition Layers (Quad/Cylinder Underlay) + Meta Quest Hardware SuperSampling & Sharpening
+#if XR_COMPOSITION_LAYERS
+                var compLayersFeature = openXrAndroid.GetFeature<UnityEngine.XR.OpenXR.Features.CompositionLayers.OpenXRCompositionLayersFeature>();
+                if (compLayersFeature != null)
+                {
+                    compLayersFeature.enabled = true;
+                    EditorUtility.SetDirty(compLayersFeature);
+                }
+#endif
+                var layerSettingsFeature = openXrAndroid.GetFeature<QuestCompositionLayerSettingsFeature>();
+                if (layerSettingsFeature != null)
+                {
+                    layerSettingsFeature.enabled = true;
+                    EditorUtility.SetDirty(layerSettingsFeature);
                 }
 
                 var touchPlus = openXrAndroid.GetFeature<MetaQuestTouchPlusControllerProfile>();
@@ -381,7 +427,7 @@ namespace Quest2DTo3D.Editor
             if (m160x96 != null) so.FindProperty("midas160x96Model").objectReferenceValue = m160x96;
             if (m224x128 != null) so.FindProperty("midas224x128Model").objectReferenceValue = m224x128;
             so.FindProperty("backendMode").enumValueIndex = (int)DepthBackendMode.NativeLiteRT_WithFallback;
-            so.FindProperty("activePreset").enumValueIndex = (int)DepthModelPreset.MiDaS160x96_Turbo;
+            so.FindProperty("activePreset").enumValueIndex = (int)DepthModelPreset.MiDaS224x128_Balanced;
             so.ApplyModifiedPropertiesWithoutUndo();
         }
 

@@ -142,14 +142,14 @@ namespace Quest2DTo3D
             Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
             if (!_isAttachedToDock && _toolbarCanvasGo != null)
             {
-                _toolbarCanvasGo.transform.position = head.position + flatFwd * 2.02f + Vector3.up * -0.22f;
-                _toolbarCanvasGo.transform.rotation = yawRot * Quaternion.Euler(8f, 0f, 0f);
+                _toolbarCanvasGo.transform.position = head.position + flatFwd * 1.05f + Vector3.up * -0.14f;
+                _toolbarCanvasGo.transform.rotation = yawRot * Quaternion.Euler(10f, 0f, 0f);
             }
             if (includeKeyboard && _keyboardCanvasGo != null)
             {
-                // Float keyboard comfortably in front of the user, clear of the Cinema Dock & attached Browser Bar
-                _keyboardCanvasGo.transform.position = head.position + flatFwd * 1.62f + Vector3.up * -0.18f;
-                _keyboardCanvasGo.transform.rotation = yawRot * Quaternion.Euler(18f, 0f, 0f);
+                // Float keyboard comfortably within close arm's reach, clear of the Cinema Dock & attached Browser Bar
+                _keyboardCanvasGo.transform.position = head.position + flatFwd * 0.92f + Vector3.up * -0.16f;
+                _keyboardCanvasGo.transform.rotation = yawRot * Quaternion.Euler(16f, 0f, 0f);
             }
         }
 
@@ -486,9 +486,16 @@ namespace Quest2DTo3D
             else
             {
                 _toolbarCanvasGo.transform.SetParent(transform, false);
-                _toolbarCanvasGo.transform.position = new Vector3(0f, 1.02f, 2.05f);
-                _toolbarCanvasGo.transform.rotation = Quaternion.Euler(14f, 0f, 0f);
-                _toolbarCanvasGo.transform.localScale = Vector3.one * 0.00158f;
+                _toolbarCanvasGo.transform.localScale = Vector3.one * 0.00095f;
+                if (worldCamera != null)
+                {
+                    PositionPanelsInFrontOfHead(worldCamera.transform, includeKeyboard: false);
+                }
+                else
+                {
+                    _toolbarCanvasGo.transform.position = new Vector3(0f, 1.18f, 1.05f);
+                    _toolbarCanvasGo.transform.rotation = Quaternion.Euler(14f, 0f, 0f);
+                }
 
                 var canvas = _toolbarCanvasGo.AddComponent<Canvas>();
                 canvas.renderMode = RenderMode.WorldSpace;
@@ -613,9 +620,16 @@ namespace Quest2DTo3D
 
             _keyboardCanvasGo = new GameObject("BrowserVRKeyboard_Canvas");
             _keyboardCanvasGo.transform.SetParent(transform, false);
-            _keyboardCanvasGo.transform.position = new Vector3(0f, 0.84f, 1.90f);
-            _keyboardCanvasGo.transform.rotation = Quaternion.Euler(22f, 0f, 0f);
-            _keyboardCanvasGo.transform.localScale = Vector3.one * 0.00162f;
+            _keyboardCanvasGo.transform.localScale = Vector3.one * 0.00092f;
+            if (worldCamera != null)
+            {
+                PositionPanelsInFrontOfHead(worldCamera.transform, includeKeyboard: true);
+            }
+            else
+            {
+                _keyboardCanvasGo.transform.position = new Vector3(0f, 1.17f, 0.92f);
+                _keyboardCanvasGo.transform.rotation = Quaternion.Euler(16f, 0f, 0f);
+            }
 
             var canvas = _keyboardCanvasGo.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.WorldSpace;

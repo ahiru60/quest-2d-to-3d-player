@@ -164,11 +164,16 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 half3 n2 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv2));
                 half2 detailXY = n1.xy * 0.60h + n2.xy * 0.40h;
 
-                // Branch-skip high-frequency micro-ripple tap beyond 48m (reduces distance shimmer & saves texture fetch!)
+                // Branch-skip high-frequency micro-ripple tap beyond 28m on mobile / 48m on PC
+                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                    const float microRippleMaxDist = 28.0;
+                #else
+                    const float microRippleMaxDist = 48.0;
+                #endif
                 UNITY_BRANCH
-                if (camDist < 48.0)
+                if (camDist < microRippleMaxDist)
                 {
-                    half microFade = (half)(1.0 - smoothstep(14.0, 48.0, camDist));
+                    half microFade = (half)(1.0 - smoothstep(12.0, microRippleMaxDist, camDist));
                     float2 uv3 = posWS.xz * 0.340 + float2(t * 0.012, -t * 0.052);
                     half3 n3 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv3));
                     detailXY += n3.xy * (0.22h * microFade);
@@ -185,9 +190,8 @@ Shader "Quest2DTo3D/BeachOceanWater"
 
                 // Beer-Lambert coastal depth absorption
                 half depthFactor = (half)(1.0 - exp(-distFromShore * 0.075));
-                half3 waterBody = lerp((half3)_ShallowColor.rgb, (half3)_DeepColor.rgb, pow(depthFactor, 0.8h));
+                half3 waterBody = lerp((half3)_ShallowColor.rgb, (half3)_DeepColor.rgb, sqrt(depthFactor) * 0.35h + depthFactor * 0.65h);
 
-                Light mainLight = GetMainLight();
                 float3 sunDirF = normalize(_SunDir.xyz);
                 float3 moonDirF = normalize(_MoonDir.xyz);
                 half3 sunDir = (half3)sunDirF;
@@ -241,8 +245,12 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 if (sunVis > 0.001)
                 {
                     float rSunCos = saturate(dot(reflDir, sunDirF));
+                    float rSun2 = rSunCos * rSunCos;
+                    float rSun4 = rSun2 * rSun2;
+                    float rSun8 = rSun4 * rSun4;
+                    float rSun16 = rSun8 * rSun8;
                     float3 sunReflTint = lerp(float3(1.0, 0.42, 0.14), float3(1.0, 0.94, 0.82), smoothstep(-0.02, 0.30, sunElev));
-                    float sunGlowRefl = (pow(rSunCos, 5.0) * (0.28 + 0.65 * sunsetBell) + pow(rSunCos, 32.0) * 0.45) * sunVis;
+                    float sunGlowRefl = ((rSun4 * rSunCos) * (0.28 + 0.65 * sunsetBell) + (rSun16 * rSun16) * 0.45) * sunVis;
                     skyReflF += sunReflTint * sunGlowRefl;
                 }
 
@@ -250,15 +258,21 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 if (moonVis > 0.001)
                 {
                     float rMoonCos = saturate(dot(reflDir, moonDirF));
-                    float moonHaloRefl = (pow(rMoonCos, 8.0) * 0.20 + pow(rMoonCos, 48.0) * 0.48) * moonVis;
+                    float rMoon2 = rMoonCos * rMoonCos;
+                    float rMoon4 = rMoon2 * rMoon2;
+                    float rMoon8 = rMoon4 * rMoon4;
+                    float rMoon16 = rMoon8 * rMoon8;
+                    float moonHaloRefl = (rMoon8 * 0.20 + (rMoon16 * rMoon16 * rMoon16) * 0.48) * moonVis;
                     skyReflF += float3(0.38, 0.56, 0.90) * moonHaloRefl;
                 }
 
                 half3 skyRefl = (half3)(skyReflF * _ReflectionStrength);
 
-                // Physical Schlick Fresnel (F0 = 0.02 for water)
+                // Physical Schlick Fresnel (F0 = 0.02 for water, fast algebraic 5th power)
                 half ndv = saturate(dot(normalWS, viewDir));
-                half fresnel = 0.02h + 0.98h * pow(1.0h - ndv, 4.6h);
+                half om = 1.0h - ndv;
+                half om2 = om * om;
+                half fresnel = 0.02h + 0.98h * (om2 * om2 * om);
                 half3 col = lerp(waterBody, skyRefl, saturate(fresnel * 0.90h + 0.05h));
 
                 // Dedicated Sun & Moon crisp wavelet glitter paths with Geometric Specular Anti-Aliasing
@@ -319,7 +333,9 @@ Shader "Quest2DTo3D/BeachOceanWater"
                         {
                             half3 sHalf = normalize(sDir + viewDir);
                             half sNdh = saturate(dot(normalWS, sHalf));
-                            half sSpec = pow(sNdh, 56.0h) * 0.95h + pow(sNdh, 12.0h) * 0.24h;
+                            half sTightExp = (half)lerp(56.0, 14.0, specRoughAA);
+                            half sTightGain = (half)lerp(0.95, 0.34, specRoughAA);
+                            half sSpec = pow(sNdh, sTightExp) * sTightGain + pow(sNdh, 12.0h) * 0.24h;
                             half sDiff = saturate(dot(normalWS, sDir)) * 0.16h;
                             col += (half3)_CinemaScreenLightColor.rgb * (sSpec + sDiff) * atten;
                         }
@@ -345,6 +361,7 @@ Shader "Quest2DTo3D/BeachOceanWater"
                         shoreWash * smoothstep(0.32h, 0.84h, lacyFoam + shoreWash * 0.22h) * 0.68h +
                         (surfLine1 * 0.58h + surfLine2 * 0.42h) * smoothstep(0.36h, 0.84h, lacyFoam));
 
+                    Light mainLight = GetMainLight();
                     half3 shCol = (half3)SampleSH((float3)normalWS);
                     half3 rawFoamLit = (half3)_FoamColor.rgb * lerp(shCol * 0.78h, (half3)mainLight.color * 0.74h + shCol * 0.34h, saturate(dot(normalWS, activeCelestialDir) * 0.5h + 0.55h));
                     half3 foamLit = rawFoamLit / (1.0h + rawFoamLit * 0.38h);

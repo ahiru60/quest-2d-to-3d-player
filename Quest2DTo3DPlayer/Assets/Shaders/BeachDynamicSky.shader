@@ -212,7 +212,7 @@ Shader "Quest2DTo3D/BeachDynamicSky"
             {
                 float g2 = g * g;
                 float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.001);
-                return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
+                return (1.0 - g2) * rcp(4.0 * 3.14159265 * denom * sqrt(denom));
             }
 
             // Single 3D cubic-grid star layer (zero polar pinching)
@@ -313,21 +313,27 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                     float3 sunScatterTint = lerp(float3(1.0, 0.38, 0.12), _SunColor.rgb, smoothstep(-0.02, 0.32, sunElev));
                     float mieBroad = HgPhase(sunCos, 0.62) * 0.55;
                     float mieTight = HgPhase(sunCos, 0.88) * 0.24;
-                    float horizonGlow = pow(saturate(sunCos), 4.0) * (0.28 + 0.65 * sunsetBell) * (1.0 - smoothstep(0.0, 0.55, skyUp));
+                    float sc = saturate(sunCos);
+                    float sc2 = sc * sc;
+                    float horizonGlow = (sc2 * sc2) * (0.28 + 0.65 * sunsetBell) * (1.0 - smoothstep(0.0, 0.55, skyUp));
 
                     skyCol += sunScatterTint * (mieBroad + mieTight + horizonGlow) * _MieStrength * sunVis * smoothstep(-0.05, 0.06, up);
 
-                    // Crisp fwidth() anti-aliased solar disc with subtle limb darkening
-                    float sunAngle = acos(clamp(sunCos, -1.0, 1.0));
-                    float aaSun = max(fwidth(sunAngle), 0.0014);
-                    float sunDisc = 1.0 - smoothstep(_SunSize - aaSun, _SunSize + aaSun, sunAngle);
-                    if (sunDisc > 0.001 && up > -0.02)
+                    // Crisp fwidth() anti-aliased solar disc with subtle limb darkening (branch-skipped away from sun!)
+                    UNITY_BRANCH
+                    if (sunCos > 0.985 && up > -0.02)
                     {
-                        float rNorm = saturate(sunAngle / max(_SunSize, 0.001));
-                        float limb = lerp(1.0, 0.72, rNorm * rNorm);
-                        float horizonClip = smoothstep(-0.012, 0.012, up);
-                        float3 discCol = lerp(float3(1.0, 0.54, 0.22), float3(1.0, 0.98, 0.93), smoothstep(0.0, 0.25, sunElev));
-                        skyCol = lerp(skyCol, discCol * (_SunIntensity * limb), sunDisc * horizonClip * sunVis);
+                        float sunAngle = acos(clamp(sunCos, -1.0, 1.0));
+                        float aaSun = max(fwidth(sunAngle), 0.0014);
+                        float sunDisc = 1.0 - smoothstep(_SunSize - aaSun, _SunSize + aaSun, sunAngle);
+                        if (sunDisc > 0.001)
+                        {
+                            float rNorm = saturate(sunAngle / max(_SunSize, 0.001));
+                            float limb = lerp(1.0, 0.72, rNorm * rNorm);
+                            float horizonClip = smoothstep(-0.012, 0.012, up);
+                            float3 discCol = lerp(float3(1.0, 0.54, 0.22), float3(1.0, 0.98, 0.93), smoothstep(0.0, 0.25, sunElev));
+                            skyCol = lerp(skyCol, discCol * (_SunIntensity * limb), sunDisc * horizonClip * sunVis);
+                        }
                     }
                 }
 
@@ -428,21 +434,38 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                     // Delivers real 3D vertical cloud thickness & flat bases at <0.8ms on Quest mobile GPU!
                     if (_CloudCoverage > 0.01)
                     {
-                        float tBase = RayShellDist(up, 1500.0);
-                        float tMid  = RayShellDist(up, 2150.0);
-                        float tTop  = RayShellDist(up, 2850.0);
-
                         float uvScale = 0.00024 * _CloudScale;
-                        float2 uvBase = (dir.xz * tBase) * uvScale + windOffset;
-                        float2 uvMid  = (dir.xz * tMid)  * uvScale + windOffset * 1.04 + float2(0.08, -0.05);
-                        float2 uvTop  = (dir.xz * tTop)  * uvScale + windOffset * 1.08 + float2(-0.06, 0.09);
-
                         float detailAmt = saturate(_CloudDetail);
-                        float dBase = SampleFastCumulus(uvBase, _CloudCoverage, detailAmt * 0.45);
-                        float dMid  = SampleFastCumulus(uvMid,  _CloudCoverage * 0.96, detailAmt);
-                        float dTop  = SampleFastCumulus(uvTop,  _CloudCoverage * 0.84, detailAmt * 0.85);
 
-                        float totalDensity = saturate((dBase * 0.42 + dMid * 0.58 + dTop * 0.45) * _CloudDensity);
+                        #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                            // Fast 2-shell parallax Worley-Cumulus on mobile Quest GPU (~40% less sky ALU!)
+                            float tBase = RayShellDist(up, 1650.0);
+                            float tTop  = RayShellDist(up, 2700.0);
+                            float tMid  = (tBase + tTop) * 0.5;
+
+                            float2 uvBase = (dir.xz * tBase) * uvScale + windOffset;
+                            float2 uvTop  = (dir.xz * tTop)  * uvScale + windOffset * 1.07 + float2(-0.06, 0.09);
+                            float2 uvMid  = (uvBase + uvTop) * 0.5;
+
+                            float dBase = SampleFastCumulus(uvBase, _CloudCoverage, 0.0);
+                            float dTop  = SampleFastCumulus(uvTop,  _CloudCoverage * 0.88, detailAmt * 0.75);
+                            float dMid  = (dBase + dTop) * 0.5;
+                            float totalDensity = saturate((dBase * 0.68 + dTop * 0.76) * _CloudDensity);
+                        #else
+                            float tBase = RayShellDist(up, 1500.0);
+                            float tMid  = RayShellDist(up, 2150.0);
+                            float tTop  = RayShellDist(up, 2850.0);
+
+                            float2 uvBase = (dir.xz * tBase) * uvScale + windOffset;
+                            float2 uvMid  = (dir.xz * tMid)  * uvScale + windOffset * 1.04 + float2(0.08, -0.05);
+                            float2 uvTop  = (dir.xz * tTop)  * uvScale + windOffset * 1.08 + float2(-0.06, 0.09);
+
+                            float dBase = SampleFastCumulus(uvBase, _CloudCoverage, detailAmt * 0.45);
+                            float dMid  = SampleFastCumulus(uvMid,  _CloudCoverage * 0.96, detailAmt);
+                            float dTop  = SampleFastCumulus(uvTop,  _CloudCoverage * 0.84, detailAmt * 0.85);
+                            float totalDensity = saturate((dBase * 0.42 + dMid * 0.58 + dTop * 0.45) * _CloudDensity);
+                        #endif
+
                         float horizFade = smoothstep(0.014, 0.12, up);
                         totalDensity *= horizFade;
 

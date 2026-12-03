@@ -256,7 +256,13 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 half ndv = saturate(dot(nWS, vDir));
 
                 half specPower = lerp(24.0h, 8.0h, roughness);
-                half specScalar = pow(ndh, specPower) * (1.0h - roughness) * lerp(0.45h, 0.14h, mossMask);
+                // Geometric Specular Anti-Aliasing (Toksvig / screen-space normal variance) prevents distant cliff sparkle
+                float3 nDdx = ddx((float3)nWS);
+                float3 nDdy = ddy((float3)nWS);
+                float rockNormVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 8.0 + smoothstep(45.0, 160.0, camDist) * 0.45);
+                half aaSpecPower = lerp(specPower, 6.0h, (half)rockNormVar);
+                half aaSpecDamp = lerp(1.0h, 0.35h, (half)rockNormVar);
+                half specScalar = pow(ndh, aaSpecPower) * (1.0h - roughness) * lerp(0.45h, 0.14h, mossMask) * aaSpecDamp;
                 half3 specular = (half3)mainLight.color * (specScalar * (half)mainLight.shadowAttenuation);
                 half3 diffuse = albedo * ((half3)mainLight.color * wrapNdl * shadowAtten);
 

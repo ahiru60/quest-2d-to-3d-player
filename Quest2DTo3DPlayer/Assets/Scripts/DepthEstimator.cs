@@ -46,11 +46,19 @@ namespace Quest2DTo3D
         [SerializeField] private string litertMidas224x128Path = "Models/LiteRT/midas_224x128_fp16.tflite";
 
         [Header("Quest Real-Time Pacing")]
-        [SerializeField] private DepthModelPreset activePreset = DepthModelPreset.MiDaS160x96_Turbo;
+        [SerializeField] private DepthModelPreset activePreset = DepthModelPreset.MiDaS224x128_Balanced;
         [SerializeField] private BackendType backendType = BackendType.GPUCompute;
 
         public RenderTexture RawDepthTexture => _rawDepthRT;
         public DepthModelPreset ActivePreset => activePreset;
+        public int ModelInputWidth => _currentWidth;
+        public int ModelInputHeight => _currentHeight;
+        public string ActivePresetDisplayName => activePreset switch
+        {
+            DepthModelPreset.MiDaS128x64_Ultra => "MiDaS v2.1 Small 128x64 (Ultra)",
+            DepthModelPreset.MiDaS160x96_Turbo => "MiDaS v2.1 Small 160x96 (Turbo)",
+            _ => "MiDaS v2.1 Small 224x128 (Balanced)"
+        };
         public bool IsUsingNativeLiteRT => _nativeLiteRT != null && _nativeLiteRT.IsInitialized;
         public bool HasLoadedModel => _worker != null || IsUsingNativeLiteRT;
         public bool IsBusy => _isChunkedInferenceActive;
@@ -59,18 +67,22 @@ namespace Quest2DTo3D
         public float DepthFps { get; private set; }
         public float AverageInferenceMs => IsUsingNativeLiteRT ? _nativeLiteRT.AverageInferenceMs : _sentisAvgMs;
         public float EstimatedMaxDepthHz => IsUsingNativeLiteRT ? _nativeLiteRT.EstimatedThroughputHz : DepthFps;
-        public string ActiveBackendLabel
+        public string ActiveBackendLabel => _cachedBackendLabel;
+
+        private string _cachedBackendLabel = "Initializing";
+
+        private void RefreshCachedBackendLabel()
         {
-            get
+            if (IsUsingNativeLiteRT)
             {
-                if (IsUsingNativeLiteRT)
-                {
-                    float ms = _nativeLiteRT.AverageInferenceMs;
-                    return ms > 0.1f
-                        ? $"{_nativeLiteRT.BackendLabel} {ms:F1}ms"
-                        : _nativeLiteRT.BackendLabel;
-                }
-                return IsPrebaking ? "PreBake" : $"Sentis {_targetFramesPerInference}f";
+                float ms = _nativeLiteRT.AverageInferenceMs;
+                _cachedBackendLabel = ms > 0.1f
+                    ? $"{_nativeLiteRT.BackendLabel} {ms:F1}ms"
+                    : _nativeLiteRT.BackendLabel;
+            }
+            else
+            {
+                _cachedBackendLabel = IsPrebaking ? "PreBake" : $"Sentis {_targetFramesPerInference}f";
             }
         }
 
@@ -101,8 +113,8 @@ namespace Quest2DTo3D
         private int _displayedRingSlot = -1;
         private int _pendingNativeSlot = -1;
 
-        private int _currentWidth = 160;
-        private int _currentHeight = 96;
+        private int _currentWidth = 224;
+        private int _currentHeight = 128;
 
         // Target VR frames to spread a single Sentis inference across (1 = zero-lag single-frame dispatch)
         private int _minFramesPerInference = 1;
@@ -223,6 +235,7 @@ namespace Quest2DTo3D
                 _nativeLiteRT = new NativeLiteRTDepthBackend();
                 if (_nativeLiteRT.TryInitialize(litertPath, _currentWidth, _currentHeight))
                 {
+                    RefreshCachedBackendLabel();
                     Debug.Log($"[DepthEstimator] Using {_nativeLiteRT.BackendLabel} for {preset} ({_currentWidth}x{_currentHeight}).");
                     return;
                 }
@@ -243,6 +256,7 @@ namespace Quest2DTo3D
                 Model runtimeModel = ModelLoader.Load(selectedAsset);
                 _worker = new Worker(runtimeModel, backendType);
                 _inputTensor = new Tensor<float>(new TensorShape(1, 3, _currentHeight, _currentWidth));
+                RefreshCachedBackendLabel();
                 Debug.Log($"[DepthEstimator] Loaded {preset} ({_currentWidth}x{_currentHeight} FP16 .sentis, target {_targetFramesPerInference}f/inf) on {backendType}.");
             }
             catch (Exception ex)
@@ -255,24 +269,25 @@ namespace Quest2DTo3D
         /// <summary>
         /// Submits a video/demo frame for real-time depth inference (used when native paired depth
         /// was not already attached by UniversalMedia3VideoPlayer / QuestInAppBrowser).
+        /// Returns true if the frame was accepted for inference, false if skipped/busy.
         /// </summary>
-        public void SubmitVideoFrame(Texture sourceRgbTexture)
+        public bool SubmitVideoFrame(Texture sourceRgbTexture)
         {
             if (sourceRgbTexture == null || _rawDepthRT == null)
-                return;
+                return false;
 
             if (!HasLoadedModel)
             {
                 Graphics.Blit(sourceRgbTexture, _rawDepthRT);
                 OnDepthFrameReady?.Invoke(_rawDepthRT, null);
-                return;
+                return true;
             }
 
-            // Native LiteRT async path for non-paired Unity RenderTextures (e.g. Demo mode)
+            // Native LiteRT async path for non-paired Unity RenderTextures (e.g. Demo mode / Lookahead prebake)
             if (IsUsingNativeLiteRT)
             {
                 if (_nativeLiteRT.IsReadbackInFlight)
-                    return;
+                    return false;
 
                 EnsureColorRing(sourceRgbTexture.width, sourceRgbTexture.height);
                 int slot = AcquireNextWriteSlot();
@@ -280,13 +295,14 @@ namespace Quest2DTo3D
                 if (_nativeLiteRT.SubmitFrameAsync(slot, _colorRing[slot]))
                 {
                     _pendingNativeSlot = slot;
+                    return true;
                 }
-                return;
+                return false;
             }
 
             // Unity Inference Engine path: drop submission only while a chunked inference is still running
             if (_isChunkedInferenceActive)
-                return;
+                return false;
 
             try
             {
@@ -322,12 +338,14 @@ namespace Quest2DTo3D
                     // Run 1st compute slice immediately (no wasted 1-frame deferral!)
                     StepChunkedInference();
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[DepthEstimator] Inference error: {ex.Message}");
                 ResetPendingInference();
                 _targetFramesPerInference = Mathf.Min(_maxFramesPerInference, _targetFramesPerInference + 1);
+                return false;
             }
         }
 
@@ -353,7 +371,8 @@ namespace Quest2DTo3D
                     RenderTexture matchedColor = (completedSlot >= 0 && completedSlot < RingBufferSlots)
                         ? _colorRing[completedSlot]
                         : null;
-                    _depthFramesCompleted++;
+                    if (CountInferenceInDisplayFps)
+                        _depthFramesCompleted++;
                     OnDepthFrameReady?.Invoke(_rawDepthRT, matchedColor);
                 }
             }
@@ -393,6 +412,7 @@ namespace Quest2DTo3D
                 DepthFps = _depthFramesCompleted / _depthFpsTimer;
                 _depthFramesCompleted = 0;
                 _depthFpsTimer = 0f;
+                RefreshCachedBackendLabel();
             }
         }
 

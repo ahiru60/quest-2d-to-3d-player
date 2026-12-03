@@ -60,7 +60,7 @@ namespace Quest2DTo3D
     public class MovableHudPanel : MonoBehaviour
     {
         [Header("Movable HUD Settings")]
-        [SerializeField] private float minDistance = 0.95f;
+        [SerializeField] private float minDistance = 0.50f;
         [SerializeField] private float maxDistance = 4.20f;
         [SerializeField] private float pitchTiltDegrees = 14f;
         [SerializeField] private float smoothTime = 0.045f;
@@ -77,8 +77,8 @@ namespace Quest2DTo3D
         private Quaternion _grabAimOffset = Quaternion.identity;
         private Vector3 _currentAim = Vector3.forward;
         private Vector3 _targetAim = Vector3.forward;
-        private float _currentDistance = 2.12f;
-        private float _targetDistance = 2.12f;
+        private float _currentDistance = 1.05f;
+        private float _targetDistance = 1.05f;
         private float _grabLastHandDepth;
 
         private void Awake()

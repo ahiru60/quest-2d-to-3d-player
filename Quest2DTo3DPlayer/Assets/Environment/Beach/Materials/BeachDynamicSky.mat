@@ -29,14 +29,14 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _AtmosphereThickness: 1.05
-    - _CirrusCoverage: 0.35
-    - _CloudCoverage: 0.48
-    - _CloudDensity: 1.05
+    - _AtmosphereThickness: 0.75
+    - _CirrusCoverage: 0.48
+    - _CloudCoverage: 0.367
+    - _CloudDensity: 0.92
     - _CloudDetail: 1
     - _CloudScale: 0.85
     - _CloudSpeed: 0.022
-    - _Exposure: 1.0514457
+    - _Exposure: 0.81
     - _MieStrength: 0.85
     - _MilkyWayIntensity: 0.6
     - _MoonIntensity: 1.45
