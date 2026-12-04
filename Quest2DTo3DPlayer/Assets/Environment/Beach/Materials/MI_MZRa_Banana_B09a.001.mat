@@ -137,12 +137,12 @@ Material:
     - _XRMotionVectorsPass: 1
     - _ZWrite: 1
     m_Colors:
-    - _BaseColor: {r: 0.63172686, g: 0.6603774, b: 0.6011926, a: 1}
+    - _BaseColor: {r: 0.2640268, g: 0.5, b: 0.011792451, a: 1}
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
     - _HorizonFogColor: {r: 0.3902669, g: 0.4800391, b: 0.5698112, a: 1}
-    - _SSSColor: {r: 0.80067897, g: 0.9811321, b: 0.124955505, a: 1}
+    - _SSSColor: {r: 0.3106736, g: 0.5, b: 0.23349056, a: 1}
     - _SpecColor: {r: 0.19999996, g: 0.19999996, b: 0.19999996, a: 1}
-    - _VariationTint: {r: 0.6870773, g: 0.754717, b: 0.7099547, a: 1}
+    - _VariationTint: {r: 0.76975435, g: 0.8584906, b: 0.46569067, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

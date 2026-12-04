@@ -248,6 +248,14 @@ namespace Quest2DTo3D
 #endif
         }
 
+        public void SetSpatialStereo(bool enabled, float ll, float lr, float rl, float rr)
+        {
+            if (_disposed || IsPaused) return;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _javaBrowser?.Call("setSpatialStereo", enabled, ll, lr, rl, rr);
+#endif
+        }
+
         public void SetDesktopMode(bool desktop)
         {
             if (_disposed) return;

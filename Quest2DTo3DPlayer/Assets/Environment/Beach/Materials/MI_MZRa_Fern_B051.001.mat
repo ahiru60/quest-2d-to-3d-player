@@ -86,7 +86,7 @@ Material:
     - _AddPrecomputedVelocity: 0
     - _AlphaClip: 1
     - _AlphaToMask: 1
-    - _AtmosphereDensity: 0.16
+    - _AtmosphereDensity: 0.173
     - _Blend: 0
     - _BlendModePreserveSpecular: 1
     - _BumpScale: 1
@@ -109,10 +109,10 @@ Material:
     - _Parallax: 0.02
     - _QueueOffset: 0
     - _ReceiveShadows: 1
-    - _SSSStrength: 0.62
+    - _SSSStrength: 0.57
     - _Smoothness: 0
     - _SmoothnessTextureChannel: 0
-    - _SpecStrength: 0.14
+    - _SpecStrength: 0.196
     - _SpecularHighlights: 1
     - _SrcBlend: 1
     - _SrcBlendAlpha: 1
@@ -124,13 +124,13 @@ Material:
     - _XRMotionVectorsPass: 1
     - _ZWrite: 1
     m_Colors:
-    - _BaseColor: {r: 0.86, g: 0.94, b: 0.76, a: 1}
+    - _BaseColor: {r: 0.7045842, g: 0.8301887, b: 0.5521538, a: 1}
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
     - _HorizonFogColor: {r: 0.56, g: 0.65, b: 0.74, a: 1}
-    - _SSSColor: {r: 0.65, g: 0.76, b: 0.27999997, a: 1}
+    - _SSSColor: {r: 0.52885175, g: 0.745283, b: 0.2285066, a: 1}
     - _SpecColor: {r: 0.19999996, g: 0.19999996, b: 0.19999996, a: 1}
-    - _VariationTint: {r: 0.9, g: 0.95, b: 0.86, a: 1}
+    - _VariationTint: {r: 0.3987803, g: 0.5377358, b: 0.27140442, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
 --- !u!114 &1825441043889464665

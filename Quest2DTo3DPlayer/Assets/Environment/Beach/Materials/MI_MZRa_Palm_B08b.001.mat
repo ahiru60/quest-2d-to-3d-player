@@ -55,9 +55,9 @@ Material:
     - _WindSpeed: 1.65
     - _WindStrength: 0.16
     m_Colors:
-    - _BaseColor: {r: 0.88822913, g: 0.9528302, b: 0.8494571, a: 1}
-    - _HorizonFogColor: {r: 0.56, g: 0.65, b: 0.74, a: 1}
-    - _SSSColor: {r: 0.15978257, g: 0.16981131, b: 0.12575649, a: 1}
-    - _VariationTint: {r: 0.7075472, g: 0.6775098, b: 0.6775098, a: 1}
+    - _BaseColor: {r: 1, g: 0.8170308, b: 0.6839622, a: 1}
+    - _HorizonFogColor: {r: 1, g: 1, b: 1, a: 1}
+    - _SSSColor: {r: 0, g: 0, b: 0, a: 1}
+    - _VariationTint: {r: 0, g: 0, b: 0, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

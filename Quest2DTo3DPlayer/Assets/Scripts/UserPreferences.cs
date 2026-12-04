@@ -27,6 +27,9 @@ namespace Quest2DTo3D
         private const string KeyScreenScale = Prefix + "ScreenScale";
         private const string KeyScreenDistance = Prefix + "ScreenDistance";
 
+        private const string KeyEnvironmentVolume = Prefix + "EnvironmentVolume";
+        private const string KeySpatialSoundEnabled = Prefix + "SpatialSoundEnabled";
+
         private const float FlushDelaySeconds = 0.45f;
 
         private static bool _dirty;
@@ -87,6 +90,14 @@ namespace Quest2DTo3D
 
         public static bool TryGetScreenDistance(out float value) => TryGetFloat(KeyScreenDistance, 1.0f, 80f, out value);
         public static void SetScreenDistance(float value) => SetFloat(KeyScreenDistance, Mathf.Clamp(value, 1.0f, 80f));
+
+        // ==================== Audio & Spatial Sound ====================
+
+        public static bool TryGetEnvironmentVolume(out float value) => TryGetFloat(KeyEnvironmentVolume, 0f, 1f, out value);
+        public static void SetEnvironmentVolume(float value) => SetFloat(KeyEnvironmentVolume, Mathf.Clamp01(value));
+
+        public static bool TryGetSpatialSoundEnabled(out bool value) => TryGetBool(KeySpatialSoundEnabled, out value);
+        public static void SetSpatialSoundEnabled(bool value) => SetBool(KeySpatialSoundEnabled, value);
 
         public static void ClearScreenGeometry()
         {

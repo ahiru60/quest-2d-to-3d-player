@@ -143,6 +143,7 @@ namespace Quest2DTo3D
         private int _gridSampleCountdown;
 #else
         private VideoPlayer _unityPlayer;
+        private AudioSource _editorAudioSource;
 #endif
 
         public UniversalVideoPlayerBackend(VideoPlayer fallbackUnityPlayer, bool muted, int maxWidth, int maxHeight)
@@ -189,7 +190,22 @@ namespace Quest2DTo3D
                 _unityPlayer.playOnAwake = false;
                 _unityPlayer.skipOnDrop = true;
                 if (_muted)
+                {
                     _unityPlayer.audioOutputMode = VideoAudioOutputMode.None;
+                }
+                else
+                {
+                    _editorAudioSource = _unityPlayer.GetComponent<AudioSource>();
+                    if (_editorAudioSource == null)
+                        _editorAudioSource = _unityPlayer.gameObject.AddComponent<AudioSource>();
+                    _editorAudioSource.playOnAwake = false;
+                    _editorAudioSource.dopplerLevel = 0f;
+                    _editorAudioSource.spatialBlend = 0f;
+                    _editorAudioSource.spatialize = true;
+                    _unityPlayer.audioOutputMode = VideoAudioOutputMode.AudioSource;
+                    _unityPlayer.EnableAudioTrack(0, true);
+                    _unityPlayer.SetTargetAudioSource(0, _editorAudioSource);
+                }
                 _unityPlayer.prepareCompleted += HandleUnityPrepared;
                 _unityPlayer.loopPointReached += HandleUnityEndReached;
                 _unityPlayer.errorReceived += HandleUnityError;
@@ -222,6 +238,32 @@ namespace Quest2DTo3D
 #else
             if (_unityPlayer != null)
                 _unityPlayer.playbackSpeed = Mathf.Clamp(speed, 0.25f, 4.0f);
+#endif
+        }
+
+        public void SetSpatialStereo(bool enabled, float ll, float lr, float rl, float rr, float panCenter, float rearShadow)
+        {
+            if (_disposed || _muted)
+                return;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _javaPlayer?.Call("setSpatialStereo", enabled, ll, lr, rl, rr, panCenter, rearShadow);
+#else
+            if (_editorAudioSource != null)
+            {
+                if (!enabled)
+                {
+                    _editorAudioSource.spatialBlend = 0f;
+                    _editorAudioSource.panStereo = 0f;
+                    _editorAudioSource.volume = 1f;
+                }
+                else
+                {
+                    _editorAudioSource.spatialBlend = 0f; // Driven directly by head-tracked stereo pan & attenuation
+                    _editorAudioSource.panStereo = Mathf.Clamp(panCenter, -1f, 1f);
+                    float gain = Mathf.Clamp01(0.5f * (Mathf.Sqrt(ll * ll + lr * lr) + Mathf.Sqrt(rl * rl + rr * rr)));
+                    _editorAudioSource.volume = Mathf.Clamp(gain, 0.45f, 1f);
+                }
+            }
 #endif
         }
 

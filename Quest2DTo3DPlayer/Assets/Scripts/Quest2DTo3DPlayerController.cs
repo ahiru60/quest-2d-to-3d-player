@@ -85,9 +85,9 @@ namespace Quest2DTo3D
         [Header("Handheld Camera Motion Smoothing")]
         [SerializeField] private bool enableHandheldMotionSmoothing = true;
 
-        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS Native + 4x MSAA)")]
-        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.0f;
-        [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.5f;
+        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS 1.40x SSAA + 4x MSAA)")]
+        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.40f;
+        [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.0f;
         [SerializeField, Range(0.0f, 1.0f)] private float screenSharpness = 0.15f;
 
         [Header("In-App Browser")]
@@ -232,6 +232,24 @@ namespace Quest2DTo3D
         private TemporalDepthFilter _temporalFilter;
         private DepthFrameCache _depthCache;
         private DynamicConvergenceAnalyzer _liveConvergenceAnalyzer;
+        private BeachEnvironmentController _beachEnvironment;
+
+        // Head-tracked spatial L/R stereo audio cache (avoids redundant JNI calls when head is still)
+        private bool _hasSentSpatialAudio;
+        private bool _lastSentSpatialEnabled = true;
+        private float _lastSentPanCenter;
+        private float _lastSentRearShadow;
+        private float _lastSentLL;
+        private float _lastSentRR;
+
+        // App lifecycle / background-suspend state (prevents native ExoPlayer & WebView audio leaking on pause/quit)
+        private bool _appPaused;
+        private bool _appFocused = true;
+        private bool _suspendedByLifecycle;
+        private bool _mainWasPlayingBeforeSuspend;
+        private bool _prebakeWasPlayingBeforeSuspend;
+        private bool _browserWasPlayingBeforeSuspend;
+        private bool _isShuttingDown;
 
         // Dynamic auto-convergence & adaptive depth-strength state
         private const float ReferenceAutoDepthStrength = 0.032f;
@@ -430,13 +448,9 @@ namespace Quest2DTo3D
         private void ApplyProductionVrDisplaySettings()
         {
             bool isXrRunning = XRSettings.isDeviceActive;
-            // Native 1.0x XR eye scale on Quest Adreno keeps 4x hardware MSAA inside on-chip GMEM tile memory;
-            // the 3D cinema screen renders on the separate OpenXR Hardware Composition Layer at full native 1080p!
-#if UNITY_ANDROID && !UNITY_EDITOR
-            float targetScale = 1.0f;
-#else
-            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.25f) : 1.0f;
-#endif
+            // Single-pass 1.40x XR Supersampling + 4x Hardware MSAA on 32-bit RGBA8 swapchain (no double-scaling,
+            // no 64-bit HDR GMEM overflow, no foveation aliasing!): matches original crispness at much higher FPS!
+            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f) : 1.0f;
             const int targetMsaa = 4;
 
             if (isXrRunning)
@@ -451,9 +465,9 @@ namespace Quest2DTo3D
 
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
             {
-                // CRITICAL: Keep urp.renderScale = 1.0f in XR so URP never double-scales on top of
-                // XRSettings.eyeTextureResolutionScale or allocates a giant intermediate render target!
-                urp.renderScale = 1.0f;
+                // In Unity 6 URP XR, UniversalRenderPipeline.cs calls XRSystem.SetRenderScale(urp.renderScale)
+                // every frame, so urp.renderScale MUST match targetScale (1.40f) for 1.40x SSAA to actually apply!
+                urp.renderScale = targetScale;
                 urp.msaaSampleCount = targetMsaa;
 #if UNITY_ANDROID && !UNITY_EDITOR
                 // 32-bit RGBA8 sRGB + 4x Hardware MSAA fits cleanly inside Adreno on-chip GMEM with ZERO
@@ -501,13 +515,8 @@ namespace Quest2DTo3D
                 var display = _xrDisplays[i];
                 if (display != null && display.running)
                 {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                    float targetScale = 1.0f;
-                    float targetFoveation = Mathf.Max(0.5f, Mathf.Clamp01(vrFoveatedRenderingLevel));
-#else
-                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.25f);
+                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f);
                     float targetFoveation = Mathf.Clamp01(vrFoveatedRenderingLevel);
-#endif
                     XRSettings.eyeTextureResolutionScale = targetScale;
                     XRSettings.useOcclusionMesh = true;
 
@@ -522,7 +531,7 @@ namespace Quest2DTo3D
 
                     if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
                     {
-                        urp.renderScale = 1.0f;
+                        urp.renderScale = targetScale;
                         urp.msaaSampleCount = targetMsaa;
 #if UNITY_ANDROID && !UNITY_EDITOR
                         urp.supportsHDR = false;
@@ -550,7 +559,7 @@ namespace Quest2DTo3D
                     }
 #endif
 
-                    display.foveatedRenderingFlags = XRDisplaySubsystem.FoveatedRenderingFlags.GazeAllowed;
+                    display.foveatedRenderingFlags = XRDisplaySubsystem.FoveatedRenderingFlags.None;
                     display.foveatedRenderingLevel = targetFoveation;
 
                     // Verify the actual hardware OpenXR render pass MSAA sample count!
@@ -653,19 +662,121 @@ namespace Quest2DTo3D
 
         private void OnApplicationPause(bool pauseStatus)
         {
+            _appPaused = pauseStatus;
             if (pauseStatus)
+            {
                 UserPreferences.SaveNow();
+                SuspendMediaForLifecycle();
+            }
+            else if (_appFocused)
+            {
+                ResumeMediaAfterLifecycle();
+            }
         }
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            _appFocused = hasFocus;
             if (!hasFocus)
+            {
                 UserPreferences.SaveNow();
+                SuspendMediaForLifecycle();
+            }
+            else if (!_appPaused)
+            {
+                ResumeMediaAfterLifecycle();
+            }
         }
 
         private void OnApplicationQuit()
         {
             UserPreferences.SaveNow();
+            ShutdownAllMediaBackends();
+        }
+
+        private void SuspendMediaForLifecycle()
+        {
+            if (_isShuttingDown)
+                return;
+
+            if (!_suspendedByLifecycle)
+            {
+                _suspendedByLifecycle = true;
+                _mainWasPlayingBeforeSuspend =
+                    !_isBrowserMode && !_isIdleBlackScreen && !_isDemoMode &&
+                    _mainPrepared && !_userPaused &&
+                    _mainBackend != null && _mainBackend.IsPlaying;
+                _prebakeWasPlayingBeforeSuspend =
+                    _prebakeBackend != null && _prebakeBackend.IsPlaying;
+                _browserWasPlayingBeforeSuspend =
+                    _isBrowserMode && _browserBackend != null &&
+                    _browserBackend.IsFullscreenVideo && !_browserBackend.IsVideoPaused;
+            }
+
+            _mainBackend?.Pause();
+            _prebakeBackend?.Pause();
+            _browserBackend?.SetPaused(true);
+        }
+
+        private void ResumeMediaAfterLifecycle()
+        {
+            if (!_suspendedByLifecycle || _isShuttingDown)
+                return;
+
+            _suspendedByLifecycle = false;
+
+            if (_isBrowserMode && _browserBackend != null)
+            {
+                _browserBackend.SetPaused(false);
+                if (_browserWasPlayingBeforeSuspend && !_browserUserPaused)
+                    _browserBackend.SetActiveVideoPaused(false);
+            }
+            else if (!_isIdleBlackScreen && !_isDemoMode)
+            {
+                if (_mainWasPlayingBeforeSuspend && !_userPaused && _mainPrepared && _mainBackend != null)
+                    _mainBackend.Play();
+                if (_prebakeWasPlayingBeforeSuspend && _prebakePrepared && !_prebakeReachedEnd && _prebakeBackend != null)
+                    _prebakeBackend.Play();
+            }
+
+            _mainWasPlayingBeforeSuspend = false;
+            _prebakeWasPlayingBeforeSuspend = false;
+            _browserWasPlayingBeforeSuspend = false;
+        }
+
+        private void ShutdownAllMediaBackends()
+        {
+            _isShuttingDown = true;
+            _suspendedByLifecycle = true;
+            _mainWasPlayingBeforeSuspend = false;
+            _prebakeWasPlayingBeforeSuspend = false;
+            _browserWasPlayingBeforeSuspend = false;
+
+            if (_mainBackend != null)
+            {
+                _mainBackend.OnPrepared -= OnVideoPrepared;
+                _mainBackend.OnError -= OnVideoError;
+                try { _mainBackend.Stop(); } catch { }
+                _mainBackend.Dispose();
+                _mainBackend = null;
+            }
+
+            if (_prebakeBackend != null)
+            {
+                _prebakeBackend.OnPrepared -= OnPrebakePrepared;
+                _prebakeBackend.OnEndReached -= OnPrebakeEndReached;
+                _prebakeBackend.OnError -= OnPrebakeError;
+                try { _prebakeBackend.Stop(); } catch { }
+                _prebakeBackend.Dispose();
+                _prebakeBackend = null;
+            }
+
+            if (_browserBackend != null)
+            {
+                try { _browserBackend.SetPaused(true); } catch { }
+                _browserBackend.Dispose();
+                _browserBackend = null;
+            }
         }
 
         private void OnDestroy()
@@ -679,28 +790,7 @@ namespace Quest2DTo3D
             if (_depthEstimator != null)
                 _depthEstimator.OnDepthFrameReady -= HandleDepthReady;
 
-            if (_mainBackend != null)
-            {
-                _mainBackend.OnPrepared -= OnVideoPrepared;
-                _mainBackend.OnError -= OnVideoError;
-                _mainBackend.Dispose();
-                _mainBackend = null;
-            }
-
-            if (_prebakeBackend != null)
-            {
-                _prebakeBackend.OnPrepared -= OnPrebakePrepared;
-                _prebakeBackend.OnEndReached -= OnPrebakeEndReached;
-                _prebakeBackend.OnError -= OnPrebakeError;
-                _prebakeBackend.Dispose();
-                _prebakeBackend = null;
-            }
-
-            if (_browserBackend != null)
-            {
-                _browserBackend.Dispose();
-                _browserBackend = null;
-            }
+            ShutdownAllMediaBackends();
 
             _depthCache?.Dispose();
             _liveConvergenceAnalyzer?.Dispose();
@@ -790,7 +880,16 @@ namespace Quest2DTo3D
                 _depthEstimator.CountInferenceInDisplayFps = false;
                 _prebakeBackend?.Stop();
                 BufferStatusText = $"3D Native ({_mainBackend.DecoderInfo})";
-                _mainBackend.Play();
+                if (_suspendedByLifecycle || _isShuttingDown)
+                {
+                    if (!_isShuttingDown && !_userPaused)
+                        _mainWasPlayingBeforeSuspend = true;
+                    _mainBackend.Pause();
+                }
+                else
+                {
+                    _mainBackend.Play();
+                }
                 return;
             }
 
@@ -816,7 +915,16 @@ namespace Quest2DTo3D
                 _depthEstimator.IsPrebaking = false;
                 _depthEstimator.CountInferenceInDisplayFps = true;
                 BufferStatusText = $"Live ({_mainBackend.DecoderInfo})";
-                _mainBackend.Play();
+                if (_suspendedByLifecycle || _isShuttingDown)
+                {
+                    if (!_isShuttingDown && !_userPaused)
+                        _mainWasPlayingBeforeSuspend = true;
+                    _mainBackend.Pause();
+                }
+                else
+                {
+                    _mainBackend.Play();
+                }
             }
         }
 
@@ -1007,7 +1115,17 @@ namespace Quest2DTo3D
             BufferStatusText = $"Live ({_mainBackend?.DecoderInfo ?? "Media3"})";
 
             if (_mainPrepared && !_isDemoMode && !_userPaused && _mainBackend != null && !_mainBackend.IsPlaying)
-                _mainBackend.Play();
+            {
+                if (_suspendedByLifecycle || _isShuttingDown)
+                {
+                    if (!_isShuttingDown)
+                        _mainWasPlayingBeforeSuspend = true;
+                }
+                else
+                {
+                    _mainBackend.Play();
+                }
+            }
         }
 
         private void FinishBufferingAndResumePlayback()
@@ -1017,7 +1135,17 @@ namespace Quest2DTo3D
             if (_prebakeBackend != null && _prebakePrepared && !_prebakeReachedEnd)
                 ApplyPrebakeSpeedIfChanged(1.85f);
             if (!_userPaused && _mainPrepared && _mainBackend != null && !_mainBackend.IsPlaying)
-                _mainBackend.Play();
+            {
+                if (_suspendedByLifecycle || _isShuttingDown)
+                {
+                    if (!_isShuttingDown)
+                        _mainWasPlayingBeforeSuspend = true;
+                }
+                else
+                {
+                    _mainBackend.Play();
+                }
+            }
         }
 
         private bool IsPrebufferActive => enableLookaheadPrebuffer && !_isDemoMode && !_isBrowserMode && !_prebakeFailed && !IsDepthBypassed;
@@ -1092,6 +1220,100 @@ namespace Quest2DTo3D
             _compositionLayer?.MarkContentDirty();
         }
 
+        private void UpdateMediaSpatialAudio()
+        {
+            if (_isShuttingDown || _suspendedByLifecycle)
+                return;
+
+            if (_beachEnvironment == null)
+                _beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+
+            bool spatialEnabled = _beachEnvironment == null || _beachEnvironment.IsSpatialSoundEnabled;
+
+            if (!spatialEnabled)
+            {
+                if (!_hasSentSpatialAudio || _lastSentSpatialEnabled)
+                {
+                    _hasSentSpatialAudio = true;
+                    _lastSentSpatialEnabled = false;
+                    _lastSentPanCenter = 0f;
+                    _lastSentRearShadow = 0f;
+                    _lastSentLL = 1f;
+                    _lastSentRR = 1f;
+                    _mainBackend?.SetSpatialStereo(false, 1f, 0f, 0f, 1f, 0f, 0f);
+                    if (_isBrowserMode)
+                        _browserBackend?.SetSpatialStereo(false, 1f, 0f, 0f, 1f);
+                }
+                return;
+            }
+
+            Camera cam = Camera.main;
+            if (cam == null || _curvedScreen == null)
+                return;
+
+            Transform head = cam.transform;
+            Transform screen = _curvedScreen.transform;
+
+            Vector3 centerPos = screen.position;
+            Vector3 toCenter = centerPos - head.position;
+            float centerDist = toCenter.magnitude;
+            Vector3 dirCenter = centerDist > 0.01f ? (toCenter / centerDist) : head.forward;
+
+            float panCenter = Mathf.Clamp(Vector3.Dot(dirCenter, head.right), -1f, 1f);
+            float frontCenter = Mathf.Clamp(Vector3.Dot(dirCenter, head.forward), -1f, 1f);
+            float stereoAxis = Mathf.Clamp(Vector3.Dot(screen.right, head.right), -1f, 1f);
+
+            float halfSpan = Mathf.Clamp(_curvedScreen.CurrentScale * 1.85f, 0.8f, 6.0f);
+            Vector3 dirL = (centerPos - screen.right * halfSpan - head.position).normalized;
+            Vector3 dirR = (centerPos + screen.right * halfSpan - head.position).normalized;
+
+            float rawPanL = Mathf.Clamp(Vector3.Dot(dirL, head.right), -1f, 1f);
+            float rawPanR = Mathf.Clamp(Vector3.Dot(dirR, head.right), -1f, 1f);
+
+            // Preserve crisp L/R cinema separation looking straight ahead while rotating continuously across 360 degrees
+            float panL = Mathf.Clamp(rawPanL - 0.48f * stereoAxis, -1f, 1f);
+            float panR = Mathf.Clamp(rawPanR + 0.48f * stereoAxis, -1f, 1f);
+
+            float thetaL = (panL + 1f) * (Mathf.PI * 0.25f);
+            float thetaR = (panR + 1f) * (Mathf.PI * 0.25f);
+
+            float rearT = Mathf.Clamp01((0.15f - frontCenter) / 1.0f);
+            float rearShadow = rearT * rearT * (3f - 2f * rearT) * 0.72f;
+            float rearGain = Mathf.Lerp(1f, 0.78f, rearShadow);
+            float distGain = Mathf.Clamp(1f / (1f + 0.010f * Mathf.Max(0f, centerDist - 2.5f)), 0.76f, 1f);
+            float gain = rearGain * distGain;
+
+            float ll = Mathf.Cos(thetaL) * gain;
+            float lr = Mathf.Sin(thetaL) * gain;
+            float rl = Mathf.Cos(thetaR) * gain;
+            float rr = Mathf.Sin(thetaR) * gain;
+
+            bool changed = !_hasSentSpatialAudio || !_lastSentSpatialEnabled ||
+                           Mathf.Abs(panCenter - _lastSentPanCenter) > 0.008f ||
+                           Mathf.Abs(rearShadow - _lastSentRearShadow) > 0.01f ||
+                           Mathf.Abs(ll - _lastSentLL) > 0.008f ||
+                           Mathf.Abs(rr - _lastSentRR) > 0.008f;
+
+            if (!changed)
+                return;
+
+            _hasSentSpatialAudio = true;
+            _lastSentSpatialEnabled = true;
+            _lastSentPanCenter = panCenter;
+            _lastSentRearShadow = rearShadow;
+            _lastSentLL = ll;
+            _lastSentRR = rr;
+
+            if (_isBrowserMode)
+            {
+                _browserBackend?.SetSpatialStereo(true, ll, lr, rl, rr);
+            }
+            else
+            {
+                _mainBackend?.SetSpatialStereo(true, ll, lr, rl, rr, panCenter, rearShadow);
+            }
+        }
+
         private void Update()
         {
             UserPreferences.FlushIfDue(Time.unscaledTime);
@@ -1126,6 +1348,8 @@ namespace Quest2DTo3D
 
             if (_isIdleBlackScreen)
                 return;
+
+            UpdateMediaSpatialAudio();
 
             if (_isBrowserMode)
             {
@@ -2686,6 +2910,7 @@ namespace Quest2DTo3D
 
             _mainBackend?.Stop();
             _prebakeBackend?.Stop();
+            _hasSentSpatialAudio = false;
             _depthCache.Clear();
             ResetAutoConvergenceState();
             _temporalFilter.ResetHistory();
@@ -2897,6 +3122,7 @@ namespace Quest2DTo3D
 
             _mainBackend?.Stop();
             _prebakeBackend?.Stop();
+            _hasSentSpatialAudio = false;
             _depthCache.Clear();
             ResetAutoConvergenceState();
             _temporalFilter.ResetHistory();

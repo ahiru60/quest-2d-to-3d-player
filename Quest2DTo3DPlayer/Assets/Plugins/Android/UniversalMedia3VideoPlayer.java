@@ -1,5 +1,7 @@
 package com.quest2dto3d.video;
 
+import android.app.Activity;
+import android.app.Application;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.net.Uri;
@@ -11,13 +13,16 @@ import android.opengl.EGLSurface;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.opengl.GLES30;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -27,22 +32,29 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.BaseAudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.quest2dto3d.depth.QuestLiteRTDepthEngine;
@@ -97,6 +109,9 @@ public class UniversalMedia3VideoPlayer {
             "}\n";
 
     private final Context _appContext;
+    private final WeakReference<Activity> _hostActivityRef;
+    private final Application _application;
+    private Application.ActivityLifecycleCallbacks _lifecycleCallbacks;
     private final boolean _muted;
     private final int _maxWidth;
     private final int _maxHeight;
@@ -107,6 +122,7 @@ public class UniversalMedia3VideoPlayer {
     private Handler _eglHandler;
 
     private ExoPlayer _exoPlayer;
+    private final SpatialStereoAudioProcessor _spatialAudioProcessor = new SpatialStereoAudioProcessor();
     private boolean _preferSoftware = false;
     private boolean _retriedWithSoftware = false;
     private boolean _looping = true;
@@ -216,6 +232,8 @@ public class UniversalMedia3VideoPlayer {
 
     public UniversalMedia3VideoPlayer(Context context, boolean muted, int maxWidth, int maxHeight) {
         _appContext = context.getApplicationContext();
+        _hostActivityRef = (context instanceof Activity) ? new WeakReference<>((Activity) context) : null;
+        _application = (_appContext instanceof Application) ? (Application) _appContext : null;
         _muted = muted;
         _maxWidth = Math.max(64, maxWidth);
         _maxHeight = Math.max(64, maxHeight);
@@ -232,7 +250,57 @@ public class UniversalMedia3VideoPlayer {
         _playerThread.start();
         _playerHandler = new Handler(_playerThread.getLooper());
 
+        registerActivityLifecycleGuard();
         _eglHandler.post(this::initEglAndSurface);
+    }
+
+    private void registerActivityLifecycleGuard() {
+        if (_application == null || _hostActivityRef == null) return;
+        _lifecycleCallbacks = new Application.ActivityLifecycleCallbacks() {
+            private boolean isHost(Activity activity) {
+                Activity host = _hostActivityRef.get();
+                return host != null && host == activity;
+            }
+
+            @Override
+            public void onActivityCreated(@NonNull Activity activity, Bundle savedInstanceState) {}
+
+            @Override
+            public void onActivityStarted(@NonNull Activity activity) {}
+
+            @Override
+            public void onActivityResumed(@NonNull Activity activity) {}
+
+            @Override
+            public void onActivityPaused(@NonNull Activity activity) {
+                if (isHost(activity) && !_released) {
+                    pause();
+                }
+            }
+
+            @Override
+            public void onActivityStopped(@NonNull Activity activity) {
+                if (isHost(activity) && !_released) {
+                    pause();
+                }
+            }
+
+            @Override
+            public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle outState) {}
+
+            @Override
+            public void onActivityDestroyed(@NonNull Activity activity) {
+                if (isHost(activity)) {
+                    release();
+                }
+            }
+        };
+        try {
+            _application.registerActivityLifecycleCallbacks(_lifecycleCallbacks);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to register ActivityLifecycleCallbacks", t);
+            _lifecycleCallbacks = null;
+        }
     }
 
     private void initEglAndSurface() {
@@ -660,7 +728,23 @@ public class UniversalMedia3VideoPlayer {
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
 
-        NextRenderersFactory renderersFactory = new NextRenderersFactory(_appContext);
+        NextRenderersFactory renderersFactory = new NextRenderersFactory(_appContext) {
+            @Nullable
+            @Override
+            protected AudioSink buildAudioSink(
+                    @NonNull Context context,
+                    boolean enableFloatOutput,
+                    boolean enableAudioTrackPlaybackParams) {
+                if (_muted) {
+                    return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
+                }
+                return new DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(new AudioProcessor[] { _spatialAudioProcessor })
+                        .build();
+            }
+        };
         renderersFactory.setExtensionRendererMode(extMode);
         renderersFactory.setEnableDecoderFallback(true);
         // CRITICAL for smooth 4K/60fps/HEVC/VP9/AV1/MKV on Quest: enable asynchronous MediaCodec queueing
@@ -846,8 +930,11 @@ public class UniversalMedia3VideoPlayer {
         if (_playerHandler != null) {
             _playerHandler.removeCallbacks(_positionTicker);
         }
+        _isPlaying = false;
         if (_exoPlayer != null) {
             try {
+                _exoPlayer.setPlayWhenReady(false);
+                _exoPlayer.setVolume(0f);
                 _exoPlayer.setVideoSurface(null);
                 _exoPlayer.stop();
                 _exoPlayer.release();
@@ -1175,6 +1262,10 @@ public class UniversalMedia3VideoPlayer {
         }
     }
 
+    public void setSpatialStereo(boolean enabled, float ll, float lr, float rl, float rr, float panCenter, float rearShadow) {
+        _spatialAudioProcessor.setTargetParams(enabled, ll, lr, rl, rr, panCenter, rearShadow);
+    }
+
     public boolean isPrepared() { return _isPrepared; }
     public boolean isPlaying() { return _isPlaying; }
     public boolean hasReachedEnd() { return _reachedEnd; }
@@ -1197,14 +1288,39 @@ public class UniversalMedia3VideoPlayer {
     public void release() {
         if (_released) return;
         _released = true;
+        _isPlaying = false;
+
+        if (_application != null && _lifecycleCallbacks != null) {
+            try {
+                _application.unregisterActivityLifecycleCallbacks(_lifecycleCallbacks);
+            } catch (Throwable ignored) {}
+            _lifecycleCallbacks = null;
+        }
 
         if (_playerHandler != null) {
-            _playerHandler.post(() -> {
+            if (_playerThread != null && Looper.myLooper() == _playerThread.getLooper()) {
                 releaseExoPlayerInternal();
-                if (_playerThread != null) {
-                    _playerThread.quitSafely();
+                _playerThread.quitSafely();
+            } else {
+                final CountDownLatch playerLatch = new CountDownLatch(1);
+                boolean posted = _playerHandler.postAtFrontOfQueue(() -> {
+                    try {
+                        releaseExoPlayerInternal();
+                        if (_playerThread != null) {
+                            _playerThread.quitSafely();
+                        }
+                    } finally {
+                        playerLatch.countDown();
+                    }
+                });
+                if (posted) {
+                    try {
+                        playerLatch.await(400, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
-            });
+            }
         }
 
         if (_eglHandler != null) {
@@ -1256,5 +1372,197 @@ public class UniversalMedia3VideoPlayer {
         GLES20.glShaderSource(shader, src);
         GLES20.glCompileShader(shader);
         return shader;
+    }
+
+    /**
+     * Real-time zero-allocation binaural L/R stereo spatializer for Media3 ExoPlayer.
+     * Applies head-tracked 2x2 speaker-to-ear ILD matrix, fractional-sample ITD interaural time delay
+     * (~0.55 ms max), and subtle rear head-shadow low-pass filtering.
+     * When spatial mode is disabled (Normal Sound), passes stereo PCM through bit-exact with zero coloration.
+     */
+    private static final class SpatialStereoAudioProcessor extends BaseAudioProcessor {
+        private static final int RING_SIZE = 64;
+        private static final int RING_MASK = RING_SIZE - 1;
+        private static final float MAX_ITD_SECONDS = 0.00055f;
+
+        private volatile boolean _enabled = true;
+        private volatile float _targetLL = 1.0f;
+        private volatile float _targetLR = 0.0f;
+        private volatile float _targetRL = 0.0f;
+        private volatile float _targetRR = 1.0f;
+        private volatile float _targetPanCenter = 0.0f;
+        private volatile float _targetRearShadow = 0.0f;
+
+        private float _curLL = 1.0f;
+        private float _curLR = 0.0f;
+        private float _curRL = 0.0f;
+        private float _curRR = 1.0f;
+        private float _curDelayL = 0.0f;
+        private float _curDelayR = 0.0f;
+        private float _curRearShadow = 0.0f;
+        private float _lpStateL = 0.0f;
+        private float _lpStateR = 0.0f;
+        private float _maxItdSamples = 26.0f;
+
+        private final float[] _ringL = new float[RING_SIZE];
+        private final float[] _ringR = new float[RING_SIZE];
+        private int _ringWrite = 0;
+
+        void setTargetParams(boolean enabled, float ll, float lr, float rl, float rr, float panCenter, float rearShadow) {
+            _enabled = enabled;
+            if (!enabled) {
+                _targetLL = 1.0f;
+                _targetLR = 0.0f;
+                _targetRL = 0.0f;
+                _targetRR = 1.0f;
+                _targetPanCenter = 0.0f;
+                _targetRearShadow = 0.0f;
+            } else {
+                _targetLL = ll;
+                _targetLR = lr;
+                _targetRL = rl;
+                _targetRR = rr;
+                _targetPanCenter = Math.max(-1.0f, Math.min(1.0f, panCenter));
+                _targetRearShadow = Math.max(0.0f, Math.min(1.0f, rearShadow));
+            }
+        }
+
+        @NonNull
+        @Override
+        protected AudioFormat onConfigure(@NonNull AudioFormat inputAudioFormat) throws UnhandledAudioFormatException {
+            if (inputAudioFormat.channelCount != 2) {
+                return AudioFormat.NOT_SET;
+            }
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+                inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
+                return AudioFormat.NOT_SET;
+            }
+            _maxItdSamples = Math.min(RING_SIZE - 4, Math.max(4.0f, inputAudioFormat.sampleRate * MAX_ITD_SECONDS));
+            return inputAudioFormat;
+        }
+
+        @Override
+        protected void onFlush() {
+            resetFilters();
+        }
+
+        @Override
+        protected void onReset() {
+            resetFilters();
+        }
+
+        private void resetFilters() {
+            java.util.Arrays.fill(_ringL, 0f);
+            java.util.Arrays.fill(_ringR, 0f);
+            _ringWrite = 0;
+            _lpStateL = 0f;
+            _lpStateR = 0f;
+        }
+
+        @Override
+        public void queueInput(@NonNull ByteBuffer inputBuffer) {
+            int remaining = inputBuffer.remaining();
+            if (remaining == 0) return;
+
+            ByteBuffer outputBuffer = replaceOutputBuffer(remaining);
+
+            final boolean enabled = _enabled;
+            final float tgtLL = enabled ? _targetLL : 1.0f;
+            final float tgtLR = enabled ? _targetLR : 0.0f;
+            final float tgtRL = enabled ? _targetRL : 0.0f;
+            final float tgtRR = enabled ? _targetRR : 1.0f;
+            final float pan = enabled ? _targetPanCenter : 0.0f;
+            final float tgtDelayL = pan > 0f ? pan * _maxItdSamples : 0f;
+            final float tgtDelayR = pan < 0f ? (-pan) * _maxItdSamples : 0f;
+            final float tgtRear = enabled ? _targetRearShadow : 0.0f;
+
+            // Fast bit-exact passthrough when Normal Sound is active and smoothing has settled
+            if (!enabled &&
+                Math.abs(_curLL - 1.0f) < 0.0005f && Math.abs(_curRR - 1.0f) < 0.0005f &&
+                Math.abs(_curLR) < 0.0005f && Math.abs(_curRL) < 0.0005f &&
+                _curDelayL < 0.01f && _curDelayR < 0.01f && _curRearShadow < 0.001f) {
+                outputBuffer.put(inputBuffer);
+                outputBuffer.flip();
+                return;
+            }
+
+            final boolean isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT;
+            final int frameBytes = isFloat ? 8 : 4;
+            final int frameCount = remaining / frameBytes;
+            final float smooth = 0.0025f;
+
+            float ll = _curLL, lr = _curLR, rl = _curRL, rr = _curRR;
+            float dL = _curDelayL, dR = _curDelayR, rear = _curRearShadow;
+            float lpL = _lpStateL, lpR = _lpStateR;
+            int wIdx = _ringWrite;
+
+            for (int i = 0; i < frameCount; i++) {
+                float inL, inR;
+                if (isFloat) {
+                    inL = inputBuffer.getFloat();
+                    inR = inputBuffer.getFloat();
+                } else {
+                    inL = inputBuffer.getShort() * (1.0f / 32768.0f);
+                    inR = inputBuffer.getShort() * (1.0f / 32768.0f);
+                }
+
+                ll += (tgtLL - ll) * smooth;
+                lr += (tgtLR - lr) * smooth;
+                rl += (tgtRL - rl) * smooth;
+                rr += (tgtRR - rr) * smooth;
+                dL += (tgtDelayL - dL) * smooth;
+                dR += (tgtDelayR - dR) * smooth;
+                rear += (tgtRear - rear) * smooth;
+
+                float mixL = inL * ll + inR * rl;
+                float mixR = inL * lr + inR * rr;
+
+                // Write to 64-sample ITD ring buffer and read with fractional linear interpolation
+                _ringL[wIdx] = mixL;
+                _ringR[wIdx] = mixR;
+
+                int iL0 = (wIdx - (int) dL) & RING_MASK;
+                int iL1 = (iL0 - 1) & RING_MASK;
+                float fL = dL - (int) dL;
+                float outL = _ringL[iL0] * (1.0f - fL) + _ringL[iL1] * fL;
+
+                int iR0 = (wIdx - (int) dR) & RING_MASK;
+                int iR1 = (iR0 - 1) & RING_MASK;
+                float fR = dR - (int) dR;
+                float outR = _ringR[iR0] * (1.0f - fR) + _ringR[iR1] * fR;
+
+                wIdx = (wIdx + 1) & RING_MASK;
+
+                // Subtle head-shadow low-pass when screen is behind the listener
+                if (rear > 0.002f) {
+                    float lpAlpha = 1.0f - rear * 0.62f; // gentle muffled warmth behind head
+                    lpL += lpAlpha * (outL - lpL);
+                    lpR += lpAlpha * (outR - lpR);
+                    outL = outL * (1.0f - rear) + lpL * rear;
+                    outR = outR * (1.0f - rear) + lpR * rear;
+                } else {
+                    lpL = outL;
+                    lpR = outR;
+                }
+
+                if (outL > 1.0f) outL = 1.0f; else if (outL < -1.0f) outL = -1.0f;
+                if (outR > 1.0f) outR = 1.0f; else if (outR < -1.0f) outR = -1.0f;
+
+                if (isFloat) {
+                    outputBuffer.putFloat(outL);
+                    outputBuffer.putFloat(outR);
+                } else {
+                    outputBuffer.putShort((short) (outL * 32767.0f));
+                    outputBuffer.putShort((short) (outR * 32767.0f));
+                }
+            }
+
+            _curLL = ll; _curLR = lr; _curRL = rl; _curRR = rr;
+            _curDelayL = dL; _curDelayR = dR; _curRearShadow = rear;
+            _lpStateL = lpL; _lpStateR = lpR;
+            _ringWrite = wIdx;
+
+            outputBuffer.flip();
+        }
     }
 }

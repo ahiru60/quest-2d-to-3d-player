@@ -197,12 +197,16 @@ namespace Quest2DTo3D
         private TMP_Text _uiSunHeightVal;
         private Slider _uiSunAngleSlider;
         private TMP_Text _uiSunAngleVal;
+        private Slider _uiEnvSoundSlider;
+        private TMP_Text _uiEnvSoundVal;
         private Button _uiFlatCurvedBtn;
         private TMP_Text _uiFlatCurvedLabel;
         private Button _uiEnvBtn;
         private TMP_Text _uiEnvLabel;
         private Button _uiTimeBtn;
         private TMP_Text _uiTimeLabel;
+        private Button _uiSpatialSoundBtn;
+        private TMP_Text _uiSpatialSoundLabel;
 
         // Development Debug Telemetry Panel
         private GameObject _devDebugPanel;
@@ -1410,13 +1414,13 @@ namespace Quest2DTo3D
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
 
-            // Sliders container card
+            // Sliders container card (7 sliders cleanly spaced with zero collider overlap)
             var slidersCard = CreateCardContainer("SettingsSlidersCard", _settingsTabRoot.transform,
-                new Vector2(0f, 16f), new Vector2(768f, 344f), 18f,
+                new Vector2(0f, 12f), new Vector2(768f, 366f), 18f,
                 VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.25f);
 
             _uiDepthSlider = CreateConsumerSlider("DepthSlider", slidersCard.transform, "3D Depth",
-                new Vector2(0f, 130f), 0f, 0.06f, 0.032f, out _uiDepthVal);
+                new Vector2(0f, 141f), 0f, 0.06f, 0.032f, out _uiDepthVal);
             _uiDepthSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetDepthStrength(v);
@@ -1424,7 +1428,7 @@ namespace Quest2DTo3D
             });
 
             _uiSizeSlider = CreateConsumerSlider("SizeSlider", slidersCard.transform, "Screen Size",
-                new Vector2(0f, 78f), 0.5f, 3.5f, 1.0f, out _uiSizeVal);
+                new Vector2(0f, 94f), 0.5f, 3.5f, 1.0f, out _uiSizeVal);
             _uiSizeSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetScreenScale(v);
@@ -1432,7 +1436,7 @@ namespace Quest2DTo3D
             });
 
             _uiDistSlider = CreateConsumerSlider("DistSlider", slidersCard.transform, "Distance",
-                new Vector2(0f, 26f), 1.5f, 40f, 4.5f, out _uiDistVal);
+                new Vector2(0f, 47f), 1.5f, 40f, 4.5f, out _uiDistVal);
             _uiDistSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetScreenDistance(v);
@@ -1440,7 +1444,7 @@ namespace Quest2DTo3D
             });
 
             _uiCurveSlider = CreateConsumerSlider("CurveSlider", slidersCard.transform, "Screen Arc",
-                new Vector2(0f, -26f), 0f, 1f, 0f, out _uiCurveVal);
+                new Vector2(0f, 0f), 0f, 1f, 0f, out _uiCurveVal);
             _uiCurveSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetScreenCurvature(v);
@@ -1449,7 +1453,7 @@ namespace Quest2DTo3D
             });
 
             _uiSunHeightSlider = CreateConsumerSlider("SunHeightSlider", slidersCard.transform, "Sun Height",
-                new Vector2(0f, -78f), -18f, 75f, 24f, out _uiSunHeightVal);
+                new Vector2(0f, -47f), -18f, 75f, 24f, out _uiSunHeightVal);
             _uiSunHeightSlider.onValueChanged.AddListener(v =>
             {
                 if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
@@ -1458,7 +1462,7 @@ namespace Quest2DTo3D
             });
 
             _uiSunAngleSlider = CreateConsumerSlider("SunAngleSlider", slidersCard.transform, "Sun Angle",
-                new Vector2(0f, -130f), -180f, 180f, 18f, out _uiSunAngleVal);
+                new Vector2(0f, -94f), -180f, 180f, 18f, out _uiSunAngleVal);
             _uiSunAngleSlider.onValueChanged.AddListener(v =>
             {
                 if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
@@ -1466,10 +1470,19 @@ namespace Quest2DTo3D
                 if (_uiSunAngleVal != null) _uiSunAngleVal.text = $"{v:F0}°";
             });
 
-            // Quick Environment & Screen Action Pills
-            float pillY = -212f;
+            _uiEnvSoundSlider = CreateConsumerSlider("EnvSoundSlider", slidersCard.transform, "Env Sound",
+                new Vector2(0f, -141f), 0f, 1f, 0.35f, out _uiEnvSoundVal);
+            _uiEnvSoundSlider.onValueChanged.AddListener(v =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.SetEnvironmentVolume(v);
+                RefreshSettingsTabState();
+            });
+
+            // Quick Environment, Audio & Screen Action Pills
+            float pillY = -218f;
             _uiFlatCurvedBtn = CreateStyledPillButton("FlatCurvedBtn", _settingsTabRoot.transform, "Flat Screen",
-                new Vector2(-282f, pillY), new Vector2(180f, 44f), 15f,
+                new Vector2(-308f, pillY), new Vector2(146f, 44f), 14f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _uiFlatCurvedLabel);
             _uiFlatCurvedBtn.onClick.AddListener(() =>
@@ -1481,7 +1494,7 @@ namespace Quest2DTo3D
             });
 
             _uiEnvBtn = CreateStyledPillButton("EnvToggleBtn", _settingsTabRoot.transform, "Beach",
-                new Vector2(-94f, pillY), new Vector2(180f, 44f), 15f,
+                new Vector2(-154f, pillY), new Vector2(146f, 44f), 14f,
                 VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
                 VisionOsGlassStyle.PrimaryContainerCyan, 1.25f, out _, out _uiEnvLabel);
             _uiEnvBtn.onClick.AddListener(() =>
@@ -1492,7 +1505,7 @@ namespace Quest2DTo3D
             });
 
             _uiTimeBtn = CreateStyledPillButton("TimeOfDayBtn", _settingsTabRoot.transform, "Day",
-                new Vector2(94f, pillY), new Vector2(180f, 44f), 15f,
+                new Vector2(0f, pillY), new Vector2(146f, 44f), 14f,
                 VisionOsGlassStyle.SecondaryContainerGold, VisionOsGlassStyle.SecondaryGold,
                 VisionOsGlassStyle.SecondaryGold, 1.25f, out _, out _uiTimeLabel);
             _uiTimeBtn.onClick.AddListener(() =>
@@ -1502,8 +1515,19 @@ namespace Quest2DTo3D
                 RefreshSettingsTabState();
             });
 
-            var recenterBtn = CreateStyledPillButton("RecenterBtn", _settingsTabRoot.transform, "Recenter Screen",
-                new Vector2(282f, pillY), new Vector2(180f, 44f), 15f,
+            _uiSpatialSoundBtn = CreateStyledPillButton("SpatialSoundBtn", _settingsTabRoot.transform, "Spatial Sound",
+                new Vector2(154f, pillY), new Vector2(146f, 44f), 14f,
+                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
+                VisionOsGlassStyle.PrimaryContainerCyan, 1.25f, out _, out _uiSpatialSoundLabel);
+            _uiSpatialSoundBtn.onClick.AddListener(() =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.ToggleSpatialSound();
+                RefreshSettingsTabState();
+            });
+
+            var recenterBtn = CreateStyledPillButton("RecenterBtn", _settingsTabRoot.transform, "Recenter",
+                new Vector2(308f, pillY), new Vector2(146f, 44f), 14f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
             recenterBtn.onClick.AddListener(() =>
@@ -2031,7 +2055,11 @@ namespace Quest2DTo3D
             if (beachEnvironment == null)
                 beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
             if (beachEnvironment != null)
+            {
                 HandleSunAnglesChanged(beachEnvironment.SunElevationDegrees, beachEnvironment.SunAzimuthDegrees);
+                if (_uiEnvSoundSlider != null)
+                    _uiEnvSoundSlider.SetValueWithoutNotify(beachEnvironment.EnvironmentVolume);
+            }
 
             RefreshSettingsTabState();
         }
@@ -2264,6 +2292,31 @@ namespace Quest2DTo3D
                         BeachTimeOfDay.LateNight => VisionOsGlassStyle.PillLateNightBg,
                         _ => VisionOsGlassStyle.SecondaryContainerGold
                     };
+                }
+
+                bool spatialEnabled = beachEnvironment.IsSpatialSoundEnabled;
+                if (_uiSpatialSoundLabel != null)
+                    _uiSpatialSoundLabel.text = spatialEnabled ? "Spatial Sound" : "Normal Sound";
+                if (_uiSpatialSoundBtn != null && _uiSpatialSoundBtn.targetGraphic != null)
+                    _uiSpatialSoundBtn.targetGraphic.color = spatialEnabled
+                        ? VisionOsGlassStyle.PrimaryTintBg
+                        : VisionOsGlassStyle.SurfaceContainerHighBg;
+
+                float envVol = beachEnvironment.EnvironmentVolume;
+                if (_uiEnvSoundSlider != null)
+                {
+                    _uiEnvSoundSlider.interactable = spatialEnabled;
+                    if (Mathf.Abs(_uiEnvSoundSlider.value - envVol) > 0.005f)
+                        _uiEnvSoundSlider.SetValueWithoutNotify(envVol);
+                }
+                if (_uiEnvSoundVal != null)
+                {
+                    if (!spatialEnabled)
+                        _uiEnvSoundVal.text = "Off";
+                    else if (envVol <= 0.005f)
+                        _uiEnvSoundVal.text = "Muted";
+                    else
+                        _uiEnvSoundVal.text = $"{Mathf.RoundToInt(envVol * 100f)}%";
                 }
             }
         }

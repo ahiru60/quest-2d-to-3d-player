@@ -1,6 +1,7 @@
 package com.quest2dto3d.browser;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Presentation;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -64,6 +65,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -574,6 +577,8 @@ public class QuestInAppBrowser {
             "})();";
 
     private final Activity _activity;
+    private final Application _application;
+    private Application.ActivityLifecycleCallbacks _lifecycleCallbacks;
     private final Handler _uiHandler;
     private final int _width;
     private final int _height;
@@ -754,6 +759,7 @@ public class QuestInAppBrowser {
 
     public QuestInAppBrowser(Activity activity, int width, int height, String initialUrl) {
         _activity = activity;
+        _application = (activity != null) ? activity.getApplication() : null;
         _uiHandler = new Handler(Looper.getMainLooper());
         _width = Math.max(320, (width / 2) * 2);
         _height = Math.max(180, (height / 2) * 2);
@@ -788,7 +794,52 @@ public class QuestInAppBrowser {
         _eglThread = new HandlerThread("QuestBrowserEGL", Process.THREAD_PRIORITY_DISPLAY);
         _eglThread.start();
         _eglHandler = new Handler(_eglThread.getLooper());
+        registerActivityLifecycleGuard();
         _eglHandler.post(this::initEglAndSurface);
+    }
+
+    private void registerActivityLifecycleGuard() {
+        if (_application == null || _activity == null) return;
+        _lifecycleCallbacks = new Application.ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivityCreated(Activity activity, Bundle savedInstanceState) {}
+
+            @Override
+            public void onActivityStarted(Activity activity) {}
+
+            @Override
+            public void onActivityResumed(Activity activity) {}
+
+            @Override
+            public void onActivityPaused(Activity activity) {
+                if (activity == _activity && !_released) {
+                    setPaused(true);
+                }
+            }
+
+            @Override
+            public void onActivityStopped(Activity activity) {
+                if (activity == _activity && !_released) {
+                    setPaused(true);
+                }
+            }
+
+            @Override
+            public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+
+            @Override
+            public void onActivityDestroyed(Activity activity) {
+                if (activity == _activity) {
+                    release();
+                }
+            }
+        };
+        try {
+            _application.registerActivityLifecycleCallbacks(_lifecycleCallbacks);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to register ActivityLifecycleCallbacks", t);
+            _lifecycleCallbacks = null;
+        }
     }
 
     private void initEglAndSurface() {
@@ -1958,18 +2009,20 @@ public class QuestInAppBrowser {
     public void setPaused(boolean paused) {
         _isPaused = paused;
         if (_released) return;
-        _uiHandler.post(() -> {
+        Runnable action = () -> {
             if (_released || _webView == null) return;
             if (paused) {
                 _uiHandler.removeCallbacks(_videoTelemetryTicker);
                 _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
                 stopTwinLookahead();
-                // Pause any playing HTML5 video/audio immediately so sound stops when leaving browser mode
+                // Pause any playing HTML5 video/audio (including same-origin iframes) immediately
                 _webView.evaluateJavascript(
-                        "(function(){var m=document.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].pause();}catch(e){}}})();",
+                        "(function(){function p(d){try{var m=d.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].pause();}catch(e){}}var f=d.querySelectorAll('iframe');for(var j=0;j<f.length;j++){try{if(f[j].contentDocument)p(f[j].contentDocument);}catch(e){}}}catch(e){}}p(document);})();",
                         null);
                 _webView.onPause();
+                _webView.pauseTimers();
             } else {
+                _webView.resumeTimers();
                 _webView.onResume();
                 _webView.invalidate();
                 _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
@@ -1979,7 +2032,12 @@ public class QuestInAppBrowser {
                     _uiHandler.post(_videoTelemetryTicker);
                 }
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            _uiHandler.post(action);
+        }
     }
 
     public void setDesktopMode(boolean desktop) {
@@ -1990,6 +2048,60 @@ public class QuestInAppBrowser {
             WebSettings settings = _webView.getSettings();
             applyUserAgentAndClientHints(settings, desktop);
             _webView.reload();
+        });
+    }
+
+    private long _lastSpatialJsUptimeMs = 0L;
+
+    public void setSpatialStereo(boolean enabled, float ll, float lr, float rl, float rr) {
+        if (_released || _isPaused) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - _lastSpatialJsUptimeMs < 55L) return;
+        _lastSpatialJsUptimeMs = now;
+
+        final float fLL = enabled ? ll : 1.0f;
+        final float fLR = enabled ? lr : 0.0f;
+        final float fRL = enabled ? rl : 0.0f;
+        final float fRR = enabled ? rr : 1.0f;
+        final boolean en = enabled;
+
+        _uiHandler.post(() -> {
+            if (_released || _isPaused || _webView == null) return;
+            String js = String.format(java.util.Locale.US,
+                    "(function(){" +
+                    "var vids=Array.prototype.slice.call(document.querySelectorAll('video')).filter(function(x){return x.id!=='__q2d3d_twin_video'&&!x.muted&&x.readyState>=1;});" +
+                    "if(vids.length===0)return;" +
+                    "vids.sort(function(a,b){return (b.clientWidth*b.clientHeight)-(a.clientWidth*a.clientHeight);});" +
+                    "var v=vids[0];" +
+                    "if(v.mediaKeys)return;" +
+                    "var src=v.currentSrc||v.src||'';" +
+                    "var sameOrigin=(src.indexOf('blob:')===0)||(location.origin&&src.indexOf(location.origin)===0);" +
+                    "if(!sameOrigin&&!v.__q2d3dSpat)return;" +
+                    "try{" +
+                    "  if(!v.__q2d3dSpat){" +
+                    "    if(!%s)return;" +
+                    "    var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;" +
+                    "    var ctx=window.__q2d3dAudioCtx||(window.__q2d3dAudioCtx=new AC());" +
+                    "    var s=ctx.createMediaElementSource(v);" +
+                    "    var sp=ctx.createChannelSplitter(2);" +
+                    "    var mg=ctx.createChannelMerger(2);" +
+                    "    var gLL=ctx.createGain(),gLR=ctx.createGain(),gRL=ctx.createGain(),gRR=ctx.createGain();" +
+                    "    s.connect(sp);sp.connect(gLL,0);sp.connect(gLR,0);sp.connect(gRL,1);sp.connect(gRR,1);" +
+                    "    gLL.connect(mg,0,0);gRL.connect(mg,0,0);gLR.connect(mg,0,1);gRR.connect(mg,0,1);" +
+                    "    mg.connect(ctx.destination);" +
+                    "    v.__q2d3dSpat={ctx:ctx,gLL:gLL,gLR:gLR,gRL:gRL,gRR:gRR};" +
+                    "  }" +
+                    "  var p=v.__q2d3dSpat;" +
+                    "  if(p.ctx.state==='suspended')p.ctx.resume().catch(function(){});" +
+                    "  var t=p.ctx.currentTime;" +
+                    "  p.gLL.gain.setTargetAtTime(%.4f,t,0.022);" +
+                    "  p.gLR.gain.setTargetAtTime(%.4f,t,0.022);" +
+                    "  p.gRL.gain.setTargetAtTime(%.4f,t,0.022);" +
+                    "  p.gRR.gain.setTargetAtTime(%.4f,t,0.022);" +
+                    "}catch(e){}" +
+                    "})();",
+                    en ? "true" : "false", fLL, fLR, fRL, fRR);
+            _webView.evaluateJavascript(js, null);
         });
     }
 
@@ -2886,49 +2998,77 @@ public class QuestInAppBrowser {
         }
     }
 
+    private void releaseOnUiThread() {
+        _uiHandler.removeCallbacks(_softwareCaptureTicker);
+        _uiHandler.removeCallbacks(_videoTelemetryTicker);
+        _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
+        try {
+            hideCustomFullscreenViewInternal();
+            if (_webView != null) {
+                _webView.stopLoading();
+                _webView.onPause();
+                _webView.pauseTimers();
+                _webView.loadUrl("about:blank");
+                ViewGroup parent = (ViewGroup) _webView.getParent();
+                if (parent != null) parent.removeView(_webView);
+                _webView.destroy();
+                _webView = null;
+            }
+            if (_defaultVideoPoster != null && !_defaultVideoPoster.isRecycled()) {
+                _defaultVideoPoster.recycle();
+                _defaultVideoPoster = null;
+            }
+            if (_usingSoftwareFallback && _rootContainer != null && _rootContainer.getParent() instanceof ViewGroup) {
+                ((ViewGroup) _rootContainer.getParent()).removeView(_rootContainer);
+            }
+            _rootContainer = null;
+            _fullscreenContainer = null;
+            if (_presentation != null) {
+                _presentation.dismiss();
+                _presentation = null;
+            }
+            if (_virtualDisplay != null) {
+                _virtualDisplay.release();
+                _virtualDisplay = null;
+            }
+            if (_fallbackBitmap != null) {
+                _fallbackBitmap.recycle();
+                _fallbackBitmap = null;
+            }
+            _fallbackCanvas = null;
+        } catch (Throwable ignored) {}
+    }
+
     public void release() {
         if (_released) return;
         _released = true;
 
-        _uiHandler.post(() -> {
-            _uiHandler.removeCallbacks(_softwareCaptureTicker);
-            _uiHandler.removeCallbacks(_videoTelemetryTicker);
-            _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
+        if (_application != null && _lifecycleCallbacks != null) {
             try {
-                hideCustomFullscreenViewInternal();
-                if (_webView != null) {
-                    _webView.stopLoading();
-                    _webView.loadUrl("about:blank");
-                    _webView.onPause();
-                    ViewGroup parent = (ViewGroup) _webView.getParent();
-                    if (parent != null) parent.removeView(_webView);
-                    _webView.destroy();
-                    _webView = null;
-                }
-                if (_defaultVideoPoster != null && !_defaultVideoPoster.isRecycled()) {
-                    _defaultVideoPoster.recycle();
-                    _defaultVideoPoster = null;
-                }
-                if (_usingSoftwareFallback && _rootContainer != null && _rootContainer.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) _rootContainer.getParent()).removeView(_rootContainer);
-                }
-                _rootContainer = null;
-                _fullscreenContainer = null;
-                if (_presentation != null) {
-                    _presentation.dismiss();
-                    _presentation = null;
-                }
-                if (_virtualDisplay != null) {
-                    _virtualDisplay.release();
-                    _virtualDisplay = null;
-                }
-                if (_fallbackBitmap != null) {
-                    _fallbackBitmap.recycle();
-                    _fallbackBitmap = null;
-                }
-                _fallbackCanvas = null;
+                _application.unregisterActivityLifecycleCallbacks(_lifecycleCallbacks);
             } catch (Throwable ignored) {}
-        });
+            _lifecycleCallbacks = null;
+        }
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            releaseOnUiThread();
+        } else {
+            final CountDownLatch uiLatch = new CountDownLatch(1);
+            boolean posted = _uiHandler.postAtFrontOfQueue(() -> {
+                try {
+                    releaseOnUiThread();
+                } finally {
+                    uiLatch.countDown();
+                }
+            });
+            if (posted) {
+                try {
+                    uiLatch.await(400, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
 
         if (_twinDecodeThread != null) {
             _twinDecodeThread.quitSafely();

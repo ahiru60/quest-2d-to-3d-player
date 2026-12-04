@@ -104,7 +104,17 @@ namespace Quest2DTo3D.Editor
             PlayerSettings.Android.forceSDCardPermission = true;
             PlayerSettings.allowUnsafeCode = true;
 
+            // Ensure XR_COMPOSITION_LAYERS is defined on Android so CinemaCompositionLayerController
+            // activates the native OpenXR Hardware Underlay Layer + XR_FB_composition_layer_settings!
+            string defines = PlayerSettings.GetScriptingDefineSymbols(NamedBuildTarget.Android);
+            if (!defines.Contains("XR_COMPOSITION_LAYERS"))
+            {
+                defines = string.IsNullOrEmpty(defines) ? "XR_COMPOSITION_LAYERS" : defines + ";XR_COMPOSITION_LAYERS";
+                PlayerSettings.SetScriptingDefineSymbols(NamedBuildTarget.Android, defines);
+            }
+
             EnsureAlwaysIncludedShader("Quest2DTo3D/UnderlayPunchHole");
+            Stage3DAppIconSetup.ApplyAppIcons(silent: true);
         }
 
         private static void EnsureAlwaysIncludedShader(string shaderName)

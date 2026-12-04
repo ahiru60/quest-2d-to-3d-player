@@ -1,0 +1,18 @@
+Ambient Environment Audio Attributions (Wikimedia Commons)
+==========================================================
+
+1. OceanWaves.ogg
+   Source: https://commons.wikimedia.org/wiki/File:Oceanwavescrushing.ogg
+   License: CC BY 3.0
+
+2. Campfire.ogg
+   Source: https://commons.wikimedia.org/wiki/File:Campfire_sound_ambience.ogg
+   License: CC BY 3.0
+
+3. CoastalBreeze.mp3
+   Source: https://commons.wikimedia.org/wiki/File:Bourne_woods_windy_2020-05-05_0806.mp3
+   License: CC BY-SA 4.0
+
+4. NightCrickets.ogg
+   Source: https://commons.wikimedia.org/wiki/File:Country_night_noise.ogg
+   License: Public Domain

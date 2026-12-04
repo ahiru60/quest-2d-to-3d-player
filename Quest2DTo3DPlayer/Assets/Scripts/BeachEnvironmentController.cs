@@ -27,6 +27,10 @@ namespace Quest2DTo3D
         [SerializeField] private bool startInBeachEnvironment = true;
         [SerializeField] private BeachTimeOfDay initialTimeOfDay = BeachTimeOfDay.Day;
 
+        [Header("Environment Audio & Spatial Sound")]
+        [SerializeField, Range(0f, 1f)] private float environmentVolume = 0.35f;
+        [SerializeField] private bool spatialSoundEnabled = true;
+
         [Header("Movable Sun & Moving Clouds")]
         [SerializeField, Range(-18f, 75f)] private float sunElevationDegrees = 24f;
         [SerializeField, Range(-180f, 180f)] private float sunAzimuthDegrees = 18f;
@@ -63,12 +67,16 @@ namespace Quest2DTo3D
         [SerializeField] private float beachReflectionIntensity = 0.90f;
 
         public event Action<float, float> OnSunAnglesChanged;
+        public event Action<float> OnEnvironmentVolumeChanged;
+        public event Action<bool> OnSpatialSoundChanged;
 
         public bool IsBeachActive => _isBeachActive;
         public BeachTimeOfDay CurrentTimeOfDay => _timeOfDay;
         public float SunElevationDegrees => sunElevationDegrees;
         public float SunAzimuthDegrees => sunAzimuthDegrees;
         public float CloudCoverage => cloudCoverage;
+        public float EnvironmentVolume => environmentVolume;
+        public bool IsSpatialSoundEnabled => spatialSoundEnabled;
         public string TimeOfDayLabel => _timeOfDay switch
         {
             BeachTimeOfDay.Sunset => "Sunset",
@@ -79,6 +87,9 @@ namespace Quest2DTo3D
 
         private bool _isBeachActive;
         private BeachTimeOfDay _timeOfDay = BeachTimeOfDay.Day;
+        private EnvironmentAudioController _envAudio;
+        private bool _appPaused;
+        private bool _appFocused = true;
         private float _activeCampfireIntensity = 3.6f;
         private float _baseCampfireIntensity = 3.6f;
         private float[] _baseLanternIntensities;
@@ -163,8 +174,24 @@ namespace Quest2DTo3D
             _authoredCloudCoverage = cloudCoverage;
 
             UserPreferences.ClearBeachEnvironment();
+            if (UserPreferences.TryGetEnvironmentVolume(out float savedEnvVol))
+                environmentVolume = savedEnvVol;
+            if (UserPreferences.TryGetSpatialSoundEnabled(out bool savedSpatial))
+                spatialSoundEnabled = savedSpatial;
+
             _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
             SetBeachEnabled(startInBeachEnvironment);
+
+            _envAudio = GetComponent<EnvironmentAudioController>();
+            if (_envAudio == null)
+                _envAudio = gameObject.AddComponent<EnvironmentAudioController>();
+            _envAudio.Initialize(
+                campfireLight != null ? campfireLight.transform : null,
+                _isBeachActive,
+                _timeOfDay,
+                environmentVolume,
+                spatialSoundEnabled);
+
             _startupProbeRefreshesRemaining = 2;
             _nextStartupProbeRefreshTime = Time.unscaledTime + 0.15f;
         }
@@ -196,19 +223,42 @@ namespace Quest2DTo3D
 
         private void OnApplicationPause(bool pauseStatus)
         {
+            _appPaused = pauseStatus;
             if (pauseStatus)
+            {
                 UserPreferences.SaveNow();
+                _envAudio?.SetAppSuspended(true);
+            }
+            else if (_appFocused)
+            {
+                _envAudio?.SetAppSuspended(false);
+            }
         }
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            _appFocused = hasFocus;
             if (!hasFocus)
+            {
                 UserPreferences.SaveNow();
+                _envAudio?.SetAppSuspended(true);
+            }
+            else if (!_appPaused)
+            {
+                _envAudio?.SetAppSuspended(false);
+            }
+        }
+
+        private void OnApplicationQuit()
+        {
+            UserPreferences.SaveNow();
+            _envAudio?.Shutdown();
         }
 
         private void OnDestroy()
         {
             UserPreferences.SaveNow();
+            _envAudio?.Shutdown();
 #if UNITY_EDITOR
             // Restore authored BeachOceanWater.mat properties when exiting Play Mode so the asset on disk stays untouched
             if (_hasAuthoredOceanDefaults && oceanMaterial != null)
@@ -376,7 +426,36 @@ namespace Quest2DTo3D
             }
 
             ApplyDynamicSunLighting(immediateProbeRefresh: true);
+            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
             OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
+        }
+
+        public void SetEnvironmentVolume(float volume)
+        {
+            float clamped = Mathf.Clamp01(volume);
+            if (Mathf.Abs(clamped - environmentVolume) < 0.0005f)
+                return;
+
+            environmentVolume = clamped;
+            UserPreferences.SetEnvironmentVolume(environmentVolume);
+            _envAudio?.SetVolume(environmentVolume);
+            OnEnvironmentVolumeChanged?.Invoke(environmentVolume);
+        }
+
+        public void SetSpatialSoundEnabled(bool enabled)
+        {
+            if (spatialSoundEnabled == enabled)
+                return;
+
+            spatialSoundEnabled = enabled;
+            UserPreferences.SetSpatialSoundEnabled(spatialSoundEnabled);
+            _envAudio?.SetSpatialSoundEnabled(spatialSoundEnabled);
+            OnSpatialSoundChanged?.Invoke(spatialSoundEnabled);
+        }
+
+        public void ToggleSpatialSound()
+        {
+            SetSpatialSoundEnabled(!spatialSoundEnabled);
         }
 
         public void SetSunElevation(float elevationDegrees)
@@ -402,6 +481,7 @@ namespace Quest2DTo3D
 
             // Classify nearest TimeOfDay label from live sun height
             _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
+            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
 
             if (_isBeachActive)
             {
@@ -449,6 +529,7 @@ namespace Quest2DTo3D
                     mainCamera.backgroundColor = DarkTheaterBg;
                 }
             }
+            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
         }
 
         public void ApplyTimeOfDayVisuals(BeachTimeOfDay mode)
