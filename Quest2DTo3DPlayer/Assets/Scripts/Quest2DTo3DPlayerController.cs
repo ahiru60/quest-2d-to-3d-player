@@ -85,9 +85,9 @@ namespace Quest2DTo3D
         [Header("Handheld Camera Motion Smoothing")]
         [SerializeField] private bool enableHandheldMotionSmoothing = true;
 
-        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS High-Res 4x MSAA)")]
-        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.40f;
-        [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.0f;
+        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS Native + 4x MSAA)")]
+        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.0f;
+        [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.5f;
         [SerializeField, Range(0.0f, 1.0f)] private float screenSharpness = 0.15f;
 
         [Header("In-App Browser")]
@@ -430,7 +430,13 @@ namespace Quest2DTo3D
         private void ApplyProductionVrDisplaySettings()
         {
             bool isXrRunning = XRSettings.isDeviceActive;
-            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f) : 1.0f;
+            // Native 1.0x XR eye scale on Quest Adreno keeps 4x hardware MSAA inside on-chip GMEM tile memory;
+            // the 3D cinema screen renders on the separate OpenXR Hardware Composition Layer at full native 1080p!
+#if UNITY_ANDROID && !UNITY_EDITOR
+            float targetScale = 1.0f;
+#else
+            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.25f) : 1.0f;
+#endif
             const int targetMsaa = 4;
 
             if (isXrRunning)
@@ -445,18 +451,18 @@ namespace Quest2DTo3D
 
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
             {
-                // High-res 1.40x Supersampling + 4x Hardware MSAA + Underlay-safe 64-bit HDR + ACES/Bloom:
-                // Foveated Rendering stays OFF (0.0) and SMAA stays OFF so the entire beach, deck, and
-                // horizon render at crisp 1.40x native resolution with zero foveation blocks or SMAA blur!
-                urp.renderScale = targetScale;
+                // CRITICAL: Keep urp.renderScale = 1.0f in XR so URP never double-scales on top of
+                // XRSettings.eyeTextureResolutionScale or allocates a giant intermediate render target!
+                urp.renderScale = 1.0f;
                 urp.msaaSampleCount = targetMsaa;
 #if UNITY_ANDROID && !UNITY_EDITOR
-                urp.supportsHDR = true;
-                urp.hdrColorBufferPrecision = HDRColorBufferPrecision._64Bits;
+                // 32-bit RGBA8 sRGB + 4x Hardware MSAA fits cleanly inside Adreno on-chip GMEM with ZERO
+                // tile-overflow resolves to RAM and preserves full 8-bit alpha for the Underlay 3D cinema screen!
+                urp.supportsHDR = false;
                 urp.supportsCameraOpaqueTexture = false;
                 urp.supportsCameraDepthTexture = false;
-                urp.shadowCascadeCount = 2;
-                urp.shadowDistance = 45f;
+                urp.shadowCascadeCount = 1;
+                urp.shadowDistance = 28f;
 #else
                 urp.supportsHDR = true;
 #endif
@@ -467,13 +473,13 @@ namespace Quest2DTo3D
             if (cam != null)
             {
                 cam.allowMSAA = true;
-                cam.allowHDR = true;
+                cam.allowHDR = false;
                 var camData = cam.GetUniversalAdditionalCameraData();
                 if (camData != null)
                 {
-                    // ACES Filmic Tonemapping + ColorAdjustments + Bloom ON (AllowPostProcessAlphaOutput preserves Underlay 3D video);
-                    // AntialiasingMode.None keeps crisp 1.40x SSAA + 4x MSAA without SMAA softening.
-                    camData.renderPostProcessing = true;
+                    // Disable intermediate HDR/Bloom post-processing pass on Quest Adreno to avoid full-res
+                    // MSAA resolve + multi-pass Bloom bandwidth stalls while keeping crisp 4x MSAA directly on swapchain.
+                    camData.renderPostProcessing = false;
                     camData.antialiasing = AntialiasingMode.None;
                     camData.requiresColorOption = CameraOverrideOption.Off;
                     camData.requiresDepthOption = CameraOverrideOption.Off;
@@ -495,7 +501,13 @@ namespace Quest2DTo3D
                 var display = _xrDisplays[i];
                 if (display != null && display.running)
                 {
-                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f);
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    float targetScale = 1.0f;
+                    float targetFoveation = Mathf.Max(0.5f, Mathf.Clamp01(vrFoveatedRenderingLevel));
+#else
+                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.25f);
+                    float targetFoveation = Mathf.Clamp01(vrFoveatedRenderingLevel);
+#endif
                     XRSettings.eyeTextureResolutionScale = targetScale;
                     XRSettings.useOcclusionMesh = true;
 
@@ -510,8 +522,13 @@ namespace Quest2DTo3D
 
                     if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
                     {
-                        urp.renderScale = targetScale;
+                        urp.renderScale = 1.0f;
                         urp.msaaSampleCount = targetMsaa;
+#if UNITY_ANDROID && !UNITY_EDITOR
+                        urp.supportsHDR = false;
+                        urp.shadowCascadeCount = 1;
+                        urp.shadowDistance = 28f;
+#endif
                     }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -520,11 +537,11 @@ namespace Quest2DTo3D
                     if (cam != null)
                     {
                         cam.allowMSAA = true;
-                        cam.allowHDR = true;
+                        cam.allowHDR = false;
                         var camData = cam.GetUniversalAdditionalCameraData();
                         if (camData != null)
                         {
-                            camData.renderPostProcessing = true;
+                            camData.renderPostProcessing = false;
                             camData.antialiasing = AntialiasingMode.None;
                             camData.requiresColorOption = CameraOverrideOption.Off;
                             camData.requiresDepthOption = CameraOverrideOption.Off;
@@ -533,8 +550,8 @@ namespace Quest2DTo3D
                     }
 #endif
 
-                    display.foveatedRenderingFlags = XRDisplaySubsystem.FoveatedRenderingFlags.None;
-                    display.foveatedRenderingLevel = Mathf.Clamp01(vrFoveatedRenderingLevel);
+                    display.foveatedRenderingFlags = XRDisplaySubsystem.FoveatedRenderingFlags.GazeAllowed;
+                    display.foveatedRenderingLevel = targetFoveation;
 
                     // Verify the actual hardware OpenXR render pass MSAA sample count!
                     int actualPassMsaa = 0;

@@ -77,26 +77,26 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _AOStrength: 0.544
+    - _AOStrength: 0.92
     - _AtmosphereDensity: 0.313
     - _CoveCurvature: 0.01
-    - _DryRoughnessMax: 0.886
-    - _DryRoughnessMin: 0.597
-    - _GrainScale: 8.2
+    - _DryRoughnessMax: 0.801
+    - _DryRoughnessMin: 0.4
+    - _GrainScale: 6.76
     - _GrainStrength: 1.44
-    - _GrazingReflPower: 4.53
-    - _GrazingReflRoughness: 0.232
-    - _GrazingReflStrength: 1.88
-    - _NormalStrength: 0.46
-    - _ParallaxHeight: 0.0119
-    - _ParallaxShadow: 0.243
+    - _GrazingReflPower: 5.7
+    - _GrazingReflRoughness: 0.42
+    - _GrazingReflStrength: 1.21
+    - _NormalStrength: 0.6
+    - _ParallaxHeight: 0.009
+    - _ParallaxShadow: 0.72
     - _ShoreBaseZ: 8.7
     - _SparkleStrength: 0.607
     - _TileScale: 0.11
-    - _WetGloss: 1.15
-    - _WetPorosity: 1.6
+    - _WetGloss: 0.56
+    - _WetPorosity: 2.01
     m_Colors:
-    - _DryTint: {r: 1.06, g: 0.96, b: 0.84, a: 1}
+    - _DryTint: {r: 1.0547119, g: 0.9101333, b: 0.7512335, a: 1}
     - _HorizonFogColor: {r: 0.5632717, g: 0.67618304, b: 0.7923661, a: 1}
     - _WetTint: {r: 0.58, g: 0.52, b: 0.46, a: 1}
   m_BuildTextureStacks: []

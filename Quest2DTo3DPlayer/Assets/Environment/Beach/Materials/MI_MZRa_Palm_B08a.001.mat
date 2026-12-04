@@ -106,7 +106,7 @@ Material:
     - _ClearCoatMask: 0
     - _ClearCoatSmoothness: 0
     - _Cull: 0
-    - _Cutoff: 0.5
+    - _Cutoff: 0.43
     - _DetailAlbedoMapScale: 1
     - _DetailNormalMapScale: 1
     - _DstBlend: 0
@@ -125,7 +125,7 @@ Material:
     - _SSSStrength: 0.62
     - _Smoothness: 0
     - _SmoothnessTextureChannel: 0
-    - _SpecStrength: 0.14
+    - _SpecStrength: 0.23
     - _SpecularHighlights: 1
     - _SrcBlend: 1
     - _SrcBlendAlpha: 1
@@ -137,7 +137,7 @@ Material:
     - _XRMotionVectorsPass: 1
     - _ZWrite: 1
     m_Colors:
-    - _BaseColor: {r: 0.86, g: 0.94, b: 0.76, a: 1}
+    - _BaseColor: {r: 0.21628706, g: 0.41509432, b: 0.1977572, a: 1}
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
     - _HorizonFogColor: {r: 0.56, g: 0.65, b: 0.74, a: 1}
