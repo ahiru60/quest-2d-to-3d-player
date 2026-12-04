@@ -66,8 +66,8 @@ namespace Quest2DTo3D
         [SerializeField] private float smoothTime = 0.045f;
         [SerializeField] private float distanceAdjustSpeed = 2.6f;
         [SerializeField] private bool createBottomGrabBar = true;
-        [SerializeField] private float grabBarYOffset = -26f;
-        [SerializeField] private Vector2 grabBarSize = new Vector2(220f, 18f);
+        [SerializeField] private float grabBarYOffset = -20f;
+        [SerializeField] private Vector2 grabBarSize = new Vector2(144f, 8f);
 
         public bool IsBeingMoved => _isGrabbed;
         public HudDragHandle GrabHandle => _grabHandle;

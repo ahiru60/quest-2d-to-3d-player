@@ -8,11 +8,17 @@ using UnityEngine.XR;
 namespace Quest2DTo3D
 {
     /// <summary>
-    /// Clean, minimal visionOS-inspired Consumer Cinema Dock, Local Media Picker,
-    /// and collapsible Display & Environment Drawer.
-    /// Hides all technical/developer telemetry (FPS, Depth Hz, MiDaS model names,
-    /// auto-convergence/smoothing internals, debug modes) while keeping them running
-    /// automatically under the hood.
+    /// STAGE3D Spatial Cinema VR HUD — redesigned from Stitch project "STAGE3D — Design System".
+    /// Features:
+    ///   - Floating Spatial Playback Dock (bottom-centered with champagne-gold hero play ring,
+    ///     ±15s skip, timeline seeker, Browser toggle, and luminous cyan VR 3D mode switch)
+    ///   - Main Spatial Shell with Left Navigation Rail (Home, Library, Conversions, Settings)
+    ///     and live Virtual Cinema status pill
+    ///   - Home: 2x2 large cinematic media cards, filters, Convert to 3D & Launch Cinema CTAs
+    ///   - Library: 3x2 paginated local media grid with dynamic folder filter chips
+    ///   - Conversions: Real-time 2D-to-3D Depth Engine view with dual-tone Champagne Gold & Cyan
+    ///     radial ring, Depth Intensity presets, and Spatial Output switches
+    ///   - Settings: Screen & Beach Environment sliders and quick presets
     /// </summary>
     public class CinemaHudController : MonoBehaviour
     {
@@ -61,13 +67,27 @@ namespace Quest2DTo3D
         [HideInInspector, SerializeField] private TMP_Text environmentToggleLabel;
         [HideInInspector, SerializeField] private TMP_Text screenFlatToggleLabel;
 
+        private enum ShellTab
+        {
+            Home = 0,
+            Library = 1,
+            Conversions = 2,
+            Settings = 3
+        }
+
         // Dock proximity & layout constants (ergonomic close arm's-reach distance near user)
-        private const float DockDefaultDistance = 1.05f;
-        private const float DockVerticalOffset = -0.28f;
+        private const float DockDefaultDistance = 1.08f;
+        private const float DockVerticalOffset = -0.30f;
         private const float DockPitchTiltDegrees = 14f;
-        private const float DockCanvasScale = 0.00095f;
-        private const float DockCompactHeight = 134f;
-        private const float DockExpandedHeight = 182f;
+        private const float DockCanvasScale = 0.00092f;
+        private const float DockWidth = 780f;
+        private const float DockCompactHeight = 82f;
+        private const float DockExpandedHeight = 132f;
+
+        // Main Spatial Window dimensions
+        private const float ShellWidth = 1040f;
+        private const float ShellHeight = 588f;
+        private const float RailWidth = 208f;
 
         private MovableHudPanel _movablePanel;
         private bool _userMovedHud;
@@ -76,13 +96,15 @@ namespace Quest2DTo3D
         private Vector3 _initialHeadLocalPos;
         private Quaternion _initialHeadLocalRot = Quaternion.identity;
 
-        // Redesigned Dock UI
+        // Shared style resources
         private Shader _glassShader;
         private TMP_FontAsset _sdfFont;
+
+        // Floating Spatial Playback Dock
         private RectTransform _dockRt;
         private Image _dockBg;
         private BoxCollider _dockCollider;
-        private RectTransform _pillRowRt;
+        private RectTransform _transportRowRt;
         private TMP_Text _nowPlayingTitle;
         private GameObject _seekerRow;
         private Slider _seekerSlider;
@@ -94,39 +116,75 @@ namespace Quest2DTo3D
         private float _lastSeekDispatchTime = -10f;
         private bool _hasPendingSeek;
         private double _pendingSeekSeconds;
-        private Button _mediaPickerBtn;
-        private TMP_Text _mediaPickerBtnLabel;
-        private Button _playPauseBtn;
-        private TMP_Text _playPauseBtnLabel;
-        private Button _stopBtn;
+
+        private Button _shellToggleBtn;
+        private Image _shellToggleBg;
+        private TMP_Text _shellToggleLabel;
         private Button _browserBtn;
+        private Image _browserBtnBg;
         private TMP_Text _browserBtnLabel;
-        private Button _toggle3DBtn;
-        private TMP_Text _toggle3DBtnLabel;
-        private Button _displayDrawerBtn;
-        private TMP_Text _displayDrawerBtnLabel;
+        private Button _rewindBtn;
+        private Button _playPauseBtn;
+        private Image _playPauseIconImg;
+        private Button _forwardBtn;
+        private Button _stopBtn;
+        private ToggleSwitchSlot _dock3DSwitch;
 
-        // Collapsible Drawers (mutually exclusive, floating cleanly above the dock)
-        private GameObject _mediaPickerPanel;
-        private GameObject _displayDrawerPanel;
+        // Main Spatial Window + Left Navigation Rail
+        private GameObject _spatialShellPanel;
+        private ShellTab _activeTab = ShellTab.Home;
+        private readonly List<NavItemSlot> _navItems = new List<NavItemSlot>();
+        private TMP_Text _railCinemaModeLabel;
+        private Image _railCinemaDot;
 
-        // Media Picker Controls (3x2 Grid View with Thumbnails)
-        private const int GridColumns = 3;
-        private const int GridRows = 2;
-        private const int ItemsPerPage = GridColumns * GridRows;
+        // Tab Root Containers
+        private GameObject _homeTabRoot;
+        private GameObject _libraryTabRoot;
+        private GameObject _conversionsTabRoot;
+        private GameObject _settingsTabRoot;
+
+        // Home Tab (2x2 Recent Videos Grid)
         private MediaThumbnailLoader _thumbnailLoader;
-        private TMP_Text _mediaCountLabel;
-        private TMP_Text _mediaPageLabel;
-        private TMP_Text _mediaEmptyLabel;
-        private Button _prevPageBtn;
-        private Button _nextPageBtn;
-        private readonly List<MediaRowSlot> _mediaRows = new List<MediaRowSlot>();
-        private readonly List<FilterChipSlot> _filterChips = new List<FilterChipSlot>();
+        private readonly List<MediaCardSlot> _homeCards = new List<MediaCardSlot>();
+        private readonly List<FilterChipSlot> _homeFilterChips = new List<FilterChipSlot>();
+        private int _homeFilterIndex = 0; // 0=All Media, 1=3D & Converted, 2=Curved Cinema
+        private TMP_Text _homeScreenArcLabel;
+        private GameObject _homeEmptyState;
+
+        // Library Tab (3x2 Full Local Videos Grid + Pagination)
+        private const int LibGridColumns = 3;
+        private const int LibGridRows = 2;
+        private const int LibItemsPerPage = LibGridColumns * LibGridRows;
+        private TMP_Text _libCountLabel;
+        private TMP_Text _libPageLabel;
+        private TMP_Text _libEmptyLabel;
+        private Button _libPrevPageBtn;
+        private Button _libNextPageBtn;
+        private readonly List<MediaCardSlot> _libCards = new List<MediaCardSlot>();
+        private readonly List<FilterChipSlot> _libFolderChips = new List<FilterChipSlot>();
         private readonly List<LocalMediaItem> _filteredMedia = new List<LocalMediaItem>();
         private string _activeFolderFilter = "All";
         private int _currentPage = 0;
 
-        // Display & Environment Drawer Controls
+        // Conversions Tab (2D-to-3D Depth Synthesis Engine View)
+        private Image _convStatusBadgeBg;
+        private TMP_Text _convStatusBadgeLabel;
+        private TMP_Text _convMediaTitleLabel;
+        private Image _convProgressArc;
+        private TMP_Text _convProgressPctLabel;
+        private TMP_Text _convStatsLabel;
+        private Button _convPlayPauseBtn;
+        private TMP_Text _convPlayPauseLabel;
+        private Button _convToggle3DBtn;
+        private TMP_Text _convToggle3DLabel;
+        private readonly List<SegmentBtnSlot> _depthPresetBtns = new List<SegmentBtnSlot>();
+        private ToggleSwitchSlot _convCurvedSwitch;
+        private ToggleSwitchSlot _convAutoDepthSwitch;
+        private ToggleSwitchSlot _convAutoConvSwitch;
+        private TMP_Text _convSpecFormatLabel;
+        private TMP_Text _convSpecEngineLabel;
+
+        // Settings Tab (Screen & Beach Environment Controls)
         private Slider _uiDepthSlider;
         private TMP_Text _uiDepthVal;
         private Slider _uiSizeSlider;
@@ -139,10 +197,6 @@ namespace Quest2DTo3D
         private TMP_Text _uiSunHeightVal;
         private Slider _uiSunAngleSlider;
         private TMP_Text _uiSunAngleVal;
-        private Button _uiAutoDepthBtn;
-        private TMP_Text _uiAutoDepthLabel;
-        private Button _uiAutoConvBtn;
-        private TMP_Text _uiAutoConvLabel;
         private Button _uiFlatCurvedBtn;
         private TMP_Text _uiFlatCurvedLabel;
         private Button _uiEnvBtn;
@@ -150,7 +204,7 @@ namespace Quest2DTo3D
         private Button _uiTimeBtn;
         private TMP_Text _uiTimeLabel;
 
-        // Development Debug Telemetry Panel (auto-hidden when Quest2DTo3DPlayerController.IsDevDebugEnabled == false)
+        // Development Debug Telemetry Panel
         private GameObject _devDebugPanel;
         private TMP_Text _devDebugText;
         private Button _devModelBtn;
@@ -159,22 +213,35 @@ namespace Quest2DTo3D
         private float _uiRefreshTimer;
 
         public event Action<bool> OnDrawerOpenChanged;
-        public bool IsAnyDrawerOpen =>
-            (_mediaPickerPanel != null && _mediaPickerPanel.activeSelf) ||
-            (_displayDrawerPanel != null && _displayDrawerPanel.activeSelf);
+        public bool IsAnyDrawerOpen => _spatialShellPanel != null && _spatialShellPanel.activeSelf;
 
-        private class MediaRowSlot
+        private class NavItemSlot
+        {
+            public ShellTab Tab;
+            public Button Button;
+            public Image Bg;
+            public TMP_Text IconLabel;
+            public TMP_Text TitleLabel;
+        }
+
+        private class MediaCardSlot
         {
             public GameObject Root;
             public Button Button;
             public Image Bg;
             public RawImage Thumbnail;
-            public GameObject PlaceholderIcon;
+            public GameObject PlayRingOverlay;
+            public GameObject FormatBadge;
+            public Image FormatBadgeBg;
+            public TMP_Text FormatBadgeLabel;
             public GameObject DurationBadge;
             public TMP_Text DurationLabel;
             public TMP_Text Title;
             public TMP_Text Meta;
             public LocalMediaItem BoundItem;
+            public float Width;
+            public float Height;
+            public float Radius;
         }
 
         private class FilterChipSlot
@@ -183,7 +250,30 @@ namespace Quest2DTo3D
             public Button Button;
             public Image Bg;
             public TMP_Text Label;
-            public string FolderName;
+            public string Key;
+            public float Width;
+            public float Height;
+        }
+
+        private class ToggleSwitchSlot
+        {
+            public Button Button;
+            public Image TrackBg;
+            public RectTransform ThumbRt;
+            public Image ThumbBg;
+            public TMP_Text CaptionLabel;
+            public float TrackW;
+            public float TrackH;
+        }
+
+        private class SegmentBtnSlot
+        {
+            public Button Button;
+            public Image Bg;
+            public TMP_Text Label;
+            public float DepthStrengthValue;
+            public float Width;
+            public float Height;
         }
 
         private void Awake()
@@ -198,7 +288,7 @@ namespace Quest2DTo3D
             _glassShader = Shader.Find(VisionOsGlassStyle.ShaderName);
             _sdfFont = ResolveSdfFont();
 
-            BuildConsumerCinemaDock();
+            BuildStage3DSpatialUi();
 
             _movablePanel = GetComponent<MovableHudPanel>();
             if (_movablePanel == null)
@@ -258,13 +348,14 @@ namespace Quest2DTo3D
                 HandleRecenter(cam.transform);
             }
 
-            SyncDisplaySlidersFromController();
+            SyncSettingsSlidersFromController();
             RebuildFilteredMedia();
-            RefreshDockState();
+            SelectShellTab(ShellTab.Home);
+            RefreshAllUiState();
 
-            // Open the clean Media Picker by default when launching on the black screen
+            // Open the STAGE3D Home Shell by default when launching on the idle black screen
             if (playerController == null || playerController.IsIdleBlackScreen)
-                SetMediaPickerOpen(true);
+                SetSpatialShellOpen(true, ShellTab.Home);
         }
 
         private void Update()
@@ -272,8 +363,6 @@ namespace Quest2DTo3D
             if (_movablePanel != null && _movablePanel.IsBeingMoved)
                 _userMovedHud = true;
 
-            // On Quest OpenXR, 6DoF head tracking often locks in a few frames after Awake/Start.
-            // Snap the dock once to the user's real tracked head pose during startup so it always opens close by!
             if (!_hasAlignedToTrackedHead && !_userMovedHud)
             {
                 _startupElapsed += Time.unscaledDeltaTime;
@@ -310,10 +399,10 @@ namespace Quest2DTo3D
             }
 
             _uiRefreshTimer += Time.unscaledDeltaTime;
-            if (_uiRefreshTimer >= 0.35f)
+            if (_uiRefreshTimer >= 0.30f)
             {
                 _uiRefreshTimer = 0f;
-                RefreshDockState();
+                RefreshAllUiState();
             }
         }
 
@@ -344,31 +433,31 @@ namespace Quest2DTo3D
         private void HandleMediaLibraryUpdated()
         {
             RebuildFilteredMedia();
-            RefreshDockState();
+            RefreshAllUiState();
         }
 
         private void HandlePlaybackStateChanged()
         {
-            RefreshDockState();
-            if (_mediaPickerPanel != null && _mediaPickerPanel.activeSelf)
-                RenderMediaPickerPage();
+            RefreshAllUiState();
+            if (_spatialShellPanel != null && _spatialShellPanel.activeSelf)
+            {
+                RenderHomeCards();
+                RenderLibraryPage();
+            }
         }
 
         private void HandleBrowserModeChanged(bool browserActive)
         {
             if (browserActive)
-            {
-                SetMediaPickerOpen(false);
-                SetDisplayDrawerOpen(false);
-            }
-            RefreshDockState();
+                SetSpatialShellOpen(false);
+            RefreshAllUiState();
         }
 
         // ==================== UI Construction ====================
 
-        private void BuildConsumerCinemaDock()
+        private void BuildStage3DSpatialUi()
         {
-            // Remove legacy cluttered developer-dashboard children (preserve MovableHudPanel grab bar and attached browser bar)
+            // Remove legacy children while preserving MovableHudPanel grab bar and attached browser bar
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
                 Transform child = transform.GetChild(i);
@@ -377,17 +466,19 @@ namespace Quest2DTo3D
                 Destroy(child.gameObject);
             }
 
-            // Configure sleek compact World-Space Cinema Dock Canvas right in front of the user's head
+            if (_thumbnailLoader == null)
+            {
+                _thumbnailLoader = GetComponent<MediaThumbnailLoader>();
+                if (_thumbnailLoader == null)
+                    _thumbnailLoader = gameObject.AddComponent<MediaThumbnailLoader>();
+            }
+
             transform.localScale = Vector3.one * DockCanvasScale;
             Camera headCam = Camera.main;
             if (headCam != null)
-            {
                 HandleRecenter(headCam.transform);
-            }
             else
-            {
                 transform.rotation = Quaternion.Euler(DockPitchTiltDegrees, 0f, 0f);
-            }
 
             var canvas = GetComponent<Canvas>();
             if (canvas != null)
@@ -404,106 +495,100 @@ namespace Quest2DTo3D
                 scaler.referencePixelsPerUnit = 100f;
             }
 
-            _dockRt = GetComponent<RectTransform>();
-            if (_dockRt != null)
-                _dockRt.sizeDelta = new Vector2(900f, DockCompactHeight);
-
-            _dockBg = GetComponent<Image>();
-            if (_dockBg == null)
-                _dockBg = gameObject.AddComponent<Image>();
-            _dockBg.color = VisionOsGlassStyle.PanelGlassBg;
-            _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 900f, DockCompactHeight, 34f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
-
-            // Ensure Dock background collider sits slightly behind interactive buttons/sliders
-            _dockCollider = GetComponent<BoxCollider>();
-            if (_dockCollider != null)
-            {
-                _dockCollider.center = new Vector3(0f, 0f, 6f);
-                _dockCollider.size = new Vector3(900f, DockCompactHeight, 2f);
-            }
-
-            // Subtle clean title capsule at top of dock
-            _nowPlayingTitle = CreateText("NowPlayingTitle", transform,
-                "Select a video or open Browser", 21f,
-                new Vector2(0f, 38f), new Vector2(840f, 34f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.SecondaryTextColor);
-            _nowPlayingTitle.overflowMode = TextOverflowModes.Ellipsis;
-
-            // Local Media Timeline Seeker Row (visible when playing local video)
-            BuildLocalMediaSeekerRow();
-
-            // Main Action Pill Row (6 large, clean, hand-tracking-friendly glass pills)
-            var pillRowGo = new GameObject("DockActionRow");
-            pillRowGo.transform.SetParent(transform, false);
-            _pillRowRt = pillRowGo.AddComponent<RectTransform>();
-            _pillRowRt.anchoredPosition = new Vector2(0f, -18f);
-            _pillRowRt.sizeDelta = new Vector2(860f, 60f);
-
-            float pillH = 54f;
-
-            _mediaPickerBtn = CreatePillButton("MediaBtn", _pillRowRt, "Media",
-                new Vector2(-355f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillActiveBlueBg, out _mediaPickerBtnLabel);
-            _mediaPickerBtn.onClick.AddListener(ToggleMediaPicker);
-
-            _playPauseBtn = CreatePillButton("PlayPauseBtn", _pillRowRt, "Play",
-                new Vector2(-207f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _playPauseBtnLabel);
-            _playPauseBtn.onClick.AddListener(OnPlayPauseClicked);
-
-            _stopBtn = CreatePillButton("StopBtn", _pillRowRt, "Stop",
-                new Vector2(-77f, 0f), new Vector2(102f, pillH), 20f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
-            _stopBtn.onClick.AddListener(OnStopClicked);
-
-            _browserBtn = CreatePillButton("BrowserBtn", _pillRowRt, "Browser",
-                new Vector2(53f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _browserBtnLabel);
-            _browserBtn.onClick.AddListener(OnBrowserClicked);
-
-            _toggle3DBtn = CreatePillButton("Toggle3DBtn", _pillRowRt, "3D On",
-                new Vector2(201f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillActiveTealBg, out _toggle3DBtnLabel);
-            _toggle3DBtn.onClick.AddListener(OnToggle3DClicked);
-
-            _displayDrawerBtn = CreatePillButton("DisplayBtn", _pillRowRt, "Display",
-                new Vector2(349f, 0f), new Vector2(138f, pillH), 20f, VisionOsGlassStyle.PillNeutralBg, out _displayDrawerBtnLabel);
-            _displayDrawerBtn.onClick.AddListener(ToggleDisplayDrawer);
-
-            BuildMediaPickerDrawer();
-            BuildDisplayDrawer();
+            BuildFloatingPlaybackDock();
+            BuildMainSpatialShell();
             BuildDevDebugPanel();
             ApplyDockExpandedLayout(false, force: true);
         }
 
-        private void BuildDevDebugPanel()
+        // ==================== Floating Spatial Playback Dock ====================
+
+        private void BuildFloatingPlaybackDock()
         {
-            _devDebugPanel = new GameObject("DevDebugTelemetryPanel");
-            _devDebugPanel.transform.SetParent(transform, false);
-            var rt = _devDebugPanel.AddComponent<RectTransform>();
-            rt.anchoredPosition = new Vector2(0f, -158f);
-            rt.sizeDelta = new Vector2(880f, 156f);
+            _dockRt = GetComponent<RectTransform>();
+            if (_dockRt != null)
+                _dockRt.sizeDelta = new Vector2(DockWidth, DockCompactHeight);
 
-            var bg = _devDebugPanel.AddComponent<Image>();
-            bg.color = new Color(0.04f, 0.06f, 0.10f, 0.88f);
-            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 880f, 156f, 20f, 1.4f);
-            bg.raycastTarget = false;
+            _dockBg = GetComponent<Image>();
+            if (_dockBg == null)
+                _dockBg = gameObject.AddComponent<Image>();
+            _dockBg.color = VisionOsGlassStyle.SurfaceContainerBg;
+            _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, DockWidth, DockCompactHeight, 24f, 1.35f, 0.52f, 0.07f, 0.006f, 0.05f,
+                VisionOsGlassStyle.OutlineVariantColor);
 
-            _devDebugText = CreateText("DevDebugText", _devDebugPanel.transform, "DEV DEBUG — Initializing...", 15.5f,
-                new Vector2(-78f, 0f), new Vector2(692f, 140f), TextAlignmentOptions.MidlineLeft,
-                new Color(0.86f, 0.96f, 1.0f, 0.98f));
-            _devDebugText.textWrappingMode = TextWrappingModes.Normal;
-            _devDebugText.raycastTarget = false;
+            _dockCollider = GetComponent<BoxCollider>();
+            if (_dockCollider != null)
+            {
+                _dockCollider.center = new Vector3(0f, 0f, 6f);
+                _dockCollider.size = new Vector3(DockWidth, DockCompactHeight, 2f);
+            }
 
-            _devModelBtn = CreatePillButton("DevModelCycleBtn", _devDebugPanel.transform, "Model",
-                new Vector2(354f, 0f), new Vector2(144f, 54f), 17f, VisionOsGlassStyle.PillNeutralBg, out _devModelBtnLabel);
-            _devModelBtn.onClick.AddListener(OnDevCycleModelClicked);
+            // Now Playing title (visible when dock expands for active local media)
+            _nowPlayingTitle = CreateText("NowPlayingTitle", transform,
+                "STAGE3D  •  Select a video or open Browser", 15f,
+                new Vector2(0f, 48f), new Vector2(DockWidth - 64f, 24f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            _nowPlayingTitle.overflowMode = TextOverflowModes.Ellipsis;
+            _nowPlayingTitle.gameObject.SetActive(false);
 
-            bool showDev = playerController != null && playerController.IsDevDebugEnabled;
-            _devDebugPanel.SetActive(showDev);
-        }
+            BuildLocalMediaSeekerRow();
 
-        private void OnDevCycleModelClicked()
-        {
-            if (playerController == null || depthEstimator == null) return;
-            int next = ((int)depthEstimator.ActivePreset + 1) % 3;
-            playerController.SetModelPreset(next);
-            RefreshDockState();
+            // Stitch Floating Spatial Playback Dock Transport Row
+            var rowGo = new GameObject("DockTransportRow");
+            rowGo.transform.SetParent(transform, false);
+            _transportRowRt = rowGo.AddComponent<RectTransform>();
+            _transportRowRt.anchoredPosition = Vector2.zero;
+            _transportRowRt.sizeDelta = new Vector2(DockWidth - 36f, 58f);
+
+            // Left cluster: Shell Menu button (≡) + Web Browser pill
+            _shellToggleBtn = CreateCircleButton("ShellMenuBtn", _transportRowRt, "≡", 24f,
+                new Vector2(-334f, 0f), 44f, VisionOsGlassStyle.SurfaceContainerHighBg,
+                VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _shellToggleBg, out _shellToggleLabel);
+            _shellToggleBtn.onClick.AddListener(ToggleSpatialShell);
+
+            _browserBtn = CreateStyledPillButton("BrowserBtn", _transportRowRt, "Web",
+                new Vector2(-260f, 0f), new Vector2(82f, 38f), 15.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceVariantText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _browserBtnBg, out _browserBtnLabel);
+            _browserBtn.onClick.AddListener(OnBrowserClicked);
+
+            // Subtle divider
+            CreateDivider("LeftDivider", _transportRowRt, new Vector2(-202f, 0f), new Vector2(1.5f, 28f));
+
+            // Center transport cluster: Rewind -15s, Hero Play/Pause (Champagne Gold Ring!), Forward +15s, Stop
+            _rewindBtn = CreateStyledPillButton("Rewind15Btn", _transportRowRt, "« 15",
+                new Vector2(-146f, 0f), new Vector2(68f, 38f), 15f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.15f, out _, out _);
+            _rewindBtn.onClick.AddListener(() => SkipLocalMediaSeconds(-15.0));
+
+            // Stitch COMPONENT: button-icon (Hero Play/Pause with Champagne Gold #DFC390 border & Cyan #8AEBFF icon)
+            _playPauseBtn = CreateCircleButton("HeroPlayPauseBtn", _transportRowRt, "", 20f,
+                new Vector2(-68f, 0f), 54f, VisionOsGlassStyle.SurfaceContainerHighBg,
+                VisionOsGlassStyle.SecondaryGold, 2.4f, out _, out _,
+                rimIntensity: 0.96f, textColor: VisionOsGlassStyle.PrimaryCyan);
+            _playPauseIconImg = CreatePlayIconImage("HeroPlayIcon", _playPauseBtn.transform, 24f, VisionOsGlassStyle.PrimaryCyan);
+            _playPauseBtn.onClick.AddListener(OnPlayPauseClicked);
+
+            _forwardBtn = CreateStyledPillButton("Forward15Btn", _transportRowRt, "15 »",
+                new Vector2(10f, 0f), new Vector2(68f, 38f), 15f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.15f, out _, out _);
+            _forwardBtn.onClick.AddListener(() => SkipLocalMediaSeconds(15.0));
+
+            _stopBtn = CreateCircleButton("StopBtn", _transportRowRt, "■", 16f,
+                new Vector2(74f, 0f), 38f, VisionOsGlassStyle.SurfaceContainerBg,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
+                textColor: VisionOsGlassStyle.OnSurfaceVariantText);
+            _stopBtn.onClick.AddListener(OnStopClicked);
+
+            // Right vertical divider
+            CreateDivider("RightDivider", _transportRowRt, new Vector2(114f, 0f), new Vector2(1.5f, 28f));
+
+            // Stitch COMPONENT: toggle-label ("VR 3D mode" + cyan pill switch)
+            _dock3DSwitch = CreateToggleSwitch("Vr3DModeToggle", _transportRowRt, "VR 3D mode",
+                new Vector2(238f, 0f), 54f, 28f, labelWidth: 122f, onClicked: OnToggle3DClicked);
         }
 
         private void BuildLocalMediaSeekerRow()
@@ -511,37 +596,37 @@ namespace Quest2DTo3D
             _seekerRow = new GameObject("LocalMediaSeekerRow");
             _seekerRow.transform.SetParent(transform, false);
             var rowRt = _seekerRow.AddComponent<RectTransform>();
-            rowRt.anchoredPosition = new Vector2(0f, 20f);
-            rowRt.sizeDelta = new Vector2(840f, 34f);
+            rowRt.anchoredPosition = new Vector2(0f, 22f);
+            rowRt.sizeDelta = new Vector2(DockWidth - 52f, 28f);
 
-            _seekerElapsedLabel = CreateText("SeekerElapsed", _seekerRow.transform, "0:00", 17f,
-                new Vector2(-378f, 0f), new Vector2(84f, 30f), TextAlignmentOptions.MidlineRight,
-                VisionOsGlassStyle.SecondaryTextColor);
+            _seekerElapsedLabel = CreateText("SeekerElapsed", _seekerRow.transform, "0:00", 14.5f,
+                new Vector2(-326f, 0f), new Vector2(72f, 24f), TextAlignmentOptions.MidlineRight,
+                VisionOsGlassStyle.OnSurfaceVariantText);
 
             var sliderGo = new GameObject("LocalMediaSeekerSlider");
             sliderGo.transform.SetParent(_seekerRow.transform, false);
             var sliderRt = sliderGo.AddComponent<RectTransform>();
             sliderRt.anchoredPosition = Vector2.zero;
-            sliderRt.sizeDelta = new Vector2(656f, 34f);
+            sliderRt.sizeDelta = new Vector2(560f, 28f);
 
             var col = sliderGo.AddComponent<BoxCollider>();
-            col.size = new Vector3(656f, 40f, 8f);
+            col.size = new Vector3(560f, 34f, 8f);
 
             var bgGo = new GameObject("Background");
             bgGo.transform.SetParent(sliderGo.transform, false);
             var bgRt = bgGo.AddComponent<RectTransform>();
-            bgRt.anchorMin = new Vector2(0f, 0.34f);
-            bgRt.anchorMax = new Vector2(1f, 0.66f);
+            bgRt.anchorMin = new Vector2(0f, 0.36f);
+            bgRt.anchorMax = new Vector2(1f, 0.64f);
             bgRt.sizeDelta = Vector2.zero;
             var bgImg = bgGo.AddComponent<Image>();
-            bgImg.color = VisionOsGlassStyle.SliderTrackBg;
-            bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 656f, 12f, 6f, 1.0f);
+            bgImg.color = VisionOsGlassStyle.SurfaceContainerHighBg;
+            bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 560f, 10f, 5f, 0.9f, 0.35f);
 
             var fillArea = new GameObject("Fill Area");
             fillArea.transform.SetParent(sliderGo.transform, false);
             var fillAreaRt = fillArea.AddComponent<RectTransform>();
-            fillAreaRt.anchorMin = new Vector2(0f, 0.34f);
-            fillAreaRt.anchorMax = new Vector2(1f, 0.66f);
+            fillAreaRt.anchorMin = new Vector2(0f, 0.36f);
+            fillAreaRt.anchorMax = new Vector2(1f, 0.64f);
             fillAreaRt.sizeDelta = Vector2.zero;
 
             var fill = new GameObject("Fill");
@@ -549,8 +634,8 @@ namespace Quest2DTo3D
             var fillRt = fill.AddComponent<RectTransform>();
             fillRt.sizeDelta = Vector2.zero;
             var fillImg = fill.AddComponent<Image>();
-            fillImg.color = VisionOsGlassStyle.SliderFillBg;
-            fillImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 656f, 12f, 6f, 0.8f);
+            fillImg.color = VisionOsGlassStyle.PrimaryContainerCyan;
+            fillImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 560f, 10f, 5f, 0.6f, 0.4f);
 
             var handleArea = new GameObject("Handle Slide Area");
             handleArea.transform.SetParent(sliderGo.transform, false);
@@ -562,10 +647,11 @@ namespace Quest2DTo3D
             var handle = new GameObject("Handle");
             handle.transform.SetParent(handleArea.transform, false);
             var handleRt = handle.AddComponent<RectTransform>();
-            handleRt.sizeDelta = new Vector2(24f, 24f);
+            handleRt.sizeDelta = new Vector2(20f, 20f);
             var handleImg = handle.AddComponent<Image>();
-            handleImg.color = VisionOsGlassStyle.SliderKnobBg;
-            handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 24f, 24f, 12f, 1.2f);
+            handleImg.color = VisionOsGlassStyle.PrimaryCyan;
+            handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 20f, 20f, 10f, 1.2f, 0.75f, rimColor: VisionOsGlassStyle.PrimaryCyan);
 
             _seekerSlider = sliderGo.AddComponent<Slider>();
             _seekerSlider.fillRect = fillRt;
@@ -576,11 +662,1032 @@ namespace Quest2DTo3D
             _seekerSlider.value = 0f;
             _seekerSlider.onValueChanged.AddListener(OnSeekerSliderChanged);
 
-            _seekerDurationLabel = CreateText("SeekerDuration", _seekerRow.transform, "0:00", 17f,
-                new Vector2(378f, 0f), new Vector2(84f, 30f), TextAlignmentOptions.MidlineLeft,
-                VisionOsGlassStyle.SecondaryTextColor);
+            _seekerDurationLabel = CreateText("SeekerDuration", _seekerRow.transform, "0:00", 14.5f,
+                new Vector2(326f, 0f), new Vector2(72f, 24f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
 
             _seekerRow.SetActive(false);
+        }
+
+        // ==================== Main Spatial Window (Left Rail + 4 Stage Tabs) ====================
+
+        private void BuildMainSpatialShell()
+        {
+            _spatialShellPanel = new GameObject("Stage3D_SpatialShell");
+            _spatialShellPanel.transform.SetParent(transform, false);
+            var shellRt = _spatialShellPanel.AddComponent<RectTransform>();
+            shellRt.anchoredPosition = new Vector2(0f, 355f);
+            shellRt.sizeDelta = new Vector2(ShellWidth, ShellHeight);
+
+            var shellBg = _spatialShellPanel.AddComponent<Image>();
+            shellBg.color = VisionOsGlassStyle.SurfaceContainerLowBg;
+            shellBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, ShellWidth, ShellHeight, 24f, 1.45f, 0.56f, 0.07f, 0.006f, 0.05f,
+                VisionOsGlassStyle.OutlineVariantColor);
+
+            var shellCol = _spatialShellPanel.AddComponent<BoxCollider>();
+            shellCol.center = new Vector3(0f, 0f, 4f);
+            shellCol.size = new Vector3(ShellWidth, ShellHeight, 4f);
+
+            BuildLeftNavigationRail(_spatialShellPanel.transform);
+
+            // Right Main Stage container
+            float stageW = ShellWidth - RailWidth;
+            var stageGo = new GameObject("MainStage");
+            stageGo.transform.SetParent(_spatialShellPanel.transform, false);
+            var stageRt = stageGo.AddComponent<RectTransform>();
+            stageRt.anchoredPosition = new Vector2(RailWidth * 0.5f, 0f);
+            stageRt.sizeDelta = new Vector2(stageW, ShellHeight);
+
+            BuildHomeTab(stageGo.transform, stageW);
+            BuildLibraryTab(stageGo.transform, stageW);
+            BuildConversionsTab(stageGo.transform, stageW);
+            BuildSettingsTab(stageGo.transform, stageW);
+
+            _spatialShellPanel.SetActive(false);
+        }
+
+        private void BuildLeftNavigationRail(Transform shellParent)
+        {
+            var railGo = new GameObject("LeftNavRail");
+            railGo.transform.SetParent(shellParent, false);
+            var railRt = railGo.AddComponent<RectTransform>();
+            railRt.anchoredPosition = new Vector2(-ShellWidth * 0.5f + RailWidth * 0.5f, 0f);
+            railRt.sizeDelta = new Vector2(RailWidth, ShellHeight - 4f);
+
+            var railBg = railGo.AddComponent<Image>();
+            railBg.color = VisionOsGlassStyle.SurfaceContainerLowestBg;
+            railBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, RailWidth, ShellHeight - 4f, 22f, 0.8f, 0.20f, 0.04f, 0.004f, 0.02f,
+                VisionOsGlassStyle.OutlineVariantColor);
+            railBg.raycastTarget = false;
+
+            // Subtle vertical hairline divider between rail and main stage
+            CreateDivider("RailDivider", shellParent,
+                new Vector2(-ShellWidth * 0.5f + RailWidth, 0f), new Vector2(1.5f, ShellHeight - 28f));
+
+            // Brand Mark Header (STAGE3D + VR Player)
+            var brandBadgeGo = new GameObject("BrandBadge");
+            brandBadgeGo.transform.SetParent(railGo.transform, false);
+            var brandBadgeRt = brandBadgeGo.AddComponent<RectTransform>();
+            brandBadgeRt.anchoredPosition = new Vector2(-62f, 246f);
+            brandBadgeRt.sizeDelta = new Vector2(40f, 40f);
+            var brandBadgeImg = brandBadgeGo.AddComponent<Image>();
+            brandBadgeImg.color = VisionOsGlassStyle.SurfaceContainerHighBg;
+            brandBadgeImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 40f, 40f, 10f, 1.6f, 0.85f, rimColor: VisionOsGlassStyle.SecondaryGold);
+            brandBadgeImg.raycastTarget = false;
+
+            // Mini dual-tone ring inside brand badge
+            var miniRingGo = new GameObject("BrandRing");
+            miniRingGo.transform.SetParent(brandBadgeGo.transform, false);
+            var miniRingRt = miniRingGo.AddComponent<RectTransform>();
+            miniRingRt.sizeDelta = new Vector2(28f, 28f);
+            var miniRingImg = miniRingGo.AddComponent<Image>();
+            miniRingImg.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(64, 0.74f, 0.94f);
+            miniRingImg.color = VisionOsGlassStyle.SecondaryGold;
+            miniRingImg.raycastTarget = false;
+
+            CreatePlayIconImage("BrandPlayGlyph", brandBadgeGo.transform, 14f, VisionOsGlassStyle.PrimaryCyan);
+
+            var brandTitle = CreateText("BrandTitle", railGo.transform, "STAGE3D", 16.5f,
+                new Vector2(24f, 255f), new Vector2(124f, 24f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            brandTitle.fontStyle = FontStyles.Bold;
+            brandTitle.characterSpacing = 1.6f;
+
+            CreateText("BrandSubtitle", railGo.transform, "VR Player", 12.5f,
+                new Vector2(24f, 236f), new Vector2(124f, 18f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            // 4 Primary Navigation Buttons (using LiberationSans-safe crisp glyphs)
+            _navItems.Clear();
+            (ShellTab tab, string icon, string title)[] navDefs =
+            {
+                (ShellTab.Home,        "⌂", "Home"),
+                (ShellTab.Library,     "≡", "Library"),
+                (ShellTab.Conversions, "3D", "Conversions"),
+                (ShellTab.Settings,    "•", "Settings")
+            };
+
+            for (int i = 0; i < navDefs.Length; i++)
+            {
+                var def = navDefs[i];
+                float y = 176f - i * 50f;
+                var slot = CreateNavItem(railGo.transform, def.tab, def.icon, def.title, new Vector2(0f, y));
+                _navItems.Add(slot);
+            }
+
+            // Bottom Spatial Cinema Status Pill ("VIRTUAL CINEMA" + cyan dot + "140° Curved" / "Flat Cinema")
+            var statusGo = new GameObject("VirtualCinemaStatusPill");
+            statusGo.transform.SetParent(railGo.transform, false);
+            var statusRt = statusGo.AddComponent<RectTransform>();
+            statusRt.anchoredPosition = new Vector2(0f, -242f);
+            statusRt.sizeDelta = new Vector2(176f, 64f);
+
+            var statusBg = statusGo.AddComponent<Image>();
+            statusBg.color = VisionOsGlassStyle.SurfaceContainerBg;
+            statusBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 176f, 64f, 12f, 1.2f, 0.45f, rimColor: VisionOsGlassStyle.OutlineVariantColor);
+
+            var statusBtn = statusGo.AddComponent<Button>();
+            statusBtn.targetGraphic = statusBg;
+            statusBtn.onClick.AddListener(() =>
+            {
+                playerController?.ToggleScreenFlatCurved();
+                SyncSettingsSlidersFromController();
+                RefreshAllUiState();
+            });
+            var statusCol = statusGo.AddComponent<BoxCollider>();
+            statusCol.size = new Vector3(176f, 64f, 6f);
+
+            var vcHeader = CreateText("StatusHeader", statusGo.transform, "VIRTUAL CINEMA", 10.5f,
+                new Vector2(-10f, 14f), new Vector2(134f, 18f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.SecondaryGold);
+            vcHeader.fontStyle = FontStyles.Bold;
+            vcHeader.characterSpacing = 1.2f;
+
+            var dotGo = new GameObject("StatusDot");
+            dotGo.transform.SetParent(statusGo.transform, false);
+            var dotRt = dotGo.AddComponent<RectTransform>();
+            dotRt.anchoredPosition = new Vector2(70f, 14f);
+            dotRt.sizeDelta = new Vector2(10f, 10f);
+            _railCinemaDot = dotGo.AddComponent<Image>();
+            _railCinemaDot.color = VisionOsGlassStyle.PrimaryContainerCyan;
+            _railCinemaDot.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 10f, 10f, 5f, 0.5f, 0.8f, rimColor: VisionOsGlassStyle.PrimaryCyan);
+            _railCinemaDot.raycastTarget = false;
+
+            _railCinemaModeLabel = CreateText("StatusValue", statusGo.transform, "Flat Cinema", 14.5f,
+                new Vector2(0f, -12f), new Vector2(152f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            _railCinemaModeLabel.fontStyle = FontStyles.Bold;
+        }
+
+        private NavItemSlot CreateNavItem(Transform parent, ShellTab tab, string icon, string label, Vector2 pos)
+        {
+            const float w = 176f;
+            const float h = 42f;
+
+            var go = new GameObject($"Nav_{label}");
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = new Vector2(w, h);
+
+            var bg = go.AddComponent<Image>();
+            bg.color = Color.clear;
+
+            var btn = go.AddComponent<Button>();
+            btn.targetGraphic = bg;
+            btn.onClick.AddListener(() => SelectShellTab(tab));
+
+            var col = go.AddComponent<BoxCollider>();
+            col.size = new Vector3(w, h, 6f);
+
+            var iconTxt = CreateText("Icon", go.transform, icon, icon.Length > 1 ? 13f : 17f,
+                new Vector2(-64f, 0f), new Vector2(28f, 28f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            if (icon.Length > 1) iconTxt.fontStyle = FontStyles.Bold;
+
+            var labelTxt = CreateText("Label", go.transform, label, 15.5f,
+                new Vector2(16f, 0f), new Vector2(124f, 28f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            labelTxt.fontStyle = FontStyles.Bold;
+
+            return new NavItemSlot
+            {
+                Tab = tab,
+                Button = btn,
+                Bg = bg,
+                IconLabel = iconTxt,
+                TitleLabel = labelTxt
+            };
+        }
+
+        // ==================== Tab 1: Home (RECENT VIDEOS — Stitch Screen 1) ====================
+
+        private void BuildHomeTab(Transform stageParent, float stageW)
+        {
+            _homeTabRoot = new GameObject("Tab_Home");
+            _homeTabRoot.transform.SetParent(stageParent, false);
+            var rt = _homeTabRoot.AddComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            // Header Left
+            var title = CreateText("HomeTitle", _homeTabRoot.transform, "RECENT VIDEOS", 24f,
+                new Vector2(-190f, 252f), new Vector2(390f, 32f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            title.fontStyle = FontStyles.Bold;
+            title.characterSpacing = 1.4f;
+
+            CreateText("HomeSubtitle", _homeTabRoot.transform,
+                "Select a video to launch in Virtual Cinema or tune real-time 2D to 3D conversion.", 13f,
+                new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            // Header Right Stitch CTAs: "Convert to 3D" (button-with-icon) + "Launch Cinema" (button-primary) + Close
+            var convertBtn = CreateStyledPillButton("ConvertTo3DBtn", _homeTabRoot.transform, "3D  Convert to 3D",
+                new Vector2(118f, 244f), new Vector2(154f, 38f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _, out _);
+            convertBtn.onClick.AddListener(() => SelectShellTab(ShellTab.Conversions));
+
+            var launchBtn = CreateStyledPillButton("LaunchCinemaBtn", _homeTabRoot.transform, "Launch Cinema",
+                new Vector2(276f, 244f), new Vector2(142f, 38f), 14.5f,
+                VisionOsGlassStyle.PrimaryContainerCyan, VisionOsGlassStyle.OnPrimaryContainer,
+                VisionOsGlassStyle.PrimaryCyan, 1.2f, out _, out var launchLbl, rimIntensity: 0.72f);
+            launchLbl.fontStyle = FontStyles.Bold;
+            launchBtn.onClick.AddListener(OnLaunchCinemaClicked);
+
+            var closeBtn = CreateCircleButton("CloseHomeBtn", _homeTabRoot.transform, "X", 15.5f,
+                new Vector2(374f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
+                textColor: VisionOsGlassStyle.OnSurfaceVariantText);
+            closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
+
+            // Filter & Screen Arc Bar
+            _homeFilterChips.Clear();
+            (string label, float w, float x)[] chipDefs =
+            {
+                ("All Media",      108f, -330f),
+                ("3D & Converted", 148f, -194f),
+                ("Curved Cinema",  142f, -40f)
+            };
+
+            for (int i = 0; i < chipDefs.Length; i++)
+            {
+                int capturedIdx = i;
+                var def = chipDefs[i];
+                var btn = CreateStyledPillButton($"HomeFilter_{i}", _homeTabRoot.transform, def.label,
+                    new Vector2(def.x, 180f), new Vector2(def.w, 34f), 13.5f,
+                    VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceVariantText,
+                    VisionOsGlassStyle.OutlineVariantColor, 1.2f, out var bg, out var lbl);
+                btn.onClick.AddListener(() =>
+                {
+                    _homeFilterIndex = capturedIdx;
+                    if (capturedIdx == 2 && playerController != null && playerController.IsScreenFlat)
+                    {
+                        playerController.SetScreenCurvature(0.65f);
+                        SyncSettingsSlidersFromController();
+                    }
+                    RefreshHomeFilterChips();
+                    RenderHomeCards();
+                });
+
+                _homeFilterChips.Add(new FilterChipSlot
+                {
+                    Root = btn.gameObject,
+                    Button = btn,
+                    Bg = bg,
+                    Label = lbl,
+                    Key = def.label,
+                    Width = def.w,
+                    Height = 34f
+                });
+            }
+
+            // Right Screen Arc pill badge
+            var arcBtn = CreateStyledPillButton("ScreenArcBadge", _homeTabRoot.transform, "Screen Arc: Flat",
+                new Vector2(304f, 180f), new Vector2(174f, 34f), 13.5f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _homeScreenArcLabel);
+            arcBtn.onClick.AddListener(() =>
+            {
+                playerController?.ToggleScreenFlatCurved();
+                SyncSettingsSlidersFromController();
+                RefreshAllUiState();
+            });
+
+            // 2x2 Large Interactive Video Cards (Stitch card-interactive)
+            _homeCards.Clear();
+            const float cardW = 374f;
+            const float cardH = 196f;
+            const float gapX = 20f;
+            const float gapY = 18f;
+            float startX = -(cardW * 0.5f + gapX * 0.5f);
+            float startY = 48f;
+
+            for (int i = 0; i < 4; i++)
+            {
+                int col = i % 2;
+                int row = i / 2;
+                float cx = startX + col * (cardW + gapX);
+                float cy = startY - row * (cardH + gapY);
+                var slot = CreateMediaCard($"HomeCard_{i}", _homeTabRoot.transform, new Vector2(cx, cy), cardW, cardH, 16f, 128f);
+                _homeCards.Add(slot);
+            }
+
+            // Empty state helper
+            _homeEmptyState = new GameObject("HomeEmptyState");
+            _homeEmptyState.transform.SetParent(_homeTabRoot.transform, false);
+            var emptyRt = _homeEmptyState.AddComponent<RectTransform>();
+            emptyRt.anchoredPosition = new Vector2(0f, -40f);
+            emptyRt.sizeDelta = new Vector2(680f, 180f);
+
+            var emptyTxt = CreateText("EmptyHint", _homeEmptyState.transform,
+                "No local videos discovered yet.\nCopy videos to your Quest Movies or Downloads folder, or launch the built-in Browser.", 17f,
+                new Vector2(0f, 32f), new Vector2(640f, 76f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            emptyTxt.textWrappingMode = TextWrappingModes.Normal;
+
+            var refreshEmptyBtn = CreateStyledPillButton("EmptyRefreshBtn", _homeEmptyState.transform, "Refresh Videos",
+                new Vector2(-92f, -38f), new Vector2(164f, 40f), 15f,
+                VisionOsGlassStyle.PrimaryContainerCyan, VisionOsGlassStyle.OnPrimaryContainer,
+                VisionOsGlassStyle.PrimaryCyan, 1.2f, out _, out var refLbl);
+            refLbl.fontStyle = FontStyles.Bold;
+            refreshEmptyBtn.onClick.AddListener(() => playerController?.RefreshLocalVideos());
+
+            var browserEmptyBtn = CreateStyledPillButton("EmptyBrowserBtn", _homeEmptyState.transform, "Open Browser",
+                new Vector2(92f, -38f), new Vector2(164f, 40f), 15f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            browserEmptyBtn.onClick.AddListener(OnBrowserClicked);
+
+            _homeEmptyState.SetActive(false);
+            RefreshHomeFilterChips();
+        }
+
+        // ==================== Tab 2: Library (3x2 Paginated Local Videos) ====================
+
+        private void BuildLibraryTab(Transform stageParent, float stageW)
+        {
+            _libraryTabRoot = new GameObject("Tab_Library");
+            _libraryTabRoot.transform.SetParent(stageParent, false);
+            var rt = _libraryTabRoot.AddComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            var title = CreateText("LibTitle", _libraryTabRoot.transform, "LOCAL LIBRARY", 24f,
+                new Vector2(-230f, 250f), new Vector2(310f, 32f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            title.fontStyle = FontStyles.Bold;
+            title.characterSpacing = 1.4f;
+
+            _libCountLabel = CreateText("LibCount", _libraryTabRoot.transform, "0 videos", 15f,
+                new Vector2(-22f, 250f), new Vector2(180f, 26f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.PrimaryCyan);
+
+            var refreshBtn = CreateStyledPillButton("LibRefreshBtn", _libraryTabRoot.transform, "Refresh",
+                new Vector2(284f, 250f), new Vector2(114f, 36f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            refreshBtn.onClick.AddListener(() => playerController?.RefreshLocalVideos());
+
+            var closeBtn = CreateCircleButton("CloseLibBtn", _libraryTabRoot.transform, "X", 15.5f,
+                new Vector2(374f, 250f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
+                textColor: VisionOsGlassStyle.OnSurfaceVariantText);
+            closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
+
+            // Dynamic Folder Filter Chips (5 slots)
+            _libFolderChips.Clear();
+            for (int i = 0; i < 5; i++)
+            {
+                float x = -310f + i * 154f;
+                var btn = CreateStyledPillButton($"LibFolderChip_{i}", _libraryTabRoot.transform, "All",
+                    new Vector2(x, 196f), new Vector2(142f, 34f), 13.5f,
+                    VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceVariantText,
+                    VisionOsGlassStyle.OutlineVariantColor, 1.2f, out var bg, out var lbl);
+                var slot = new FilterChipSlot
+                {
+                    Root = btn.gameObject,
+                    Button = btn,
+                    Bg = bg,
+                    Label = lbl,
+                    Key = "All",
+                    Width = 142f,
+                    Height = 34f
+                };
+                btn.onClick.AddListener(() =>
+                {
+                    _activeFolderFilter = slot.Key;
+                    _currentPage = 0;
+                    RebuildFilteredMedia();
+                });
+                _libFolderChips.Add(slot);
+            }
+
+            // 3x2 Media Cards
+            _libCards.Clear();
+            const float cardW = 244f;
+            const float cardH = 166f;
+            const float gapX = 18f;
+            const float gapY = 16f;
+            float startX = -(cardW + gapX);
+            float startY = 74f;
+
+            for (int i = 0; i < LibItemsPerPage; i++)
+            {
+                int col = i % LibGridColumns;
+                int row = i / LibGridColumns;
+                float cx = startX + col * (cardW + gapX);
+                float cy = startY - row * (cardH + gapY);
+                var slot = CreateMediaCard($"LibCard_{i}", _libraryTabRoot.transform, new Vector2(cx, cy), cardW, cardH, 14f, 102f);
+                _libCards.Add(slot);
+            }
+
+            _libEmptyLabel = CreateText("LibEmptyHint", _libraryTabRoot.transform,
+                "No local videos found in this folder.", 17f,
+                new Vector2(0f, -12f), new Vector2(620f, 64f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            _libEmptyLabel.gameObject.SetActive(false);
+
+            // Pagination footer
+            _libPrevPageBtn = CreateStyledPillButton("LibPrevBtn", _libraryTabRoot.transform, "< Prev",
+                new Vector2(-220f, -244f), new Vector2(116f, 36f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _);
+            _libPrevPageBtn.onClick.AddListener(() =>
+            {
+                if (_currentPage > 0)
+                {
+                    _currentPage--;
+                    RenderLibraryPage();
+                }
+            });
+
+            _libPageLabel = CreateText("LibPageLabel", _libraryTabRoot.transform, "Page 1 / 1", 15f,
+                new Vector2(0f, -244f), new Vector2(180f, 28f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            _libNextPageBtn = CreateStyledPillButton("LibNextBtn", _libraryTabRoot.transform, "Next >",
+                new Vector2(220f, -244f), new Vector2(116f, 36f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _);
+            _libNextPageBtn.onClick.AddListener(() =>
+            {
+                int totalPages = Mathf.Max(1, Mathf.CeilToInt(_filteredMedia.Count / (float)LibItemsPerPage));
+                if (_currentPage < totalPages - 1)
+                {
+                    _currentPage++;
+                    RenderLibraryPage();
+                }
+            });
+
+            _libraryTabRoot.SetActive(false);
+        }
+
+        // ==================== Tab 3: Conversions (2D TO 3D CONVERSIONS — Stitch Screen 2) ====================
+
+        private void BuildConversionsTab(Transform stageParent, float stageW)
+        {
+            _conversionsTabRoot = new GameObject("Tab_Conversions");
+            _conversionsTabRoot.transform.SetParent(stageParent, false);
+            var rt = _conversionsTabRoot.AddComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            // Header
+            var title = CreateText("ConvTitle", _conversionsTabRoot.transform, "2D TO 3D CONVERSIONS", 24f,
+                new Vector2(-176f, 252f), new Vector2(420f, 32f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            title.fontStyle = FontStyles.Bold;
+            title.characterSpacing = 1.4f;
+
+            CreateText("ConvSubtitle", _conversionsTabRoot.transform,
+                "Real-time stereoscopic depth synthesis for Curved Virtual Cinema playback.", 13f,
+                new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            var browseBtn = CreateStyledPillButton("QueueVideoBtn", _conversionsTabRoot.transform, "+  Select Video",
+                new Vector2(256f, 244f), new Vector2(148f, 38f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            browseBtn.onClick.AddListener(() => SelectShellTab(ShellTab.Library));
+
+            var closeBtn = CreateCircleButton("CloseConvBtn", _conversionsTabRoot.transform, "X", 15.5f,
+                new Vector2(374f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
+                textColor: VisionOsGlassStyle.OnSurfaceVariantText);
+            closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
+
+            // ---- Left Hero Active Conversion Card (418 x 454) ----
+            const float leftW = 418f;
+            const float cardH = 454f;
+            var heroCard = CreateCardContainer("HeroConversionCard", _conversionsTabRoot.transform,
+                new Vector2(-178f, -34f), new Vector2(leftW, cardH), 20f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.35f);
+
+            // Status badge pill ("REAL-TIME 3D" / "2D FLAT")
+            var badgeGo = new GameObject("StatusBadge");
+            badgeGo.transform.SetParent(heroCard.transform, false);
+            var badgeRt = badgeGo.AddComponent<RectTransform>();
+            badgeRt.anchoredPosition = new Vector2(0f, 186f);
+            badgeRt.sizeDelta = new Vector2(158f, 28f);
+            _convStatusBadgeBg = badgeGo.AddComponent<Image>();
+            _convStatusBadgeBg.color = VisionOsGlassStyle.PrimaryTintBg;
+            _convStatusBadgeBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 158f, 28f, 14f, 1.2f, 0.72f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan);
+            _convStatusBadgeBg.raycastTarget = false;
+
+            _convStatusBadgeLabel = CreateText("BadgeLabel", badgeGo.transform, "REAL-TIME 3D", 12f,
+                Vector2.zero, new Vector2(150f, 24f), TextAlignmentOptions.Center, VisionOsGlassStyle.PrimaryCyan);
+            _convStatusBadgeLabel.fontStyle = FontStyles.Bold;
+            _convStatusBadgeLabel.characterSpacing = 1.1f;
+
+            var heroHead = CreateText("HeroHeading", heroCard.transform, "2D TO 3D DEPTH ENGINE", 17.5f,
+                new Vector2(0f, 148f), new Vector2(380f, 26f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceText);
+            heroHead.fontStyle = FontStyles.Bold;
+
+            _convMediaTitleLabel = CreateText("HeroMediaName", heroCard.transform, "Ready for local video or browser", 13.5f,
+                new Vector2(0f, 122f), new Vector2(376f, 22f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            _convMediaTitleLabel.overflowMode = TextOverflowModes.Ellipsis;
+
+            // Signature Stitch Dual-Tone Progress Ring (172 x 172)
+            var ringRoot = new GameObject("DualToneProgressRing");
+            ringRoot.transform.SetParent(heroCard.transform, false);
+            var ringRootRt = ringRoot.AddComponent<RectTransform>();
+            ringRootRt.anchoredPosition = new Vector2(0f, 4f);
+            ringRootRt.sizeDelta = new Vector2(172f, 172f);
+
+            // Base outer track (#242A38)
+            var trackRing = new GameObject("OuterTrack");
+            trackRing.transform.SetParent(ringRoot.transform, false);
+            trackRing.AddComponent<RectTransform>().sizeDelta = new Vector2(168f, 168f);
+            var trackImg = trackRing.AddComponent<Image>();
+            trackImg.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(128, 0.80f, 0.96f);
+            trackImg.color = VisionOsGlassStyle.SurfaceContainerHighBg;
+            trackImg.raycastTarget = false;
+
+            // Inner Champagne Gold Ring (#DFC390)
+            var goldRing = new GameObject("ChampagneInnerRing");
+            goldRing.transform.SetParent(ringRoot.transform, false);
+            goldRing.AddComponent<RectTransform>().sizeDelta = new Vector2(134f, 134f);
+            var goldImg = goldRing.AddComponent<Image>();
+            goldImg.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(128, 0.86f, 0.96f);
+            goldImg.color = VisionOsGlassStyle.SecondaryGold;
+            goldImg.raycastTarget = false;
+
+            // Luminous Cyan Radial Fill Arc (#22D3EE)
+            var cyanArc = new GameObject("CyanProgressArc");
+            cyanArc.transform.SetParent(ringRoot.transform, false);
+            cyanArc.AddComponent<RectTransform>().sizeDelta = new Vector2(168f, 168f);
+            _convProgressArc = cyanArc.AddComponent<Image>();
+            _convProgressArc.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(128, 0.80f, 0.96f);
+            _convProgressArc.color = VisionOsGlassStyle.PrimaryContainerCyan;
+            _convProgressArc.type = Image.Type.Filled;
+            _convProgressArc.fillMethod = Image.FillMethod.Radial360;
+            _convProgressArc.fillOrigin = (int)Image.Origin360.Top;
+            _convProgressArc.fillClockwise = true;
+            _convProgressArc.fillAmount = 0.72f;
+            _convProgressArc.raycastTarget = false;
+
+            // Center cyan play triangle + live metric
+            var centerIcon = CreatePlayIconImage("RingCenterIcon", ringRoot.transform, 28f, VisionOsGlassStyle.PrimaryCyan);
+            centerIcon.rectTransform.anchoredPosition = new Vector2(0f, 16f);
+
+            _convProgressPctLabel = CreateText("RingCenterPct", ringRoot.transform, "LIVE", 19f,
+                new Vector2(0f, -18f), new Vector2(110f, 28f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceText);
+            _convProgressPctLabel.fontStyle = FontStyles.Bold;
+
+            _convStatsLabel = CreateText("HeroStats", heroCard.transform, "Depth 53%  •  VR Stereo  •  Real-Time", 13.5f,
+                new Vector2(0f, -116f), new Vector2(380f, 24f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            // Two Stitch button-secondary pills
+            _convPlayPauseBtn = CreateStyledPillButton("ConvPlayPauseBtn", heroCard.transform, "Play",
+                new Vector2(-82f, -172f), new Vector2(142f, 40f), 15f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _, out _convPlayPauseLabel);
+            _convPlayPauseBtn.onClick.AddListener(OnPlayPauseClicked);
+
+            _convToggle3DBtn = CreateStyledPillButton("ConvToggle3DBtn", heroCard.transform, "3D Active",
+                new Vector2(82f, -172f), new Vector2(142f, 40f), 15f,
+                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
+                VisionOsGlassStyle.PrimaryContainerCyan, 1.3f, out _, out _convToggle3DLabel);
+            _convToggle3DBtn.onClick.AddListener(OnToggle3DClicked);
+
+            // ---- Right Spatial Output Settings Card (340 x 454) ----
+            const float rightW = 340f;
+            var rightCard = CreateCardContainer("SpatialOutputCard", _conversionsTabRoot.transform,
+                new Vector2(218f, -34f), new Vector2(rightW, cardH), 20f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.35f);
+
+            var rightTitle = CreateText("RightTitle", rightCard.transform, "Spatial Output Settings", 17.5f,
+                new Vector2(0f, 194f), new Vector2(300f, 26f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            rightTitle.fontStyle = FontStyles.Bold;
+
+            // Depth Intensity 3-Segment Selector (Balanced | High | Extreme)
+            CreateText("DepthIntensityLbl", rightCard.transform, "Depth Intensity", 13.5f,
+                new Vector2(0f, 158f), new Vector2(300f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+
+            var segTrack = CreateCardContainer("DepthSegTrack", rightCard.transform,
+                new Vector2(0f, 122f), new Vector2(300f, 38f), 10f,
+                VisionOsGlassStyle.SurfaceContainerLowestBg, VisionOsGlassStyle.OutlineVariantColor, 1.0f);
+
+            _depthPresetBtns.Clear();
+            (string lbl, float val, float x)[] depthPresets =
+            {
+                ("Balanced", 0.024f, -98f),
+                ("High",     0.036f,   0f),
+                ("Extreme",  0.052f,  98f)
+            };
+            for (int i = 0; i < depthPresets.Length; i++)
+            {
+                var p = depthPresets[i];
+                var segBtn = CreateStyledPillButton($"DepthSeg_{p.lbl}", segTrack.transform, p.lbl,
+                    new Vector2(p.x, 0f), new Vector2(94f, 30f), 13f,
+                    Color.clear, VisionOsGlassStyle.OnSurfaceVariantText,
+                    VisionOsGlassStyle.OutlineVariantColor, 0.0f, out var sBg, out var sLbl);
+                segBtn.onClick.AddListener(() =>
+                {
+                    playerController?.SetDepthStrength(p.val);
+                    SyncSettingsSlidersFromController();
+                    RefreshConversionsTabState();
+                });
+                _depthPresetBtns.Add(new SegmentBtnSlot
+                {
+                    Button = segBtn,
+                    Bg = sBg,
+                    Label = sLbl,
+                    DepthStrengthValue = p.val,
+                    Width = 94f,
+                    Height = 30f
+                });
+            }
+
+            // Stitch COMPONENT: toggle-description cards
+            _convCurvedSwitch = CreateDescriptionToggleCard("CurvedProjCard", rightCard.transform,
+                "Curved Cinema Projection", "Wrap screen onto a 140° theater arc.",
+                new Vector2(0f, 46f), new Vector2(300f, 70f), () =>
+                {
+                    playerController?.ToggleScreenFlatCurved();
+                    SyncSettingsSlidersFromController();
+                    RefreshAllUiState();
+                });
+
+            _convAutoDepthSwitch = CreateDescriptionToggleCard("AutoDepthCard", rightCard.transform,
+                "Auto 3D Depth", "Adaptive per-frame stereo pop-out.",
+                new Vector2(0f, -34f), new Vector2(300f, 70f), () =>
+                {
+                    playerController?.ToggleAutoDepthStrength();
+                    RefreshAllUiState();
+                });
+
+            _convAutoConvSwitch = CreateDescriptionToggleCard("AutoConvCard", rightCard.transform,
+                "Auto Convergence", "Dynamic comfort for close-ups.",
+                new Vector2(0f, -114f), new Vector2(300f, 70f), () =>
+                {
+                    playerController?.ToggleAutoConvergence();
+                    RefreshAllUiState();
+                });
+
+            // Output Spec Summary Card (2 columns: FORMAT | ENGINE)
+            var specCard = CreateCardContainer("OutputSpecSummary", rightCard.transform,
+                new Vector2(0f, -186f), new Vector2(300f, 54f), 12f,
+                VisionOsGlassStyle.SurfaceContainerLowBg, VisionOsGlassStyle.OutlineVariantColor, 1.1f);
+
+            var fmtHdr = CreateText("FmtHdr", specCard.transform, "FORMAT", 10.5f,
+                new Vector2(-72f, 12f), new Vector2(130f, 16f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            fmtHdr.characterSpacing = 1.2f;
+            _convSpecFormatLabel = CreateText("FmtVal", specCard.transform, "VR Stereo", 13.5f,
+                new Vector2(-72f, -10f), new Vector2(130f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            _convSpecFormatLabel.fontStyle = FontStyles.Bold;
+
+            var engHdr = CreateText("EngHdr", specCard.transform, "ENGINE", 10.5f,
+                new Vector2(76f, 12f), new Vector2(130f, 16f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            engHdr.characterSpacing = 1.2f;
+            _convSpecEngineLabel = CreateText("EngVal", specCard.transform, "Depth AI", 13.5f,
+                new Vector2(76f, -10f), new Vector2(130f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.SecondaryGold);
+            _convSpecEngineLabel.fontStyle = FontStyles.Bold;
+
+            _conversionsTabRoot.SetActive(false);
+        }
+
+        // ==================== Tab 4: Settings (Screen & Environment) ====================
+
+        private void BuildSettingsTab(Transform stageParent, float stageW)
+        {
+            _settingsTabRoot = new GameObject("Tab_Settings");
+            _settingsTabRoot.transform.SetParent(stageParent, false);
+            var rt = _settingsTabRoot.AddComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            var title = CreateText("SetTitle", _settingsTabRoot.transform, "SCREEN & ENVIRONMENT", 24f,
+                new Vector2(-176f, 252f), new Vector2(420f, 32f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            title.fontStyle = FontStyles.Bold;
+            title.characterSpacing = 1.4f;
+
+            CreateText("SetSubtitle", _settingsTabRoot.transform,
+                "Adjust virtual theater geometry, 3D depth strength, and beach atmosphere.", 13f,
+                new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            var recenterTopBtn = CreateStyledPillButton("SettingsRecenterTopBtn", _settingsTabRoot.transform, "Recenter",
+                new Vector2(276f, 244f), new Vector2(118f, 36f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            recenterTopBtn.onClick.AddListener(() =>
+            {
+                playerController?.RecenterScreen();
+                SyncSettingsSlidersFromController();
+            });
+
+            var closeBtn = CreateCircleButton("CloseSetBtn", _settingsTabRoot.transform, "X", 15.5f,
+                new Vector2(374f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
+                textColor: VisionOsGlassStyle.OnSurfaceVariantText);
+            closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
+
+            // Sliders container card
+            var slidersCard = CreateCardContainer("SettingsSlidersCard", _settingsTabRoot.transform,
+                new Vector2(0f, 16f), new Vector2(768f, 344f), 18f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.25f);
+
+            _uiDepthSlider = CreateConsumerSlider("DepthSlider", slidersCard.transform, "3D Depth",
+                new Vector2(0f, 130f), 0f, 0.06f, 0.032f, out _uiDepthVal);
+            _uiDepthSlider.onValueChanged.AddListener(v =>
+            {
+                playerController?.SetDepthStrength(v);
+                if (_uiDepthVal != null) _uiDepthVal.text = $"{Mathf.RoundToInt((v / 0.06f) * 100f)}%";
+            });
+
+            _uiSizeSlider = CreateConsumerSlider("SizeSlider", slidersCard.transform, "Screen Size",
+                new Vector2(0f, 78f), 0.5f, 3.5f, 1.0f, out _uiSizeVal);
+            _uiSizeSlider.onValueChanged.AddListener(v =>
+            {
+                playerController?.SetScreenScale(v);
+                if (_uiSizeVal != null) _uiSizeVal.text = $"{v * 100f:F0}%";
+            });
+
+            _uiDistSlider = CreateConsumerSlider("DistSlider", slidersCard.transform, "Distance",
+                new Vector2(0f, 26f), 1.5f, 40f, 4.5f, out _uiDistVal);
+            _uiDistSlider.onValueChanged.AddListener(v =>
+            {
+                playerController?.SetScreenDistance(v);
+                if (_uiDistVal != null) _uiDistVal.text = $"{v:F1}m";
+            });
+
+            _uiCurveSlider = CreateConsumerSlider("CurveSlider", slidersCard.transform, "Screen Arc",
+                new Vector2(0f, -26f), 0f, 1f, 0f, out _uiCurveVal);
+            _uiCurveSlider.onValueChanged.AddListener(v =>
+            {
+                playerController?.SetScreenCurvature(v);
+                RefreshSettingsTabState();
+                RefreshRailCinemaBadge();
+            });
+
+            _uiSunHeightSlider = CreateConsumerSlider("SunHeightSlider", slidersCard.transform, "Sun Height",
+                new Vector2(0f, -78f), -18f, 75f, 24f, out _uiSunHeightVal);
+            _uiSunHeightSlider.onValueChanged.AddListener(v =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.SetSunElevation(v);
+                if (_uiSunHeightVal != null) _uiSunHeightVal.text = $"{v:F0}°";
+            });
+
+            _uiSunAngleSlider = CreateConsumerSlider("SunAngleSlider", slidersCard.transform, "Sun Angle",
+                new Vector2(0f, -130f), -180f, 180f, 18f, out _uiSunAngleVal);
+            _uiSunAngleSlider.onValueChanged.AddListener(v =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.SetSunAzimuth(v);
+                if (_uiSunAngleVal != null) _uiSunAngleVal.text = $"{v:F0}°";
+            });
+
+            // Quick Environment & Screen Action Pills
+            float pillY = -212f;
+            _uiFlatCurvedBtn = CreateStyledPillButton("FlatCurvedBtn", _settingsTabRoot.transform, "Flat Screen",
+                new Vector2(-282f, pillY), new Vector2(180f, 44f), 15f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _uiFlatCurvedLabel);
+            _uiFlatCurvedBtn.onClick.AddListener(() =>
+            {
+                playerController?.ToggleScreenFlatCurved();
+                if (_uiCurveSlider != null && playerController != null)
+                    _uiCurveSlider.SetValueWithoutNotify(playerController.ScreenCurvature);
+                RefreshAllUiState();
+            });
+
+            _uiEnvBtn = CreateStyledPillButton("EnvToggleBtn", _settingsTabRoot.transform, "Beach",
+                new Vector2(-94f, pillY), new Vector2(180f, 44f), 15f,
+                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
+                VisionOsGlassStyle.PrimaryContainerCyan, 1.25f, out _, out _uiEnvLabel);
+            _uiEnvBtn.onClick.AddListener(() =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.ToggleEnvironment();
+                RefreshSettingsTabState();
+            });
+
+            _uiTimeBtn = CreateStyledPillButton("TimeOfDayBtn", _settingsTabRoot.transform, "Day",
+                new Vector2(94f, pillY), new Vector2(180f, 44f), 15f,
+                VisionOsGlassStyle.SecondaryContainerGold, VisionOsGlassStyle.SecondaryGold,
+                VisionOsGlassStyle.SecondaryGold, 1.25f, out _, out _uiTimeLabel);
+            _uiTimeBtn.onClick.AddListener(() =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.CycleTimeOfDay();
+                RefreshSettingsTabState();
+            });
+
+            var recenterBtn = CreateStyledPillButton("RecenterBtn", _settingsTabRoot.transform, "Recenter Screen",
+                new Vector2(282f, pillY), new Vector2(180f, 44f), 15f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            recenterBtn.onClick.AddListener(() =>
+            {
+                playerController?.RecenterScreen();
+                SyncSettingsSlidersFromController();
+            });
+
+            _settingsTabRoot.SetActive(false);
+        }
+
+        private void BuildDevDebugPanel()
+        {
+            _devDebugPanel = new GameObject("DevDebugTelemetryPanel");
+            _devDebugPanel.transform.SetParent(transform, false);
+            var rt = _devDebugPanel.AddComponent<RectTransform>();
+            rt.anchoredPosition = new Vector2(0f, -148f);
+            rt.sizeDelta = new Vector2(780f, 150f);
+
+            var bg = _devDebugPanel.AddComponent<Image>();
+            bg.color = VisionOsGlassStyle.SurfaceContainerLowestBg;
+            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 780f, 150f, 18f, 1.3f);
+            bg.raycastTarget = false;
+
+            _devDebugText = CreateText("DevDebugText", _devDebugPanel.transform, "DEV DEBUG — Initializing...", 14.5f,
+                new Vector2(-72f, 0f), new Vector2(610f, 134f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.PrimaryCyan);
+            _devDebugText.textWrappingMode = TextWrappingModes.Normal;
+            _devDebugText.raycastTarget = false;
+
+            _devModelBtn = CreateStyledPillButton("DevModelCycleBtn", _devDebugPanel.transform, "Model",
+                new Vector2(308f, 0f), new Vector2(132f, 48f), 15.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _devModelBtnLabel);
+            _devModelBtn.onClick.AddListener(OnDevCycleModelClicked);
+
+            bool showDev = playerController != null && playerController.IsDevDebugEnabled;
+            _devDebugPanel.SetActive(showDev);
+        }
+
+        // ==================== Actions & Navigation ====================
+
+        private void ToggleSpatialShell()
+        {
+            bool nextOpen = _spatialShellPanel == null || !_spatialShellPanel.activeSelf;
+            SetSpatialShellOpen(nextOpen);
+        }
+
+        private void SetSpatialShellOpen(bool open, ShellTab? targetTab = null)
+        {
+            if (targetTab.HasValue)
+                _activeTab = targetTab.Value;
+
+            if (open)
+            {
+                if (playerController != null && playerController.LocalVideos.Count == 0)
+                    playerController.RefreshLocalVideos();
+                RebuildFilteredMedia();
+                SyncSettingsSlidersFromController();
+                SelectShellTab(_activeTab);
+            }
+
+            if (_spatialShellPanel != null)
+                _spatialShellPanel.SetActive(open);
+
+            RefreshAllUiState();
+            OnDrawerOpenChanged?.Invoke(IsAnyDrawerOpen);
+        }
+
+        private void SelectShellTab(ShellTab tab)
+        {
+            _activeTab = tab;
+
+            if (_homeTabRoot != null) _homeTabRoot.SetActive(tab == ShellTab.Home);
+            if (_libraryTabRoot != null) _libraryTabRoot.SetActive(tab == ShellTab.Library);
+            if (_conversionsTabRoot != null) _conversionsTabRoot.SetActive(tab == ShellTab.Conversions);
+            if (_settingsTabRoot != null) _settingsTabRoot.SetActive(tab == ShellTab.Settings);
+
+            for (int i = 0; i < _navItems.Count; i++)
+            {
+                var item = _navItems[i];
+                bool active = item.Tab == tab;
+                if (item.Bg != null)
+                {
+                    item.Bg.color = active ? VisionOsGlassStyle.PrimaryTintBg : Color.clear;
+                    item.Bg.material = active
+                        ? VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                            _glassShader, 176f, 42f, 12f, 1.35f, 0.78f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan)
+                        : null;
+                }
+                Color textCol = active ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+                if (item.IconLabel != null) item.IconLabel.color = textCol;
+                if (item.TitleLabel != null) item.TitleLabel.color = textCol;
+            }
+
+            if (tab == ShellTab.Home) RenderHomeCards();
+            else if (tab == ShellTab.Library) RenderLibraryPage();
+            else if (tab == ShellTab.Conversions) RefreshConversionsTabState();
+            else if (tab == ShellTab.Settings)
+            {
+                SyncSettingsSlidersFromController();
+                RefreshSettingsTabState();
+            }
+        }
+
+        private void OnLaunchCinemaClicked()
+        {
+            if (playerController == null)
+            {
+                SetSpatialShellOpen(false);
+                return;
+            }
+
+            if (playerController.IsIdleBlackScreen)
+            {
+                if (_filteredMedia.Count > 0)
+                    playerController.PlayLocalVideo(_filteredMedia[0]);
+                else if (playerController.LocalVideos.Count > 0)
+                    playerController.PlayLocalVideo(playerController.LocalVideos[0]);
+                else
+                    playerController.StartLiveDemo();
+            }
+            else if (!playerController.IsPlayingMedia)
+            {
+                playerController.TogglePlayPause();
+            }
+
+            SetSpatialShellOpen(false);
+        }
+
+        private void OnPlayPauseClicked()
+        {
+            if (playerController == null) return;
+            if (playerController.IsIdleBlackScreen)
+            {
+                SetSpatialShellOpen(true, ShellTab.Home);
+                return;
+            }
+            playerController.TogglePlayPause();
+            RefreshAllUiState();
+        }
+
+        private void OnStopClicked()
+        {
+            playerController?.EnterIdleBlackScreen();
+            RefreshAllUiState();
+        }
+
+        private void SkipLocalMediaSeconds(double deltaSeconds)
+        {
+            if (playerController == null || !playerController.CanSeekLocalMedia)
+                return;
+
+            double duration = playerController.LocalMediaDurationSeconds;
+            if (duration <= 0.1)
+                return;
+
+            double target = Math.Max(0.0, Math.Min(duration, playerController.LocalMediaPositionSeconds + deltaSeconds));
+            playerController.SeekLocalMediaSeconds(target);
+            _lastSeekerUserInputTime = Time.unscaledTime;
+            if (_seekerSlider != null)
+                _seekerSlider.SetValueWithoutNotify(Mathf.Clamp01((float)(target / duration)));
+            if (_seekerElapsedLabel != null)
+                _seekerElapsedLabel.text = FormatTimeSeconds(target);
+        }
+
+        private void OnBrowserClicked()
+        {
+            playerController?.ToggleBrowserMode();
+            RefreshAllUiState();
+        }
+
+        private void OnToggle3DClicked()
+        {
+            playerController?.ToggleSimple3DMode();
+            RefreshAllUiState();
+        }
+
+        private void OnDevCycleModelClicked()
+        {
+            if (playerController == null || depthEstimator == null) return;
+            int next = ((int)depthEstimator.ActivePreset + 1) % 3;
+            playerController.SetModelPreset(next);
+            RefreshAllUiState();
         }
 
         private void OnSeekerSliderChanged(float normalizedValue)
@@ -608,6 +1715,8 @@ namespace Quest2DTo3D
             }
         }
 
+        // ==================== Layout & State Refresh ====================
+
         private void ApplyDockExpandedLayout(bool expanded, bool force = false)
         {
             if (!force && _isDockExpanded == expanded)
@@ -617,40 +1726,38 @@ namespace Quest2DTo3D
             float dockH = expanded ? DockExpandedHeight : DockCompactHeight;
 
             if (_dockRt != null)
-                _dockRt.sizeDelta = new Vector2(900f, dockH);
+                _dockRt.sizeDelta = new Vector2(DockWidth, dockH);
 
             if (_dockBg != null)
-                _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 900f, dockH, 34f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
+                _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, DockWidth, dockH, 24f, 1.35f, 0.52f, 0.07f, 0.006f, 0.05f,
+                    VisionOsGlassStyle.OutlineVariantColor);
 
             if (_dockCollider == null)
                 _dockCollider = GetComponent<BoxCollider>();
             if (_dockCollider != null)
             {
                 _dockCollider.center = new Vector3(0f, 0f, 6f);
-                _dockCollider.size = new Vector3(900f, dockH, 2f);
+                _dockCollider.size = new Vector3(DockWidth, dockH, 2f);
             }
 
             if (_nowPlayingTitle != null)
-                _nowPlayingTitle.rectTransform.anchoredPosition = new Vector2(0f, expanded ? 62f : 38f);
+            {
+                _nowPlayingTitle.gameObject.SetActive(expanded);
+                _nowPlayingTitle.rectTransform.anchoredPosition = new Vector2(0f, 48f);
+            }
 
             if (_seekerRow != null)
                 _seekerRow.SetActive(expanded);
 
-            if (_pillRowRt != null)
-                _pillRowRt.anchoredPosition = new Vector2(0f, expanded ? -42f : -18f);
+            if (_transportRowRt != null)
+                _transportRowRt.anchoredPosition = new Vector2(0f, expanded ? -26f : 0f);
 
-            float halfDock = dockH * 0.5f;
-            if (_mediaPickerPanel != null)
+            if (_spatialShellPanel != null)
             {
-                var rt = _mediaPickerPanel.GetComponent<RectTransform>();
+                var rt = _spatialShellPanel.GetComponent<RectTransform>();
                 if (rt != null)
-                    rt.anchoredPosition = new Vector2(0f, halfDock + 17f + rt.sizeDelta.y * 0.5f);
-            }
-            if (_displayDrawerPanel != null)
-            {
-                var rt = _displayDrawerPanel.GetComponent<RectTransform>();
-                if (rt != null)
-                    rt.anchoredPosition = new Vector2(0f, halfDock + 17f + rt.sizeDelta.y * 0.5f);
+                    rt.anchoredPosition = new Vector2(0f, dockH * 0.5f + 20f + ShellHeight * 0.5f);
             }
         }
 
@@ -666,7 +1773,6 @@ namespace Quest2DTo3D
             if (_seekerDurationLabel != null)
                 _seekerDurationLabel.text = FormatTimeSeconds(duration);
 
-            // Avoid overwriting slider knob while user is scrubbing or waiting for ExoPlayer seek settle
             if (Time.unscaledTime - _lastSeekerUserInputTime < 0.45f)
                 return;
 
@@ -678,469 +1784,18 @@ namespace Quest2DTo3D
                 _seekerElapsedLabel.text = FormatTimeSeconds(pos);
         }
 
-        private static string FormatTimeSeconds(double seconds)
-        {
-            if (seconds < 0.0 || double.IsNaN(seconds) || double.IsInfinity(seconds))
-                seconds = 0.0;
-            int total = (int)Math.Floor(seconds);
-            int hours = total / 3600;
-            int mins = (total % 3600) / 60;
-            int secs = total % 60;
-            return hours > 0 ? $"{hours}:{mins:D2}:{secs:D2}" : $"{mins}:{secs:D2}";
-        }
-
-        private void BuildMediaPickerDrawer()
-        {
-            if (_thumbnailLoader == null)
-            {
-                _thumbnailLoader = GetComponent<MediaThumbnailLoader>();
-                if (_thumbnailLoader == null)
-                    _thumbnailLoader = gameObject.AddComponent<MediaThumbnailLoader>();
-            }
-
-            const float panelW = 920f;
-            const float panelH = 516f;
-
-            _mediaPickerPanel = new GameObject("MediaPicker_Drawer");
-            _mediaPickerPanel.transform.SetParent(transform, false);
-            var rt = _mediaPickerPanel.AddComponent<RectTransform>();
-            rt.anchoredPosition = new Vector2(0f, 342f);
-            rt.sizeDelta = new Vector2(panelW, panelH);
-
-            var bg = _mediaPickerPanel.AddComponent<Image>();
-            bg.color = VisionOsGlassStyle.PanelGlassBg;
-            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, panelW, panelH, 32f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
-
-            var bgCol = _mediaPickerPanel.AddComponent<BoxCollider>();
-            bgCol.center = new Vector3(0f, 0f, 2f);
-            bgCol.size = new Vector3(panelW, panelH, 4f);
-
-            // Header
-            CreateText("MediaHeader", _mediaPickerPanel.transform, "Local Videos", 24f,
-                new Vector2(-288f, 222f), new Vector2(280f, 38f), TextAlignmentOptions.MidlineLeft,
-                VisionOsGlassStyle.PrimaryTextColor);
-
-            _mediaCountLabel = CreateText("MediaCount", _mediaPickerPanel.transform, "0 videos", 18f,
-                new Vector2(-46f, 222f), new Vector2(240f, 32f), TextAlignmentOptions.MidlineLeft,
-                VisionOsGlassStyle.SecondaryTextColor);
-
-            var refreshBtn = CreatePillButton("RefreshMediaBtn", _mediaPickerPanel.transform, "Refresh",
-                new Vector2(302f, 222f), new Vector2(118f, 40f), 18f, VisionOsGlassStyle.PillNeutralBg, out _);
-            refreshBtn.onClick.AddListener(() => playerController?.RefreshLocalVideos());
-
-            var closeBtn = CreatePillButton("CloseMediaBtn", _mediaPickerPanel.transform, "X",
-                new Vector2(404f, 222f), new Vector2(56f, 40f), 19f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
-            closeBtn.onClick.AddListener(() => SetMediaPickerOpen(false));
-
-            // Folder filter chips row (5 reusable slots)
-            _filterChips.Clear();
-            for (int i = 0; i < 5; i++)
-            {
-                float x = -344f + i * 172f;
-                var chipBtn = CreatePillButton($"FilterChip_{i}", _mediaPickerPanel.transform, "All",
-                    new Vector2(x, 168f), new Vector2(158f, 36f), 17f, VisionOsGlassStyle.PillInactiveDarkBg, out var chipLbl);
-                var slot = new FilterChipSlot
-                {
-                    Root = chipBtn.gameObject,
-                    Button = chipBtn,
-                    Bg = chipBtn.GetComponent<Image>(),
-                    Label = chipLbl,
-                    FolderName = "All"
-                };
-                chipBtn.onClick.AddListener(() =>
-                {
-                    _activeFolderFilter = slot.FolderName;
-                    _currentPage = 0;
-                    RebuildFilteredMedia();
-                });
-                _filterChips.Add(slot);
-            }
-
-            // 3x2 Thumbnail Grid Cards
-            _mediaRows.Clear();
-            const float cardW = 274f;
-            const float cardH = 164f;
-            const float gapX = 18f;
-            const float gapY = 16f;
-            const float thumbW = 258f;
-            const float thumbH = 104f;
-            float gridStartX = -(cardW + gapX);
-            float gridStartY = 56f;
-
-            for (int i = 0; i < ItemsPerPage; i++)
-            {
-                int col = i % GridColumns;
-                int row = i / GridColumns;
-                float cx = gridStartX + col * (cardW + gapX);
-                float cy = gridStartY - row * (cardH + gapY);
-
-                var cardGo = new GameObject($"MediaCard_{i}");
-                cardGo.transform.SetParent(_mediaPickerPanel.transform, false);
-                var cardRt = cardGo.AddComponent<RectTransform>();
-                cardRt.anchoredPosition = new Vector2(cx, cy);
-                cardRt.sizeDelta = new Vector2(cardW, cardH);
-
-                var cardImg = cardGo.AddComponent<Image>();
-                cardImg.color = VisionOsGlassStyle.PillNeutralBg;
-                cardImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, cardW, cardH, 20f, 1.25f);
-
-                var cardBtn = cardGo.AddComponent<Button>();
-                cardBtn.targetGraphic = cardImg;
-
-                var cardCol = cardGo.AddComponent<BoxCollider>();
-                cardCol.size = new Vector3(cardW, cardH, 6f);
-
-                // Thumbnail container background (dark cinematic slate while thumbnail loads)
-                var thumbBgGo = new GameObject("ThumbBg");
-                thumbBgGo.transform.SetParent(cardGo.transform, false);
-                var thumbBgRt = thumbBgGo.AddComponent<RectTransform>();
-                thumbBgRt.anchoredPosition = new Vector2(0f, 22f);
-                thumbBgRt.sizeDelta = new Vector2(thumbW, thumbH);
-                var thumbBgImg = thumbBgGo.AddComponent<Image>();
-                thumbBgImg.color = new Color(0.06f, 0.09f, 0.14f, 0.96f);
-                thumbBgImg.raycastTarget = false;
-
-                // Actual Video Thumbnail RawImage
-                var thumbGo = new GameObject("Thumbnail");
-                thumbGo.transform.SetParent(thumbBgGo.transform, false);
-                var thumbRt = thumbGo.AddComponent<RectTransform>();
-                thumbRt.anchorMin = Vector2.zero;
-                thumbRt.anchorMax = Vector2.one;
-                thumbRt.offsetMin = Vector2.zero;
-                thumbRt.offsetMax = Vector2.zero;
-                var thumbRaw = thumbGo.AddComponent<RawImage>();
-                thumbRaw.color = Color.white;
-                thumbRaw.raycastTarget = false;
-                thumbRaw.enabled = false;
-
-                // Subtle centered Play placeholder icon while thumbnail loads or if unavailable
-                var placeholderTxt = CreateText("PlaceholderIcon", thumbBgGo.transform, "▶", 28f,
-                    Vector2.zero, new Vector2(60f, 44f), TextAlignmentOptions.Center,
-                    new Color(0.82f, 0.90f, 1.0f, 0.45f));
-
-                // Bottom-right duration badge overlay on thumbnail
-                var durBadgeGo = new GameObject("DurationBadge");
-                durBadgeGo.transform.SetParent(thumbBgGo.transform, false);
-                var durBadgeRt = durBadgeGo.AddComponent<RectTransform>();
-                durBadgeRt.anchorMin = new Vector2(1f, 0f);
-                durBadgeRt.anchorMax = new Vector2(1f, 0f);
-                durBadgeRt.pivot = new Vector2(1f, 0f);
-                durBadgeRt.anchoredPosition = new Vector2(-6f, 6f);
-                durBadgeRt.sizeDelta = new Vector2(64f, 22f);
-                var durBadgeImg = durBadgeGo.AddComponent<Image>();
-                durBadgeImg.color = new Color(0.02f, 0.04f, 0.08f, 0.80f);
-                durBadgeImg.raycastTarget = false;
-
-                var durTxt = CreateText("DurLabel", durBadgeGo.transform, "", 13f,
-                    Vector2.zero, new Vector2(60f, 20f), TextAlignmentOptions.Center,
-                    Color.white);
-                durBadgeGo.SetActive(false);
-
-                // Title & Folder/Size subtitle beneath thumbnail
-                var titleTxt = CreateText("Title", cardGo.transform, "", 16.5f,
-                    new Vector2(0f, -45f), new Vector2(thumbW - 4f, 26f), TextAlignmentOptions.MidlineLeft,
-                    VisionOsGlassStyle.PrimaryTextColor);
-                titleTxt.overflowMode = TextOverflowModes.Ellipsis;
-                titleTxt.fontStyle = FontStyles.Bold;
-
-                var metaTxt = CreateText("Meta", cardGo.transform, "", 13.5f,
-                    new Vector2(0f, -66f), new Vector2(thumbW - 4f, 22f), TextAlignmentOptions.MidlineLeft,
-                    VisionOsGlassStyle.SecondaryTextColor);
-                metaTxt.overflowMode = TextOverflowModes.Ellipsis;
-
-                var slot = new MediaRowSlot
-                {
-                    Root = cardGo,
-                    Button = cardBtn,
-                    Bg = cardImg,
-                    Thumbnail = thumbRaw,
-                    PlaceholderIcon = placeholderTxt.gameObject,
-                    DurationBadge = durBadgeGo,
-                    DurationLabel = durTxt,
-                    Title = titleTxt,
-                    Meta = metaTxt
-                };
-
-                cardBtn.onClick.AddListener(() =>
-                {
-                    if (slot.BoundItem != null)
-                    {
-                        playerController?.PlayLocalVideo(slot.BoundItem);
-                        SetMediaPickerOpen(false);
-                    }
-                });
-
-                _mediaRows.Add(slot);
-            }
-
-            // Empty state helper
-            _mediaEmptyLabel = CreateText("EmptyMediaHint", _mediaPickerPanel.transform,
-                "No local videos found.\nCopy videos to your Quest Movies or Downloads folder, then tap Refresh.", 20f,
-                new Vector2(0f, -20f), new Vector2(760f, 96f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.SecondaryTextColor);
-            _mediaEmptyLabel.textWrappingMode = TextWrappingModes.Normal;
-            _mediaEmptyLabel.gameObject.SetActive(false);
-
-            // Pagination footer
-            _prevPageBtn = CreatePillButton("PrevPageBtn", _mediaPickerPanel.transform, "< Prev",
-                new Vector2(-260f, -226f), new Vector2(124f, 40f), 18f, VisionOsGlassStyle.PillNeutralBg, out _);
-            _prevPageBtn.onClick.AddListener(() =>
-            {
-                if (_currentPage > 0)
-                {
-                    _currentPage--;
-                    RenderMediaPickerPage();
-                }
-            });
-
-            _mediaPageLabel = CreateText("PageLabel", _mediaPickerPanel.transform, "Page 1 / 1", 18f,
-                new Vector2(0f, -226f), new Vector2(220f, 34f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.SecondaryTextColor);
-
-            _nextPageBtn = CreatePillButton("NextPageBtn", _mediaPickerPanel.transform, "Next >",
-                new Vector2(260f, -226f), new Vector2(124f, 40f), 18f, VisionOsGlassStyle.PillNeutralBg, out _);
-            _nextPageBtn.onClick.AddListener(() =>
-            {
-                int totalPages = Mathf.Max(1, Mathf.CeilToInt(_filteredMedia.Count / (float)ItemsPerPage));
-                if (_currentPage < totalPages - 1)
-                {
-                    _currentPage++;
-                    RenderMediaPickerPage();
-                }
-            });
-
-            _mediaPickerPanel.SetActive(false);
-        }
-
-        private void BuildDisplayDrawer()
-        {
-            _displayDrawerPanel = new GameObject("DisplaySettings_Drawer");
-            _displayDrawerPanel.transform.SetParent(transform, false);
-            var rt = _displayDrawerPanel.AddComponent<RectTransform>();
-            rt.anchoredPosition = new Vector2(0f, 292f);
-            rt.sizeDelta = new Vector2(900f, 422f);
-
-            var bg = _displayDrawerPanel.AddComponent<Image>();
-            bg.color = VisionOsGlassStyle.PanelGlassBg;
-            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 900f, 422f, 30f, 1.4f, 0.58f, 0.10f, 0.008f, 0.08f);
-
-            var bgCol = _displayDrawerPanel.AddComponent<BoxCollider>();
-            bgCol.center = new Vector3(0f, 0f, 2f);
-            bgCol.size = new Vector3(900f, 422f, 4f);
-
-            // Header
-            CreateText("DisplayHeader", _displayDrawerPanel.transform, "Screen & Environment", 22f,
-                new Vector2(-240f, 180f), new Vector2(360f, 34f), TextAlignmentOptions.MidlineLeft,
-                VisionOsGlassStyle.PrimaryTextColor);
-
-            var closeBtn = CreatePillButton("CloseDisplayBtn", _displayDrawerPanel.transform, "X",
-                new Vector2(394f, 180f), new Vector2(56f, 38f), 19f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
-            closeBtn.onClick.AddListener(() => SetDisplayDrawerOpen(false));
-
-            // 6 Clean Consumer Sliders (Screen + Sun Height & Angle)
-            _uiDepthSlider = CreateConsumerSlider("DepthSlider", _displayDrawerPanel.transform, "3D Depth",
-                new Vector2(0f, 132f), 0f, 0.06f, 0.032f, out _uiDepthVal);
-            _uiDepthSlider.onValueChanged.AddListener(v =>
-            {
-                playerController?.SetDepthStrength(v);
-                if (_uiDepthVal != null) _uiDepthVal.text = $"{Mathf.RoundToInt((v / 0.06f) * 100f)}%";
-            });
-
-            _uiSizeSlider = CreateConsumerSlider("SizeSlider", _displayDrawerPanel.transform, "Screen Size",
-                new Vector2(0f, 88f), 0.5f, 3.5f, 1.0f, out _uiSizeVal);
-            _uiSizeSlider.onValueChanged.AddListener(v =>
-            {
-                playerController?.SetScreenScale(v);
-                if (_uiSizeVal != null) _uiSizeVal.text = $"{v * 100f:F0}%";
-            });
-
-            _uiDistSlider = CreateConsumerSlider("DistSlider", _displayDrawerPanel.transform, "Distance",
-                new Vector2(0f, 44f), 1.5f, 40f, 4.5f, out _uiDistVal);
-            _uiDistSlider.onValueChanged.AddListener(v =>
-            {
-                playerController?.SetScreenDistance(v);
-                if (_uiDistVal != null) _uiDistVal.text = $"{v:F1}m";
-            });
-
-            _uiCurveSlider = CreateConsumerSlider("CurveSlider", _displayDrawerPanel.transform, "Curve",
-                new Vector2(0f, 0f), 0f, 1f, 0f, out _uiCurveVal);
-            _uiCurveSlider.onValueChanged.AddListener(v =>
-            {
-                playerController?.SetScreenCurvature(v);
-                RefreshDisplayDrawerState();
-            });
-
-            _uiSunHeightSlider = CreateConsumerSlider("SunHeightSlider", _displayDrawerPanel.transform, "Sun Height",
-                new Vector2(0f, -44f), -18f, 75f, 24f, out _uiSunHeightVal);
-            _uiSunHeightSlider.onValueChanged.AddListener(v =>
-            {
-                if (beachEnvironment == null)
-                    beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
-                beachEnvironment?.SetSunElevation(v);
-                if (_uiSunHeightVal != null) _uiSunHeightVal.text = $"{v:F0}°";
-            });
-
-            _uiSunAngleSlider = CreateConsumerSlider("SunAngleSlider", _displayDrawerPanel.transform, "Sun Angle",
-                new Vector2(0f, -88f), -180f, 180f, 18f, out _uiSunAngleVal);
-            _uiSunAngleSlider.onValueChanged.AddListener(v =>
-            {
-                if (beachEnvironment == null)
-                    beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
-                beachEnvironment?.SetSunAzimuth(v);
-                if (_uiSunAngleVal != null) _uiSunAngleVal.text = $"{v:F0}°";
-            });
-
-            // Auto 3D Depth & Auto Convergence toggle pills
-            float autoPillY = -134f;
-            _uiAutoDepthBtn = CreatePillButton("AutoDepthToggleBtn", _displayDrawerPanel.transform, "Auto 3D Depth: On",
-                new Vector2(-215f, autoPillY), new Vector2(408f, 38f), 18f, VisionOsGlassStyle.PillActiveTealBg, out _uiAutoDepthLabel);
-            _uiAutoDepthBtn.onClick.AddListener(() =>
-            {
-                playerController?.ToggleAutoDepthStrength();
-                RefreshDisplayDrawerState();
-            });
-
-            _uiAutoConvBtn = CreatePillButton("AutoConvToggleBtn", _displayDrawerPanel.transform, "Auto Convergence: On",
-                new Vector2(215f, autoPillY), new Vector2(408f, 38f), 18f, VisionOsGlassStyle.PillActiveTealBg, out _uiAutoConvLabel);
-            _uiAutoConvBtn.onClick.AddListener(() =>
-            {
-                playerController?.ToggleAutoConvergence();
-                RefreshDisplayDrawerState();
-            });
-
-            // Quick Consumer Environment & Screen Pills
-            float pillY = -182f;
-            _uiFlatCurvedBtn = CreatePillButton("FlatCurvedBtn", _displayDrawerPanel.transform, "Flat",
-                new Vector2(-285f, pillY), new Vector2(170f, 40f), 18f, VisionOsGlassStyle.PillNeutralBg, out _uiFlatCurvedLabel);
-            _uiFlatCurvedBtn.onClick.AddListener(() =>
-            {
-                playerController?.ToggleScreenFlatCurved();
-                if (_uiCurveSlider != null && playerController != null)
-                    _uiCurveSlider.SetValueWithoutNotify(playerController.ScreenCurvature);
-                RefreshDisplayDrawerState();
-            });
-
-            _uiEnvBtn = CreatePillButton("EnvToggleBtn", _displayDrawerPanel.transform, "Beach",
-                new Vector2(-95f, pillY), new Vector2(170f, 40f), 18f, VisionOsGlassStyle.PillActiveTealBg, out _uiEnvLabel);
-            _uiEnvBtn.onClick.AddListener(() =>
-            {
-                if (beachEnvironment == null)
-                    beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
-                beachEnvironment?.ToggleEnvironment();
-                RefreshDisplayDrawerState();
-            });
-
-            _uiTimeBtn = CreatePillButton("TimeOfDayBtn", _displayDrawerPanel.transform, "Day",
-                new Vector2(95f, pillY), new Vector2(170f, 40f), 18f, VisionOsGlassStyle.PillAmberBg, out _uiTimeLabel);
-            _uiTimeBtn.onClick.AddListener(() =>
-            {
-                if (beachEnvironment == null)
-                    beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
-                beachEnvironment?.CycleTimeOfDay();
-                RefreshDisplayDrawerState();
-            });
-
-            var recenterBtn = CreatePillButton("RecenterBtn", _displayDrawerPanel.transform, "Recenter",
-                new Vector2(285f, pillY), new Vector2(170f, 40f), 18f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
-            recenterBtn.onClick.AddListener(() =>
-            {
-                playerController?.RecenterScreen();
-                SyncDisplaySlidersFromController();
-            });
-
-            _displayDrawerPanel.SetActive(false);
-        }
-
-        // ==================== Actions & State Sync ====================
-
-        private void ToggleMediaPicker()
-        {
-            bool nextOpen = _mediaPickerPanel == null || !_mediaPickerPanel.activeSelf;
-            SetMediaPickerOpen(nextOpen);
-        }
-
-        private void SetMediaPickerOpen(bool open)
-        {
-            if (open)
-            {
-                SetDisplayDrawerOpen(false);
-                if (playerController != null && playerController.LocalVideos.Count == 0)
-                    playerController.RefreshLocalVideos();
-                RebuildFilteredMedia();
-            }
-
-            if (_mediaPickerPanel != null)
-                _mediaPickerPanel.SetActive(open);
-
-            RefreshDockState();
-            OnDrawerOpenChanged?.Invoke(IsAnyDrawerOpen);
-        }
-
-        private void ToggleDisplayDrawer()
-        {
-            bool nextOpen = _displayDrawerPanel == null || !_displayDrawerPanel.activeSelf;
-            SetDisplayDrawerOpen(nextOpen);
-        }
-
-        private void SetDisplayDrawerOpen(bool open)
-        {
-            if (open)
-            {
-                if (_mediaPickerPanel != null)
-                    _mediaPickerPanel.SetActive(false);
-                SyncDisplaySlidersFromController();
-            }
-
-            if (_displayDrawerPanel != null)
-                _displayDrawerPanel.SetActive(open);
-
-            RefreshDockState();
-            OnDrawerOpenChanged?.Invoke(IsAnyDrawerOpen);
-        }
-
-        private void OnPlayPauseClicked()
-        {
-            if (playerController == null) return;
-            if (playerController.IsIdleBlackScreen)
-            {
-                SetMediaPickerOpen(true);
-                return;
-            }
-            playerController.TogglePlayPause();
-            RefreshDockState();
-        }
-
-        private void OnStopClicked()
-        {
-            playerController?.EnterIdleBlackScreen();
-            RefreshDockState();
-        }
-
-        private void OnBrowserClicked()
-        {
-            playerController?.ToggleBrowserMode();
-            RefreshDockState();
-        }
-
-        private void OnToggle3DClicked()
-        {
-            playerController?.ToggleSimple3DMode();
-            RefreshDockState();
-        }
-
         private void RebuildFilteredMedia()
         {
             _filteredMedia.Clear();
             var all = playerController != null ? playerController.LocalVideos : null;
 
-            // Collect unique folders for filter chips
             var folders = new List<string> { "All" };
             if (all != null)
             {
                 for (int i = 0; i < all.Count; i++)
                 {
                     string f = all[i].FolderName;
-                    if (!string.IsNullOrEmpty(f) && !folders.Contains(f) && folders.Count < _filterChips.Count)
+                    if (!string.IsNullOrEmpty(f) && !folders.Contains(f) && folders.Count < _libFolderChips.Count)
                         folders.Add(f);
                 }
 
@@ -1157,17 +1812,16 @@ namespace Quest2DTo3D
                 }
             }
 
-            for (int i = 0; i < _filterChips.Count; i++)
+            for (int i = 0; i < _libFolderChips.Count; i++)
             {
-                var chip = _filterChips[i];
+                var chip = _libFolderChips[i];
                 if (i < folders.Count)
                 {
                     chip.Root.SetActive(true);
-                    chip.FolderName = folders[i];
+                    chip.Key = folders[i];
                     chip.Label.text = folders[i];
-                    chip.Bg.color = string.Equals(_activeFolderFilter, chip.FolderName, StringComparison.OrdinalIgnoreCase)
-                        ? VisionOsGlassStyle.PillActiveTealBg
-                        : VisionOsGlassStyle.PillInactiveDarkBg;
+                    bool active = string.Equals(_activeFolderFilter, chip.Key, StringComparison.OrdinalIgnoreCase);
+                    ApplyChipStyle(chip, active);
                 }
                 else
                 {
@@ -1175,92 +1829,49 @@ namespace Quest2DTo3D
                 }
             }
 
-            int totalPages = Mathf.Max(1, Mathf.CeilToInt(_filteredMedia.Count / (float)ItemsPerPage));
+            int totalPages = Mathf.Max(1, Mathf.CeilToInt(_filteredMedia.Count / (float)LibItemsPerPage));
             _currentPage = Mathf.Clamp(_currentPage, 0, totalPages - 1);
-            RenderMediaPickerPage();
+
+            RenderHomeCards();
+            RenderLibraryPage();
         }
 
-        private void RenderMediaPickerPage()
+        private void RefreshHomeFilterChips()
         {
-            int count = _filteredMedia.Count;
-            if (_mediaCountLabel != null)
-                _mediaCountLabel.text = count == 1 ? "1 video" : $"{count} videos";
+            for (int i = 0; i < _homeFilterChips.Count; i++)
+                ApplyChipStyle(_homeFilterChips[i], i == _homeFilterIndex);
+        }
 
-            int totalPages = Mathf.Max(1, Mathf.CeilToInt(count / (float)ItemsPerPage));
-            _currentPage = Mathf.Clamp(_currentPage, 0, totalPages - 1);
+        private void ApplyChipStyle(FilterChipSlot chip, bool active)
+        {
+            if (chip == null || chip.Bg == null) return;
+            chip.Bg.color = active ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerBg;
+            chip.Bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, chip.Width, chip.Height, chip.Height * 0.5f, 1.25f,
+                active ? 0.80f : 0.42f,
+                rimColor: active ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+            if (chip.Label != null)
+                chip.Label.color = active ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+        }
 
-            if (_mediaPageLabel != null)
-                _mediaPageLabel.text = $"Page {_currentPage + 1} / {totalPages}";
+        private void RenderHomeCards()
+        {
+            var all = playerController != null ? playerController.LocalVideos : null;
+            int total = all != null ? all.Count : 0;
 
-            if (_prevPageBtn != null)
-                _prevPageBtn.gameObject.SetActive(totalPages > 1);
-            if (_nextPageBtn != null)
-                _nextPageBtn.gameObject.SetActive(totalPages > 1);
-
-            if (_mediaEmptyLabel != null)
-                _mediaEmptyLabel.gameObject.SetActive(count == 0);
+            if (_homeEmptyState != null)
+                _homeEmptyState.SetActive(total == 0);
 
             string activePath = playerController != null && !playerController.IsIdleBlackScreen && !playerController.IsBrowserMode
                 ? playerController.CurrentVideoPath
                 : "";
 
-            int startIdx = _currentPage * ItemsPerPage;
-            for (int i = 0; i < _mediaRows.Count; i++)
+            for (int i = 0; i < _homeCards.Count; i++)
             {
-                var slot = _mediaRows[i];
-                int idx = startIdx + i;
-                if (idx < count)
+                var slot = _homeCards[i];
+                if (i < total)
                 {
-                    var item = _filteredMedia[idx];
-                    slot.BoundItem = item;
-                    slot.Root.SetActive(true);
-                    slot.Title.text = item.DisplayName;
-                    slot.Meta.text = item.FormattedFolderAndSize;
-
-                    string dur = item.FormattedDuration;
-                    bool hasDur = !string.IsNullOrEmpty(dur);
-                    if (slot.DurationBadge != null)
-                        slot.DurationBadge.SetActive(hasDur);
-                    if (hasDur && slot.DurationLabel != null)
-                        slot.DurationLabel.text = dur;
-
-                    bool isPlayingThis = !string.IsNullOrEmpty(activePath) &&
-                                         string.Equals(activePath, item.PathOrUri, StringComparison.OrdinalIgnoreCase);
-                    slot.Bg.color = isPlayingThis
-                        ? VisionOsGlassStyle.PillActiveTealBg
-                        : VisionOsGlassStyle.PillNeutralBg;
-
-                    // Bind cached thumbnail immediately or request async extraction
-                    if (slot.Thumbnail != null)
-                    {
-                        if (_thumbnailLoader != null && _thumbnailLoader.TryGetCached(item.PathOrUri, out Texture2D cachedThumb))
-                        {
-                            slot.Thumbnail.texture = cachedThumb;
-                            slot.Thumbnail.enabled = true;
-                            if (slot.PlaceholderIcon != null) slot.PlaceholderIcon.SetActive(false);
-                        }
-                        else
-                        {
-                            slot.Thumbnail.texture = null;
-                            slot.Thumbnail.enabled = false;
-                            if (slot.PlaceholderIcon != null) slot.PlaceholderIcon.SetActive(true);
-
-                            if (_thumbnailLoader != null)
-                            {
-                                var capturedSlot = slot;
-                                var capturedItem = item;
-                                _thumbnailLoader.RequestThumbnail(item.PathOrUri, tex =>
-                                {
-                                    if (capturedSlot == null || capturedSlot.Thumbnail == null || capturedSlot.BoundItem != capturedItem)
-                                        return;
-                                    capturedSlot.Thumbnail.texture = tex;
-                                    capturedSlot.Thumbnail.enabled = true;
-                                    if (capturedSlot.PlaceholderIcon != null)
-                                        capturedSlot.PlaceholderIcon.SetActive(false);
-                                });
-                            }
-                        }
-                    }
+                    BindMediaCard(slot, all[i], activePath);
                 }
                 else
                 {
@@ -1275,7 +1886,119 @@ namespace Quest2DTo3D
             }
         }
 
-        private void SyncDisplaySlidersFromController()
+        private void RenderLibraryPage()
+        {
+            int count = _filteredMedia.Count;
+            if (_libCountLabel != null)
+                _libCountLabel.text = count == 1 ? "1 video" : $"{count} videos";
+
+            int totalPages = Mathf.Max(1, Mathf.CeilToInt(count / (float)LibItemsPerPage));
+            _currentPage = Mathf.Clamp(_currentPage, 0, totalPages - 1);
+
+            if (_libPageLabel != null)
+                _libPageLabel.text = $"Page {_currentPage + 1} / {totalPages}";
+
+            if (_libPrevPageBtn != null) _libPrevPageBtn.gameObject.SetActive(totalPages > 1);
+            if (_libNextPageBtn != null) _libNextPageBtn.gameObject.SetActive(totalPages > 1);
+            if (_libEmptyLabel != null) _libEmptyLabel.gameObject.SetActive(count == 0);
+
+            string activePath = playerController != null && !playerController.IsIdleBlackScreen && !playerController.IsBrowserMode
+                ? playerController.CurrentVideoPath
+                : "";
+
+            int startIdx = _currentPage * LibItemsPerPage;
+            for (int i = 0; i < _libCards.Count; i++)
+            {
+                var slot = _libCards[i];
+                int idx = startIdx + i;
+                if (idx < count)
+                {
+                    BindMediaCard(slot, _filteredMedia[idx], activePath);
+                }
+                else
+                {
+                    slot.BoundItem = null;
+                    if (slot.Thumbnail != null)
+                    {
+                        slot.Thumbnail.texture = null;
+                        slot.Thumbnail.enabled = false;
+                    }
+                    slot.Root.SetActive(false);
+                }
+            }
+        }
+
+        private void BindMediaCard(MediaCardSlot slot, LocalMediaItem item, string activePath)
+        {
+            slot.BoundItem = item;
+            slot.Root.SetActive(true);
+            slot.Title.text = item.DisplayName;
+            slot.Meta.text = item.FormattedFolderAndSize;
+
+            string dur = item.FormattedDuration;
+            bool hasDur = !string.IsNullOrEmpty(dur);
+            if (slot.DurationBadge != null) slot.DurationBadge.SetActive(hasDur);
+            if (hasDur && slot.DurationLabel != null) slot.DurationLabel.text = dur;
+
+            bool isPlayingThis = !string.IsNullOrEmpty(activePath) &&
+                                 string.Equals(activePath, item.PathOrUri, StringComparison.OrdinalIgnoreCase);
+
+            // Card border highlights luminous cyan when active
+            slot.Bg.color = isPlayingThis ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerBg;
+            slot.Bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, slot.Width, slot.Height, slot.Radius, isPlayingThis ? 1.6f : 1.25f,
+                isPlayingThis ? 0.85f : 0.45f,
+                rimColor: isPlayingThis ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+
+            if (slot.FormatBadgeLabel != null)
+            {
+                bool isSbs = item.DisplayName.IndexOf("SBS", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             item.DisplayName.IndexOf("3D", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (isPlayingThis)
+                {
+                    slot.FormatBadgeLabel.text = "NOW PLAYING";
+                    slot.FormatBadgeLabel.color = VisionOsGlassStyle.PrimaryCyan;
+                }
+                else if (isSbs)
+                {
+                    slot.FormatBadgeLabel.text = "3D SBS";
+                    slot.FormatBadgeLabel.color = VisionOsGlassStyle.SecondaryGold;
+                }
+                else
+                {
+                    slot.FormatBadgeLabel.text = "2D → 3D";
+                    slot.FormatBadgeLabel.color = VisionOsGlassStyle.PrimaryCyan;
+                }
+            }
+
+            if (slot.Thumbnail != null)
+            {
+                if (_thumbnailLoader != null && _thumbnailLoader.TryGetCached(item.PathOrUri, out Texture2D cachedThumb))
+                {
+                    slot.Thumbnail.texture = cachedThumb;
+                    slot.Thumbnail.enabled = true;
+                }
+                else
+                {
+                    slot.Thumbnail.texture = null;
+                    slot.Thumbnail.enabled = false;
+                    if (_thumbnailLoader != null)
+                    {
+                        var capturedSlot = slot;
+                        var capturedItem = item;
+                        _thumbnailLoader.RequestThumbnail(item.PathOrUri, tex =>
+                        {
+                            if (capturedSlot == null || capturedSlot.Thumbnail == null || capturedSlot.BoundItem != capturedItem)
+                                return;
+                            capturedSlot.Thumbnail.texture = tex;
+                            capturedSlot.Thumbnail.enabled = true;
+                        });
+                    }
+                }
+            }
+        }
+
+        private void SyncSettingsSlidersFromController()
         {
             if (playerController == null) return;
 
@@ -1310,62 +2033,34 @@ namespace Quest2DTo3D
             if (beachEnvironment != null)
                 HandleSunAnglesChanged(beachEnvironment.SunElevationDegrees, beachEnvironment.SunAzimuthDegrees);
 
-            RefreshDisplayDrawerState();
+            RefreshSettingsTabState();
         }
 
-        private void RefreshDisplayDrawerState()
+        private void RefreshAllUiState()
         {
-            if (playerController != null)
-            {
-                bool autoDepth = playerController.AutoDepthStrengthEnabled;
-                if (_uiAutoDepthLabel != null)
-                    _uiAutoDepthLabel.text = autoDepth ? "Auto 3D Depth: On" : "Auto 3D Depth: Off";
-                if (_uiAutoDepthBtn != null && _uiAutoDepthBtn.targetGraphic != null)
-                    _uiAutoDepthBtn.targetGraphic.color = autoDepth
-                        ? VisionOsGlassStyle.PillActiveTealBg
-                        : VisionOsGlassStyle.PillInactiveDarkBg;
+            RefreshDockState();
+            RefreshRailCinemaBadge();
 
-                bool autoConv = playerController.AutoConvergenceEnabled;
-                if (_uiAutoConvLabel != null)
-                    _uiAutoConvLabel.text = autoConv ? "Auto Convergence: On" : "Auto Convergence: Off";
-                if (_uiAutoConvBtn != null && _uiAutoConvBtn.targetGraphic != null)
-                    _uiAutoConvBtn.targetGraphic.color = autoConv
-                        ? VisionOsGlassStyle.PillActiveTealBg
-                        : VisionOsGlassStyle.PillInactiveDarkBg;
+            if (_spatialShellPanel != null && _spatialShellPanel.activeSelf)
+            {
+                if (_activeTab == ShellTab.Conversions) RefreshConversionsTabState();
+                else if (_activeTab == ShellTab.Settings) RefreshSettingsTabState();
             }
 
+            RefreshDevDebugOverlay();
+            RefreshSeekerProgress();
+        }
+
+        private void RefreshRailCinemaBadge()
+        {
             float curve = playerController != null ? playerController.ScreenCurvature : 0f;
             bool isFlat = curve <= 0.01f;
-            if (_uiCurveVal != null)
-                _uiCurveVal.text = isFlat ? "Flat" : $"{curve * 100f:F0}%";
-            if (_uiFlatCurvedLabel != null)
-                _uiFlatCurvedLabel.text = isFlat ? "Flat Screen" : "Curved Screen";
-            if (_uiFlatCurvedBtn != null && _uiFlatCurvedBtn.targetGraphic != null)
-                _uiFlatCurvedBtn.targetGraphic.color = isFlat ? VisionOsGlassStyle.PillActiveBlueBg : VisionOsGlassStyle.PillNeutralBg;
+            string arcText = isFlat ? "Flat Cinema" : $"{Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}° Curved";
 
-            if (beachEnvironment == null)
-                beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
-            if (beachEnvironment != null)
-            {
-                bool isBeach = beachEnvironment.IsBeachActive;
-                if (_uiEnvLabel != null)
-                    _uiEnvLabel.text = isBeach ? "Beach" : "Dark Theater";
-                if (_uiEnvBtn != null && _uiEnvBtn.targetGraphic != null)
-                    _uiEnvBtn.targetGraphic.color = isBeach ? VisionOsGlassStyle.PillActiveTealBg : VisionOsGlassStyle.PillInactiveDarkBg;
-
-                if (_uiTimeLabel != null)
-                    _uiTimeLabel.text = beachEnvironment.TimeOfDayLabel;
-                if (_uiTimeBtn != null && _uiTimeBtn.targetGraphic != null)
-                {
-                    _uiTimeBtn.targetGraphic.color = beachEnvironment.CurrentTimeOfDay switch
-                    {
-                        BeachTimeOfDay.Sunset => VisionOsGlassStyle.PillDangerBg,
-                        BeachTimeOfDay.Night => VisionOsGlassStyle.PillNightIndigoBg,
-                        BeachTimeOfDay.LateNight => VisionOsGlassStyle.PillLateNightBg,
-                        _ => VisionOsGlassStyle.PillAmberBg
-                    };
-                }
-            }
+            if (_railCinemaModeLabel != null)
+                _railCinemaModeLabel.text = arcText;
+            if (_homeScreenArcLabel != null)
+                _homeScreenArcLabel.text = isFlat ? "Screen Arc: Flat" : $"Screen Arc: {Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}°";
         }
 
         private void RefreshDockState()
@@ -1375,12 +2070,14 @@ namespace Quest2DTo3D
             bool isIdle = playerController.IsIdleBlackScreen;
             bool inBrowser = playerController.IsBrowserMode;
             bool isPlaying = playerController.IsPlayingMedia;
-            bool is3D = playerController.CurrentViewMode != StereoViewMode.VR_Flat_2D;
+            StereoViewMode vm = playerController.CurrentViewMode;
+            bool is3D = vm != StereoViewMode.VR_Flat_2D;
+            bool shellOpen = _spatialShellPanel != null && _spatialShellPanel.activeSelf;
 
             if (_nowPlayingTitle != null)
             {
                 if (isIdle)
-                    _nowPlayingTitle.text = "Ready  •  Pick a local video or open Browser";
+                    _nowPlayingTitle.text = "STAGE3D  •  Ready";
                 else if (inBrowser)
                     _nowPlayingTitle.text = string.IsNullOrWhiteSpace(playerController.CurrentSourceName)
                         ? "Web Browser"
@@ -1391,62 +2088,184 @@ namespace Quest2DTo3D
                         : playerController.CurrentSourceName;
             }
 
-            if (_mediaPickerBtn != null && _mediaPickerBtn.targetGraphic != null)
+            // Shell toggle button
+            if (_shellToggleBg != null)
             {
-                bool pickerOpen = _mediaPickerPanel != null && _mediaPickerPanel.activeSelf;
-                _mediaPickerBtn.targetGraphic.color = pickerOpen
-                    ? VisionOsGlassStyle.PillActiveTealBg
-                    : VisionOsGlassStyle.PillActiveBlueBg;
-                if (_mediaPickerBtnLabel != null)
-                    _mediaPickerBtnLabel.text = pickerOpen ? "Media •" : "Media";
+                _shellToggleBg.color = shellOpen ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _shellToggleBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 44f, 44f, 22f, 1.35f, shellOpen ? 0.85f : 0.45f,
+                    rimColor: shellOpen ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+            }
+            if (_shellToggleLabel != null)
+                _shellToggleLabel.color = shellOpen ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceText;
+
+            // Browser toggle button
+            if (_browserBtnBg != null)
+            {
+                _browserBtnBg.color = inBrowser ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _browserBtnBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 82f, 38f, 19f, 1.25f, inBrowser ? 0.85f : 0.45f,
+                    rimColor: inBrowser ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+            }
+            if (_browserBtnLabel != null)
+            {
+                _browserBtnLabel.text = inBrowser ? "Web •" : "Web";
+                _browserBtnLabel.color = inBrowser ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
             }
 
-            if (_playPauseBtnLabel != null)
-                _playPauseBtnLabel.text = isPlaying ? "Pause" : "Play";
+            // Hero Play/Pause icon
+            if (_playPauseIconImg != null)
+                _playPauseIconImg.sprite = isPlaying
+                    ? VisionOsGlassStyle.GetOrCreatePauseIconSprite()
+                    : VisionOsGlassStyle.GetOrCreatePlayIconSprite();
 
-            if (_browserBtn != null && _browserBtn.targetGraphic != null)
+            // VR 3D mode Stitch switch
+            if (_dock3DSwitch != null)
             {
-                _browserBtn.targetGraphic.color = inBrowser
-                    ? VisionOsGlassStyle.PillActiveTealBg
-                    : VisionOsGlassStyle.PillNeutralBg;
-                if (_browserBtnLabel != null)
-                    _browserBtnLabel.text = inBrowser ? "Browser On" : "Browser";
-            }
-
-            if (_toggle3DBtn != null && _toggle3DBtn.targetGraphic != null)
-            {
-                StereoViewMode vm = playerController.CurrentViewMode;
                 if (vm == StereoViewMode.Depth_Debug)
                 {
-                    _toggle3DBtn.targetGraphic.color = new Color(0.76f, 0.44f, 0.12f, 0.95f);
-                    if (_toggle3DBtnLabel != null)
-                        _toggle3DBtnLabel.text = "Depth";
+                    UpdateToggleSwitchVisual(_dock3DSwitch, true, overrideGold: true);
+                    if (_dock3DSwitch.CaptionLabel != null)
+                        _dock3DSwitch.CaptionLabel.text = "Depth map";
                 }
                 else
                 {
-                    _toggle3DBtn.targetGraphic.color = is3D
-                        ? VisionOsGlassStyle.PillActiveTealBg
-                        : VisionOsGlassStyle.PillInactiveDarkBg;
-                    if (_toggle3DBtnLabel != null)
-                        _toggle3DBtnLabel.text = is3D ? "3D On" : "2D";
+                    UpdateToggleSwitchVisual(_dock3DSwitch, is3D);
+                    if (_dock3DSwitch.CaptionLabel != null)
+                        _dock3DSwitch.CaptionLabel.text = "VR 3D mode";
+                }
+            }
+        }
+
+        private void RefreshConversionsTabState()
+        {
+            if (playerController == null) return;
+
+            bool is3D = playerController.CurrentViewMode != StereoViewMode.VR_Flat_2D;
+            bool isIdle = playerController.IsIdleBlackScreen;
+            bool isPlaying = playerController.IsPlayingMedia;
+
+            if (_convStatusBadgeLabel != null)
+                _convStatusBadgeLabel.text = isIdle ? "STANDBY" : (is3D ? "REAL-TIME 3D" : "2D FLAT");
+
+            if (_convMediaTitleLabel != null)
+            {
+                _convMediaTitleLabel.text = isIdle
+                    ? "Select a video to start real-time 2D to 3D synthesis"
+                    : (string.IsNullOrWhiteSpace(playerController.CurrentSourceName) ? "Active Video" : playerController.CurrentSourceName);
+            }
+
+            // Drive dual-tone radial ring fill from depth cache or live playback state
+            if (_convProgressArc != null)
+            {
+                if (isIdle)
+                    _convProgressArc.fillAmount = 0.25f;
+                else if (!is3D)
+                    _convProgressArc.fillAmount = 0.08f;
+                else
+                {
+                    float hitPct = playerController.CacheHitRatePercent;
+                    float fill = hitPct > 1f ? Mathf.Clamp(hitPct / 100f, 0.20f, 1.0f) : 0.72f;
+                    _convProgressArc.fillAmount = fill;
                 }
             }
 
-            if (_displayDrawerBtn != null && _displayDrawerBtn.targetGraphic != null)
+            if (_convProgressPctLabel != null)
             {
-                bool dispOpen = _displayDrawerPanel != null && _displayDrawerPanel.activeSelf;
-                _displayDrawerBtn.targetGraphic.color = dispOpen
-                    ? VisionOsGlassStyle.PillActiveTealBg
-                    : VisionOsGlassStyle.PillNeutralBg;
-                if (_displayDrawerBtnLabel != null)
-                    _displayDrawerBtnLabel.text = dispOpen ? "Display •" : "Display";
+                if (isIdle)
+                    _convProgressPctLabel.text = "READY";
+                else if (!is3D)
+                    _convProgressPctLabel.text = "2D";
+                else
+                {
+                    float depthFps = depthEstimator != null ? depthEstimator.DepthFps : 0f;
+                    _convProgressPctLabel.text = depthFps > 1f ? $"{depthFps:F0} FPS" : "LIVE 3D";
+                }
             }
 
-            if (_displayDrawerPanel != null && _displayDrawerPanel.activeSelf)
-                RefreshDisplayDrawerState();
+            if (_convStatsLabel != null)
+            {
+                int depthPct = Mathf.RoundToInt((playerController.UserDepthStrength / 0.06f) * 100f);
+                string res = string.IsNullOrEmpty(playerController.VideoResolutionLabel) ? "Auto" : playerController.VideoResolutionLabel;
+                _convStatsLabel.text = $"Depth {depthPct}%  •  {res}  •  {(is3D ? "Stereo VR" : "Flat 2D")}";
+            }
 
-            RefreshDevDebugOverlay();
-            RefreshSeekerProgress();
+            if (_convPlayPauseLabel != null)
+                _convPlayPauseLabel.text = isPlaying ? "Pause" : "Play";
+
+            if (_convToggle3DLabel != null)
+                _convToggle3DLabel.text = is3D ? "3D Active" : "Enable 3D";
+
+            // Highlight closest Depth Intensity preset (Balanced / High / Extreme)
+            float curDepth = playerController.UserDepthStrength;
+            int bestIdx = 1;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < _depthPresetBtns.Count; i++)
+            {
+                float d = Mathf.Abs(curDepth - _depthPresetBtns[i].DepthStrengthValue);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+
+            for (int i = 0; i < _depthPresetBtns.Count; i++)
+            {
+                var seg = _depthPresetBtns[i];
+                bool sel = i == bestIdx;
+                seg.Bg.color = sel ? VisionOsGlassStyle.PrimaryTintBg : Color.clear;
+                seg.Bg.material = sel
+                    ? VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                        _glassShader, seg.Width, seg.Height, 7f, 1.2f, 0.80f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan)
+                    : null;
+                seg.Label.color = sel ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+            }
+
+            UpdateToggleSwitchVisual(_convCurvedSwitch, !playerController.IsScreenFlat);
+            UpdateToggleSwitchVisual(_convAutoDepthSwitch, playerController.AutoDepthStrengthEnabled);
+            UpdateToggleSwitchVisual(_convAutoConvSwitch, playerController.AutoConvergenceEnabled);
+
+            if (_convSpecFormatLabel != null)
+                _convSpecFormatLabel.text = is3D ? "Full Stereo VR" : "Flat 2D";
+            if (_convSpecEngineLabel != null)
+                _convSpecEngineLabel.text = depthEstimator != null ? depthEstimator.ActivePresetDisplayName : "Depth AI";
+        }
+
+        private void RefreshSettingsTabState()
+        {
+            float curve = playerController != null ? playerController.ScreenCurvature : 0f;
+            bool isFlat = curve <= 0.01f;
+            if (_uiCurveVal != null)
+                _uiCurveVal.text = isFlat ? "Flat" : $"{Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}°";
+            if (_uiFlatCurvedLabel != null)
+                _uiFlatCurvedLabel.text = isFlat ? "Flat Screen" : "Curved Screen";
+            if (_uiFlatCurvedBtn != null && _uiFlatCurvedBtn.targetGraphic != null)
+                _uiFlatCurvedBtn.targetGraphic.color = isFlat ? VisionOsGlassStyle.SurfaceContainerHighBg : VisionOsGlassStyle.PrimaryTintBg;
+
+            if (beachEnvironment == null)
+                beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+            if (beachEnvironment != null)
+            {
+                bool isBeach = beachEnvironment.IsBeachActive;
+                if (_uiEnvLabel != null)
+                    _uiEnvLabel.text = isBeach ? "Beach" : "Dark Theater";
+                if (_uiEnvBtn != null && _uiEnvBtn.targetGraphic != null)
+                    _uiEnvBtn.targetGraphic.color = isBeach ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
+
+                if (_uiTimeLabel != null)
+                    _uiTimeLabel.text = beachEnvironment.TimeOfDayLabel;
+                if (_uiTimeBtn != null && _uiTimeBtn.targetGraphic != null)
+                {
+                    _uiTimeBtn.targetGraphic.color = beachEnvironment.CurrentTimeOfDay switch
+                    {
+                        BeachTimeOfDay.Sunset => VisionOsGlassStyle.ErrorContainerRed,
+                        BeachTimeOfDay.Night => VisionOsGlassStyle.PillNightIndigoBg,
+                        BeachTimeOfDay.LateNight => VisionOsGlassStyle.PillLateNightBg,
+                        _ => VisionOsGlassStyle.SecondaryContainerGold
+                    };
+                }
+            }
         }
 
         private void RefreshDevDebugOverlay()
@@ -1484,16 +2303,457 @@ namespace Quest2DTo3D
                 $"Model: {modelName}  |  Backend: {backend}\n" +
                 $"FPS — VR: {playerController.MeasuredVrFps:F0}  |  Video: <b>{playerController.MeasuredVideoFps:F1}</b>  |  Depth: <b>{depthFps:F1}</b>\n" +
                 $"Res — Video: {playerController.VideoResolutionLabel}  |  Model: {modelW}x{modelH}  |  Depth Out: {playerController.DepthOutputWidth}x{playerController.DepthOutputHeight}\n" +
-                $"Depth — Str: {playerController.UserDepthStrength:F3} (Eff: {playerController.EffectiveDepthStrength:F3})  |  Conv: {playerController.EffectiveConvergence:F2}  |  Contrast: {playerController.DepthContrastValue:F2}\n" +
+                $"Depth — Str: {playerController.UserDepthStrength:F3} (Eff: {playerController.EffectiveDepthStrength:F3})  |  Conv: {playerController.EffectiveConvergence:F2}\n" +
                 $"Cache: {playerController.CachedTotalCount}f (+{playerController.CachedFramesAhead}f ahead, {playerController.CacheHitRatePercent:F0}% hit)  |  {playerController.BufferStatusText}{webExtra}";
 
             if (_devModelBtnLabel != null && depthEstimator != null)
-            {
                 _devModelBtnLabel.text = $"{modelW}x{modelH}";
-            }
         }
 
-        // ==================== UI Helpers ====================
+        // ==================== Stitch Component Builders ====================
+
+        private MediaCardSlot CreateMediaCard(string name, Transform parent, Vector2 pos, float w, float h, float radius, float thumbH)
+        {
+            var cardGo = new GameObject(name);
+            cardGo.transform.SetParent(parent, false);
+            var cardRt = cardGo.AddComponent<RectTransform>();
+            cardRt.anchoredPosition = pos;
+            cardRt.sizeDelta = new Vector2(w, h);
+
+            var cardImg = cardGo.AddComponent<Image>();
+            cardImg.color = VisionOsGlassStyle.SurfaceContainerBg;
+            cardImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, w, h, radius, 1.25f, 0.45f, rimColor: VisionOsGlassStyle.OutlineVariantColor);
+
+            var cardBtn = cardGo.AddComponent<Button>();
+            cardBtn.targetGraphic = cardImg;
+
+            var cardCol = cardGo.AddComponent<BoxCollider>();
+            cardCol.size = new Vector3(w, h, 6f);
+
+            // Top thumbnail container
+            float thumbW = w - 12f;
+            float thumbY = (h - thumbH) * 0.5f - 6f;
+            var thumbBgGo = new GameObject("ThumbBg");
+            thumbBgGo.transform.SetParent(cardGo.transform, false);
+            var thumbBgRt = thumbBgGo.AddComponent<RectTransform>();
+            thumbBgRt.anchoredPosition = new Vector2(0f, thumbY);
+            thumbBgRt.sizeDelta = new Vector2(thumbW, thumbH);
+            var thumbBgImg = thumbBgGo.AddComponent<Image>();
+            thumbBgImg.color = VisionOsGlassStyle.SurfaceContainerLowestBg;
+            thumbBgImg.raycastTarget = false;
+
+            var thumbGo = new GameObject("Thumbnail");
+            thumbGo.transform.SetParent(thumbBgGo.transform, false);
+            var thumbRt = thumbGo.AddComponent<RectTransform>();
+            thumbRt.anchorMin = Vector2.zero;
+            thumbRt.anchorMax = Vector2.one;
+            thumbRt.offsetMin = Vector2.zero;
+            thumbRt.offsetMax = Vector2.zero;
+            var thumbRaw = thumbGo.AddComponent<RawImage>();
+            thumbRaw.color = Color.white;
+            thumbRaw.raycastTarget = false;
+            thumbRaw.enabled = false;
+
+            // Subtle dark scrim over thumbnail
+            var scrimGo = new GameObject("Scrim");
+            scrimGo.transform.SetParent(thumbBgGo.transform, false);
+            var scrimRt = scrimGo.AddComponent<RectTransform>();
+            scrimRt.anchorMin = Vector2.zero;
+            scrimRt.anchorMax = Vector2.one;
+            scrimRt.offsetMin = Vector2.zero;
+            scrimRt.offsetMax = Vector2.zero;
+            var scrimImg = scrimGo.AddComponent<Image>();
+            scrimImg.color = new Color(0.03f, 0.05f, 0.09f, 0.30f);
+            scrimImg.raycastTarget = false;
+
+            // Centered Champagne-Gold-rimmed Play Circle (matches Stitch card-interactive!)
+            var playCircleGo = new GameObject("PlayCircle");
+            playCircleGo.transform.SetParent(thumbBgGo.transform, false);
+            var playCircleRt = playCircleGo.AddComponent<RectTransform>();
+            playCircleRt.sizeDelta = new Vector2(42f, 42f);
+            var playCircleImg = playCircleGo.AddComponent<Image>();
+            playCircleImg.color = VisionOsGlassStyle.SurfaceContainerBg;
+            playCircleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 42f, 42f, 21f, 1.8f, 0.90f, rimColor: VisionOsGlassStyle.SecondaryGold);
+            playCircleImg.raycastTarget = false;
+
+            CreatePlayIconImage("PlayArrow", playCircleGo.transform, 18f, VisionOsGlassStyle.PrimaryCyan);
+
+            // Top-left format badge ("2D → 3D" / "3D SBS")
+            var fmtBadgeGo = new GameObject("FormatBadge");
+            fmtBadgeGo.transform.SetParent(thumbBgGo.transform, false);
+            var fmtBadgeRt = fmtBadgeGo.AddComponent<RectTransform>();
+            fmtBadgeRt.anchorMin = new Vector2(0f, 1f);
+            fmtBadgeRt.anchorMax = new Vector2(0f, 1f);
+            fmtBadgeRt.pivot = new Vector2(0f, 1f);
+            fmtBadgeRt.anchoredPosition = new Vector2(8f, -8f);
+            fmtBadgeRt.sizeDelta = new Vector2(78f, 22f);
+            var fmtBadgeImg = fmtBadgeGo.AddComponent<Image>();
+            fmtBadgeImg.color = VisionOsGlassStyle.SurfaceContainerLowestBg;
+            fmtBadgeImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 78f, 22f, 6f, 1.0f, 0.45f, rimColor: VisionOsGlassStyle.OutlineVariantColor);
+            fmtBadgeImg.raycastTarget = false;
+
+            var fmtTxt = CreateText("FmtLabel", fmtBadgeGo.transform, "2D → 3D", 10.5f,
+                Vector2.zero, new Vector2(74f, 18f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.PrimaryCyan);
+            fmtTxt.fontStyle = FontStyles.Bold;
+
+            // Bottom-right duration badge
+            var durBadgeGo = new GameObject("DurationBadge");
+            durBadgeGo.transform.SetParent(thumbBgGo.transform, false);
+            var durBadgeRt = durBadgeGo.AddComponent<RectTransform>();
+            durBadgeRt.anchorMin = new Vector2(1f, 0f);
+            durBadgeRt.anchorMax = new Vector2(1f, 0f);
+            durBadgeRt.pivot = new Vector2(1f, 0f);
+            durBadgeRt.anchoredPosition = new Vector2(-8f, 8f);
+            durBadgeRt.sizeDelta = new Vector2(58f, 22f);
+            var durBadgeImg = durBadgeGo.AddComponent<Image>();
+            durBadgeImg.color = VisionOsGlassStyle.SurfaceContainerLowestBg;
+            durBadgeImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 58f, 22f, 6f, 0.8f, 0.30f);
+            durBadgeImg.raycastTarget = false;
+
+            var durTxt = CreateText("DurLabel", durBadgeGo.transform, "", 11.5f,
+                Vector2.zero, new Vector2(54f, 18f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceText);
+            durBadgeGo.SetActive(false);
+
+            // Footer: Title + Meta + subtle "···"
+            float footerBaseY = -h * 0.5f + 30f;
+            var titleTxt = CreateText("Title", cardGo.transform, "", 15f,
+                new Vector2(-12f, footerBaseY + 10f), new Vector2(w - 50f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            titleTxt.overflowMode = TextOverflowModes.Ellipsis;
+            titleTxt.fontStyle = FontStyles.Bold;
+
+            var metaTxt = CreateText("Meta", cardGo.transform, "", 12.5f,
+                new Vector2(-12f, footerBaseY - 11f), new Vector2(w - 50f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            metaTxt.overflowMode = TextOverflowModes.Ellipsis;
+
+            CreateText("MoreDots", cardGo.transform, "···", 16f,
+                new Vector2(w * 0.5f - 22f, footerBaseY), new Vector2(28f, 24f), TextAlignmentOptions.Center,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+
+            var slot = new MediaCardSlot
+            {
+                Root = cardGo,
+                Button = cardBtn,
+                Bg = cardImg,
+                Thumbnail = thumbRaw,
+                PlayRingOverlay = playCircleGo,
+                FormatBadge = fmtBadgeGo,
+                FormatBadgeBg = fmtBadgeImg,
+                FormatBadgeLabel = fmtTxt,
+                DurationBadge = durBadgeGo,
+                DurationLabel = durTxt,
+                Title = titleTxt,
+                Meta = metaTxt,
+                Width = w,
+                Height = h,
+                Radius = radius
+            };
+
+            cardBtn.onClick.AddListener(() =>
+            {
+                if (slot.BoundItem != null)
+                {
+                    playerController?.PlayLocalVideo(slot.BoundItem);
+                    SetSpatialShellOpen(false);
+                }
+            });
+
+            return slot;
+        }
+
+        private ToggleSwitchSlot CreateToggleSwitch(string name, Transform parent, string caption,
+            Vector2 pos, float trackW, float trackH, float labelWidth, Action onClicked)
+        {
+            var root = new GameObject(name);
+            root.transform.SetParent(parent, false);
+            var rootRt = root.AddComponent<RectTransform>();
+            rootRt.anchoredPosition = pos;
+            float totalW = labelWidth + trackW + 10f;
+            rootRt.sizeDelta = new Vector2(totalW, trackH + 10f);
+
+            TMP_Text capTxt = null;
+            if (!string.IsNullOrEmpty(caption) && labelWidth > 0f)
+            {
+                capTxt = CreateText("Caption", root.transform, caption, 14f,
+                    new Vector2(-trackW * 0.5f - 4f, 0f), new Vector2(labelWidth, 24f),
+                    TextAlignmentOptions.MidlineRight, VisionOsGlassStyle.OnSurfaceText);
+                capTxt.fontStyle = FontStyles.Bold;
+            }
+
+            var trackGo = new GameObject("Track");
+            trackGo.transform.SetParent(root.transform, false);
+            var trackRt = trackGo.AddComponent<RectTransform>();
+            trackRt.anchoredPosition = labelWidth > 0f ? new Vector2(labelWidth * 0.5f + 6f, 0f) : Vector2.zero;
+            trackRt.sizeDelta = new Vector2(trackW, trackH);
+
+            var trackImg = trackGo.AddComponent<Image>();
+            trackImg.color = VisionOsGlassStyle.PrimaryTintBg;
+            trackImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, trackW, trackH, trackH * 0.5f, 1.35f, 0.85f,
+                rimColor: VisionOsGlassStyle.PrimaryContainerCyan);
+
+            var btn = trackGo.AddComponent<Button>();
+            btn.targetGraphic = trackImg;
+            if (onClicked != null)
+                btn.onClick.AddListener(() => onClicked());
+
+            var col = trackGo.AddComponent<BoxCollider>();
+            col.size = new Vector3(trackW + (labelWidth > 0f ? 28f : 12f), trackH + 14f, 8f);
+
+            float thumbSize = trackH - 8f;
+            var thumbGo = new GameObject("Thumb");
+            thumbGo.transform.SetParent(trackGo.transform, false);
+            var thumbRt = thumbGo.AddComponent<RectTransform>();
+            thumbRt.sizeDelta = new Vector2(thumbSize, thumbSize);
+            thumbRt.anchoredPosition = new Vector2((trackW - thumbSize) * 0.5f - 4f, 0f);
+            var thumbImg = thumbGo.AddComponent<Image>();
+            thumbImg.color = VisionOsGlassStyle.PrimaryCyan;
+            thumbImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, thumbSize, thumbSize, thumbSize * 0.5f, 0.8f, 0.65f,
+                rimColor: VisionOsGlassStyle.PrimaryCyan);
+            thumbImg.raycastTarget = false;
+
+            return new ToggleSwitchSlot
+            {
+                Button = btn,
+                TrackBg = trackImg,
+                ThumbRt = thumbRt,
+                ThumbBg = thumbImg,
+                CaptionLabel = capTxt,
+                TrackW = trackW,
+                TrackH = trackH
+            };
+        }
+
+        private ToggleSwitchSlot CreateDescriptionToggleCard(string name, Transform parent, string title, string desc,
+            Vector2 pos, Vector2 size, Action onClicked)
+        {
+            var card = CreateCardContainer(name, parent, pos, size, 12f,
+                VisionOsGlassStyle.SurfaceContainerLowBg, VisionOsGlassStyle.OutlineVariantColor, 1.1f);
+
+            var t = CreateText("Title", card.transform, title, 14f,
+                new Vector2(-34f, 13f), new Vector2(size.x - 84f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            t.fontStyle = FontStyles.Bold;
+
+            var d = CreateText("Desc", card.transform, desc, 11.5f,
+                new Vector2(-34f, -11f), new Vector2(size.x - 84f, 22f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            d.overflowMode = TextOverflowModes.Ellipsis;
+
+            return CreateToggleSwitch("Switch", card.transform, "", new Vector2(size.x * 0.5f - 38f, 0f),
+                48f, 26f, labelWidth: 0f, onClicked: onClicked);
+        }
+
+        private void UpdateToggleSwitchVisual(ToggleSwitchSlot slot, bool isOn, bool overrideGold = false)
+        {
+            if (slot == null || slot.TrackBg == null || slot.ThumbRt == null) return;
+
+            float thumbSize = slot.TrackH - 8f;
+            float offset = (slot.TrackW - thumbSize) * 0.5f - 4f;
+            slot.ThumbRt.anchoredPosition = new Vector2(isOn ? offset : -offset, 0f);
+
+            if (overrideGold)
+            {
+                slot.TrackBg.color = VisionOsGlassStyle.SecondaryContainerGold;
+                slot.TrackBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, slot.TrackW, slot.TrackH, slot.TrackH * 0.5f, 1.35f, 0.90f,
+                    rimColor: VisionOsGlassStyle.SecondaryGold);
+                if (slot.ThumbBg != null) slot.ThumbBg.color = VisionOsGlassStyle.SecondaryGold;
+                return;
+            }
+
+            slot.TrackBg.color = isOn ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighestBg;
+            slot.TrackBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, slot.TrackW, slot.TrackH, slot.TrackH * 0.5f, 1.35f, isOn ? 0.85f : 0.45f,
+                rimColor: isOn ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+
+            if (slot.ThumbBg != null)
+                slot.ThumbBg.color = isOn ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+        }
+
+        private GameObject CreateCardContainer(string name, Transform parent, Vector2 pos, Vector2 size,
+            float radius, Color bgColor, Color rimColor, float borderPx)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            var img = go.AddComponent<Image>();
+            img.color = bgColor;
+            img.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, size.x, size.y, radius, borderPx, 0.50f, rimColor: rimColor);
+            img.raycastTarget = false;
+            return go;
+        }
+
+        private void CreateDivider(string name, Transform parent, Vector2 pos, Vector2 size)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            var img = go.AddComponent<Image>();
+            img.color = VisionOsGlassStyle.DividerLineColor;
+            img.raycastTarget = false;
+        }
+
+        private Button CreateCircleButton(string name, Transform parent, string glyph, float fontSize,
+            Vector2 pos, float diameter, Color bgColor, Color rimColor, float borderPx,
+            out Image bgImg, out TMP_Text glyphTxt, float rimIntensity = 0.55f, Color? textColor = null)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = new Vector2(diameter, diameter);
+
+            bgImg = go.AddComponent<Image>();
+            bgImg.color = bgColor;
+            bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, diameter, diameter, diameter * 0.5f, borderPx, rimIntensity, rimColor: rimColor);
+
+            var btn = go.AddComponent<Button>();
+            btn.targetGraphic = bgImg;
+
+            var col = go.AddComponent<BoxCollider>();
+            col.size = new Vector3(diameter + 6f, diameter + 6f, 6f);
+
+            glyphTxt = CreateText("Glyph", go.transform, glyph, fontSize, Vector2.zero,
+                new Vector2(diameter, diameter), TextAlignmentOptions.Center,
+                textColor ?? VisionOsGlassStyle.OnSurfaceText);
+            return btn;
+        }
+
+        private Button CreateStyledPillButton(string name, Transform parent, string label,
+            Vector2 pos, Vector2 size, float fontSize, Color bgColor, Color textColor,
+            Color rimColor, float borderPx, out Image bgImg, out TMP_Text labelTxt, float rimIntensity = 0.50f)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+
+            bgImg = go.AddComponent<Image>();
+            bgImg.color = bgColor;
+            float radius = Mathf.Min(size.y * 0.5f, 24f);
+            if (borderPx > 0.01f)
+            {
+                bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, size.x, size.y, radius, borderPx, rimIntensity, rimColor: rimColor);
+            }
+
+            var btn = go.AddComponent<Button>();
+            btn.targetGraphic = bgImg;
+
+            var col = go.AddComponent<BoxCollider>();
+            col.size = new Vector3(size.x, size.y, 6f);
+
+            labelTxt = CreateText("Label", go.transform, label, fontSize, Vector2.zero, size,
+                TextAlignmentOptions.Center, textColor);
+            return btn;
+        }
+
+        private Slider CreateConsumerSlider(string name, Transform parent, string title,
+            Vector2 anchoredPos, float min, float max, float initial, out TMP_Text valueText)
+        {
+            var row = new GameObject(name + "_Row");
+            row.transform.SetParent(parent, false);
+            var rowRt = row.AddComponent<RectTransform>();
+            rowRt.anchoredPosition = anchoredPos;
+            rowRt.sizeDelta = new Vector2(716f, 36f);
+
+            CreateText("Title", row.transform, title, 15.5f, new Vector2(-276f, 0f), new Vector2(154f, 30f),
+                TextAlignmentOptions.MidlineLeft, VisionOsGlassStyle.OnSurfaceVariantText);
+
+            var sliderGo = new GameObject(name);
+            sliderGo.transform.SetParent(row.transform, false);
+            var sliderRt = sliderGo.AddComponent<RectTransform>();
+            sliderRt.anchoredPosition = new Vector2(22f, 0f);
+            sliderRt.sizeDelta = new Vector2(440f, 32f);
+
+            var col = sliderGo.AddComponent<BoxCollider>();
+            col.size = new Vector3(440f, 36f, 8f);
+
+            var bgGo = new GameObject("Background");
+            bgGo.transform.SetParent(sliderGo.transform, false);
+            var bgRt = bgGo.AddComponent<RectTransform>();
+            bgRt.anchorMin = new Vector2(0f, 0.34f);
+            bgRt.anchorMax = new Vector2(1f, 0.66f);
+            bgRt.sizeDelta = Vector2.zero;
+            var bgImg = bgGo.AddComponent<Image>();
+            bgImg.color = VisionOsGlassStyle.SurfaceContainerHighBg;
+            bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 440f, 12f, 6f, 0.9f, 0.35f);
+
+            var fillArea = new GameObject("Fill Area");
+            fillArea.transform.SetParent(sliderGo.transform, false);
+            var fillAreaRt = fillArea.AddComponent<RectTransform>();
+            fillAreaRt.anchorMin = new Vector2(0f, 0.34f);
+            fillAreaRt.anchorMax = new Vector2(1f, 0.66f);
+            fillAreaRt.sizeDelta = Vector2.zero;
+
+            var fill = new GameObject("Fill");
+            fill.transform.SetParent(fillArea.transform, false);
+            var fillRt = fill.AddComponent<RectTransform>();
+            fillRt.sizeDelta = Vector2.zero;
+            var fillImg = fill.AddComponent<Image>();
+            fillImg.color = VisionOsGlassStyle.PrimaryContainerCyan;
+            fillImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 440f, 12f, 6f, 0.6f, 0.45f);
+
+            var handleArea = new GameObject("Handle Slide Area");
+            handleArea.transform.SetParent(sliderGo.transform, false);
+            var handleAreaRt = handleArea.AddComponent<RectTransform>();
+            handleAreaRt.anchorMin = Vector2.zero;
+            handleAreaRt.anchorMax = Vector2.one;
+            handleAreaRt.sizeDelta = Vector2.zero;
+
+            var handle = new GameObject("Handle");
+            handle.transform.SetParent(handleArea.transform, false);
+            var handleRt = handle.AddComponent<RectTransform>();
+            handleRt.sizeDelta = new Vector2(24f, 24f);
+            var handleImg = handle.AddComponent<Image>();
+            handleImg.color = VisionOsGlassStyle.PrimaryCyan;
+            handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                _glassShader, 24f, 24f, 12f, 1.2f, 0.75f, rimColor: VisionOsGlassStyle.PrimaryCyan);
+
+            var slider = sliderGo.AddComponent<Slider>();
+            slider.fillRect = fillRt;
+            slider.handleRect = handleRt;
+            slider.targetGraphic = handleImg;
+            slider.minValue = min;
+            slider.maxValue = max;
+            slider.value = initial;
+
+            valueText = CreateText("Value", row.transform, "", 15.5f, new Vector2(304f, 0f), new Vector2(96f, 30f),
+                TextAlignmentOptions.MidlineRight, VisionOsGlassStyle.OnSurfaceText);
+            valueText.fontStyle = FontStyles.Bold;
+
+            return slider;
+        }
+
+        private Image CreatePlayIconImage(string name, Transform parent, float sizePx, Color color)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = Vector2.zero;
+            rt.sizeDelta = new Vector2(sizePx, sizePx);
+            var img = go.AddComponent<Image>();
+            img.sprite = VisionOsGlassStyle.GetOrCreatePlayIconSprite();
+            img.color = color;
+            img.raycastTarget = false;
+            return img;
+        }
 
         private TMP_FontAsset ResolveSdfFont()
         {
@@ -1526,104 +2786,15 @@ namespace Quest2DTo3D
             return uiText;
         }
 
-        private Button CreatePillButton(string name, Transform parent, string label,
-            Vector2 anchoredPos, Vector2 size, float fontSize, Color bgColor, out TMP_Text labelText)
+        private static string FormatTimeSeconds(double seconds)
         {
-            var go = new GameObject(name);
-            go.transform.SetParent(parent, false);
-            var rt = go.AddComponent<RectTransform>();
-            rt.anchoredPosition = anchoredPos;
-            rt.sizeDelta = size;
-
-            var img = go.AddComponent<Image>();
-            img.color = bgColor;
-            float radius = Mathf.Min(size.y * 0.48f, 24f);
-            img.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, size.x, size.y, radius, 1.4f);
-
-            var btn = go.AddComponent<Button>();
-            btn.targetGraphic = img;
-
-            var col = go.AddComponent<BoxCollider>();
-            col.size = new Vector3(size.x, size.y, 6f);
-
-            labelText = CreateText("Label", go.transform, label, fontSize, Vector2.zero, size,
-                TextAlignmentOptions.Center, VisionOsGlassStyle.PrimaryTextColor);
-            return btn;
-        }
-
-        private Slider CreateConsumerSlider(string name, Transform parent, string title,
-            Vector2 anchoredPos, float min, float max, float initial, out TMP_Text valueText)
-        {
-            var row = new GameObject(name + "_Row");
-            row.transform.SetParent(parent, false);
-            var rowRt = row.AddComponent<RectTransform>();
-            rowRt.anchoredPosition = anchoredPos;
-            rowRt.sizeDelta = new Vector2(836f, 38f);
-
-            CreateText("Title", row.transform, title, 19f, new Vector2(-318f, 0f), new Vector2(180f, 34f),
-                TextAlignmentOptions.MidlineLeft, VisionOsGlassStyle.SecondaryTextColor);
-
-            var sliderGo = new GameObject(name);
-            sliderGo.transform.SetParent(row.transform, false);
-            var sliderRt = sliderGo.AddComponent<RectTransform>();
-            sliderRt.anchoredPosition = new Vector2(26f, 0f);
-            sliderRt.sizeDelta = new Vector2(510f, 34f);
-
-            var col = sliderGo.AddComponent<BoxCollider>();
-            col.size = new Vector3(510f, 38f, 8f);
-
-            var bgGo = new GameObject("Background");
-            bgGo.transform.SetParent(sliderGo.transform, false);
-            var bgRt = bgGo.AddComponent<RectTransform>();
-            bgRt.anchorMin = new Vector2(0f, 0.30f);
-            bgRt.anchorMax = new Vector2(1f, 0.70f);
-            bgRt.sizeDelta = Vector2.zero;
-            var bgImg = bgGo.AddComponent<Image>();
-            bgImg.color = VisionOsGlassStyle.SliderTrackBg;
-            bgImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 510f, 14f, 7f, 1.0f);
-
-            var fillArea = new GameObject("Fill Area");
-            fillArea.transform.SetParent(sliderGo.transform, false);
-            var fillAreaRt = fillArea.AddComponent<RectTransform>();
-            fillAreaRt.anchorMin = new Vector2(0f, 0.30f);
-            fillAreaRt.anchorMax = new Vector2(1f, 0.70f);
-            fillAreaRt.sizeDelta = Vector2.zero;
-
-            var fill = new GameObject("Fill");
-            fill.transform.SetParent(fillArea.transform, false);
-            var fillRt = fill.AddComponent<RectTransform>();
-            fillRt.sizeDelta = Vector2.zero;
-            var fillImg = fill.AddComponent<Image>();
-            fillImg.color = VisionOsGlassStyle.SliderFillBg;
-            fillImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 510f, 14f, 7f, 0.8f);
-
-            var handleArea = new GameObject("Handle Slide Area");
-            handleArea.transform.SetParent(sliderGo.transform, false);
-            var handleAreaRt = handleArea.AddComponent<RectTransform>();
-            handleAreaRt.anchorMin = Vector2.zero;
-            handleAreaRt.anchorMax = Vector2.one;
-            handleAreaRt.sizeDelta = Vector2.zero;
-
-            var handle = new GameObject("Handle");
-            handle.transform.SetParent(handleArea.transform, false);
-            var handleRt = handle.AddComponent<RectTransform>();
-            handleRt.sizeDelta = new Vector2(28f, 28f);
-            var handleImg = handle.AddComponent<Image>();
-            handleImg.color = VisionOsGlassStyle.SliderKnobBg;
-            handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(_glassShader, 28f, 28f, 14f, 1.2f);
-
-            var slider = sliderGo.AddComponent<Slider>();
-            slider.fillRect = fillRt;
-            slider.handleRect = handleRt;
-            slider.targetGraphic = handleImg;
-            slider.minValue = min;
-            slider.maxValue = max;
-            slider.value = initial;
-
-            valueText = CreateText("Value", row.transform, "", 19f, new Vector2(358f, 0f), new Vector2(104f, 34f),
-                TextAlignmentOptions.MidlineRight, VisionOsGlassStyle.PrimaryTextColor);
-
-            return slider;
+            if (seconds < 0.0 || double.IsNaN(seconds) || double.IsInfinity(seconds))
+                seconds = 0.0;
+            int total = (int)Math.Floor(seconds);
+            int hours = total / 3600;
+            int mins = (total % 3600) / 60;
+            int secs = total % 60;
+            return hours > 0 ? $"{hours}:{mins:D2}:{secs:D2}" : $"{mins}:{secs:D2}";
         }
     }
 }
