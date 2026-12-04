@@ -10,7 +10,8 @@ namespace Quest2DTo3D
         Day = 0,
         Sunset = 1,
         Night = 2,
-        LateNight = 3
+        LateNight = 3,
+        Dawn = 4
     }
 
     /// <summary>
@@ -36,6 +37,7 @@ namespace Quest2DTo3D
         [SerializeField, Range(-180f, 180f)] private float sunAzimuthDegrees = 18f;
         [SerializeField, Range(0f, 1f)] private float cloudCoverage = 0.48f;
         [SerializeField, Range(0f, 0.15f)] private float cloudSpeed = 0.022f;
+        [SerializeField, Range(0.2f, 8f)] private float timeTransitionDuration = 2.6f;
 
         [Header("Scene References")]
         [SerializeField] private GameObject beachRoot;
@@ -79,6 +81,7 @@ namespace Quest2DTo3D
         public bool IsSpatialSoundEnabled => spatialSoundEnabled;
         public string TimeOfDayLabel => _timeOfDay switch
         {
+            BeachTimeOfDay.Dawn => "Dawn",
             BeachTimeOfDay.Sunset => "Sunset",
             BeachTimeOfDay.Night => "Night",
             BeachTimeOfDay.LateNight => "Midnight",
@@ -95,6 +98,16 @@ namespace Quest2DTo3D
         private float[] _baseLanternIntensities;
         private float _lanternScale = 1.0f;
         private MaterialPropertyBlock _mpb;
+
+        // Smooth time-of-day transition state
+        private bool _isTransitioningTime;
+        private float _timeTransitionElapsed;
+        private float _transStartElev;
+        private float _transStartAzim;
+        private float _transStartClouds;
+        private float _transTargetElev;
+        private float _transTargetAzim;
+        private float _transTargetClouds;
 
         // Throttled environment GI / ReflectionProbe refresh so dragging the sun slider never drops below 72 FPS!
         private bool _envRefreshDirty;
@@ -196,7 +209,7 @@ namespace Quest2DTo3D
             if (UserPreferences.TryGetSpatialSoundEnabled(out bool savedSpatial))
                 spatialSoundEnabled = savedSpatial;
 
-            _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
+            _timeOfDay = ClassifyTimeOfDayFromSunAngles(sunElevationDegrees, sunAzimuthDegrees);
             SetBeachEnabled(startInBeachEnvironment);
 
             _envAudio = GetComponent<EnvironmentAudioController>();
@@ -294,10 +307,10 @@ namespace Quest2DTo3D
 #endif
         }
 
-        private static BeachTimeOfDay ClassifyTimeOfDayFromSunElevation(float elevDeg)
+        private static BeachTimeOfDay ClassifyTimeOfDayFromSunAngles(float elevDeg, float azimDeg)
         {
             if (elevDeg >= 14f) return BeachTimeOfDay.Day;
-            if (elevDeg >= -1.5f) return BeachTimeOfDay.Sunset;
+            if (elevDeg >= -1.5f) return azimDeg < -5f ? BeachTimeOfDay.Dawn : BeachTimeOfDay.Sunset;
             if (elevDeg >= -11.5f) return BeachTimeOfDay.Night;
             return BeachTimeOfDay.LateNight;
         }
@@ -321,6 +334,32 @@ namespace Quest2DTo3D
 
             if (!_isBeachActive)
                 return;
+
+            // Smoothly interpolate sun angles & cloud coverage when transitioning between Time-of-Day presets
+            if (_isTransitioningTime)
+            {
+                _timeTransitionElapsed += Time.unscaledDeltaTime;
+                float rawT = timeTransitionDuration > 0.05f
+                    ? Mathf.Clamp01(_timeTransitionElapsed / timeTransitionDuration)
+                    : 1f;
+                float easeT = rawT * rawT * (3f - 2f * rawT);
+
+                sunElevationDegrees = Mathf.Lerp(_transStartElev, _transTargetElev, easeT);
+                sunAzimuthDegrees = Mathf.LerpAngle(_transStartAzim, _transTargetAzim, easeT);
+                cloudCoverage = Mathf.Lerp(_transStartClouds, _transTargetClouds, easeT);
+
+                bool finished = rawT >= 1f;
+                if (finished)
+                {
+                    sunElevationDegrees = _transTargetElev;
+                    sunAzimuthDegrees = _transTargetAzim;
+                    cloudCoverage = _transTargetClouds;
+                    _isTransitioningTime = false;
+                }
+
+                ApplyDynamicSunLighting(immediateProbeRefresh: finished);
+                OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
+            }
 
             // Guaranteed post-startup probe/GI warm refresh on Quest OpenXR once first frames have rendered
             if (_startupProbeRefreshesRemaining > 0 && Time.unscaledTime >= _nextStartupProbeRefreshTime)
@@ -404,44 +443,84 @@ namespace Quest2DTo3D
 
         public void CycleTimeOfDay()
         {
-            BeachTimeOfDay next = (BeachTimeOfDay)(((int)_timeOfDay + 1) % 4);
-            SetTimeOfDay(next);
+            BeachTimeOfDay next = _timeOfDay switch
+            {
+                BeachTimeOfDay.Day => BeachTimeOfDay.Sunset,
+                BeachTimeOfDay.Sunset => BeachTimeOfDay.Night,
+                BeachTimeOfDay.Night => BeachTimeOfDay.LateNight,
+                BeachTimeOfDay.LateNight => BeachTimeOfDay.Dawn,
+                BeachTimeOfDay.Dawn => BeachTimeOfDay.Day,
+                _ => BeachTimeOfDay.Day
+            };
+            SetTimeOfDay(next, immediate: false);
         }
 
-        public void SetTimeOfDay(BeachTimeOfDay mode)
+        public void SetTimeOfDay(BeachTimeOfDay mode, bool immediate = false)
         {
             _timeOfDay = mode;
+            float targetElev = _authoredSunElevation;
+            float targetAzim = _authoredSunAzimuth;
+            float targetClouds = _authoredCloudCoverage;
+
             switch (mode)
             {
+                case BeachTimeOfDay.Dawn:
+                    // Sun half-risen on the left ocean horizon
+                    targetElev = 0.25f;
+                    targetAzim = -34f;
+                    targetClouds = 0.44f;
+                    break;
                 case BeachTimeOfDay.Day:
-                    sunElevationDegrees = _authoredSunElevation;
-                    sunAzimuthDegrees = _authoredSunAzimuth;
-                    cloudCoverage = _authoredCloudCoverage;
+                    targetElev = _authoredSunElevation;
+                    targetAzim = _authoredSunAzimuth;
+                    targetClouds = _authoredCloudCoverage;
                     break;
                 case BeachTimeOfDay.Sunset:
-                    sunElevationDegrees = 5.5f;
-                    sunAzimuthDegrees = 14f;
-                    cloudCoverage = 0.52f;
+                    targetElev = 5.5f;
+                    targetAzim = 14f;
+                    targetClouds = 0.52f;
                     break;
                 case BeachTimeOfDay.Night:
-                    sunElevationDegrees = -8.5f;
-                    sunAzimuthDegrees = 32f;
-                    cloudCoverage = 0.34f;
+                    targetElev = -8.5f;
+                    targetAzim = 32f;
+                    targetClouds = 0.34f;
                     break;
                 case BeachTimeOfDay.LateNight:
-                    sunElevationDegrees = -16f;
-                    sunAzimuthDegrees = -28f;
-                    cloudCoverage = 0.22f;
+                    targetElev = -16f;
+                    targetAzim = -28f;
+                    targetClouds = 0.22f;
                     break;
             }
 
             if (!_isBeachActive)
             {
+                _isTransitioningTime = false;
+                sunElevationDegrees = targetElev;
+                sunAzimuthDegrees = targetAzim;
+                cloudCoverage = targetClouds;
                 SetBeachEnabled(true);
                 OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
                 return;
             }
 
+            if (!immediate && Application.isPlaying && timeTransitionDuration > 0.05f)
+            {
+                _transStartElev = sunElevationDegrees;
+                _transStartAzim = sunAzimuthDegrees;
+                _transStartClouds = cloudCoverage;
+                _transTargetElev = targetElev;
+                _transTargetAzim = targetAzim;
+                _transTargetClouds = targetClouds;
+                _timeTransitionElapsed = 0f;
+                _isTransitioningTime = true;
+                _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
+                return;
+            }
+
+            _isTransitioningTime = false;
+            sunElevationDegrees = targetElev;
+            sunAzimuthDegrees = targetAzim;
+            cloudCoverage = targetClouds;
             ApplyDynamicSunLighting(immediateProbeRefresh: true);
             _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
             OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
@@ -487,6 +566,7 @@ namespace Quest2DTo3D
 
         public void SetSunAngles(float elevationDegrees, float azimuthDegrees)
         {
+            _isTransitioningTime = false;
             float clampedElev = Mathf.Clamp(elevationDegrees, -18f, 75f);
             float clampedAzim = Mathf.Clamp(azimuthDegrees, -180f, 180f);
             if (Mathf.Abs(clampedElev - sunElevationDegrees) < 0.05f &&
@@ -497,7 +577,7 @@ namespace Quest2DTo3D
             sunAzimuthDegrees = clampedAzim;
 
             // Classify nearest TimeOfDay label from live sun height
-            _timeOfDay = ClassifyTimeOfDayFromSunElevation(sunElevationDegrees);
+            _timeOfDay = ClassifyTimeOfDayFromSunAngles(sunElevationDegrees, sunAzimuthDegrees);
             _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
 
             if (_isBeachActive)

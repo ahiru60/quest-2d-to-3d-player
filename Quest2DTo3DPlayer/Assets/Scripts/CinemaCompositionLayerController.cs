@@ -215,15 +215,29 @@ namespace Quest2DTo3D
         }
 
 #if XR_COMPOSITION_LAYERS
+        private bool _useCylinderAlways;
+
         private void EnsureLayerGameObjects()
         {
-            _lastLayerWasFlat = _curvedScreen == null || _curvedScreen.IsFlat;
+            // Always use CylinderLayerData when XR_KHR_composition_layer_cylinder is supported (Meta Quest):
+            // calling ChangeLayerDataType<CylinderLayerData>() at runtime on an active QuadLayer does NOT
+            // trigger OpenXRCylinderLayer.CreateLayer(), so a Quad layer can never curve dynamically.
+            // A CylinderLayer with min CentralAngle = 0.01 rad (~0.57 deg) is visually flat at curvature=0
+            // and bends smoothly to full cinema curve in real time with zero swapchain teardown!
+            _useCylinderAlways = UnityEngine.XR.OpenXR.OpenXRRuntime.IsExtensionEnabled("XR_KHR_composition_layer_cylinder");
+
+            // CRITICAL: CompositionLayerManager requires UNIQUE Order values per layer!
+            // If both Left and Right request Order = -1, the second layer collides in OccupiedLayers and gets
+            // auto-reassigned to Order = +1 (OVERLAY), causing one eye to overlap the Beach & HUD!
+            int rightOrder = Mathf.Min(underlayOrder, -1);
+            int leftOrder = rightOrder - 1; // e.g. -2 and -1 (both strictly < 0 = Underlay!)
 
             if (_leftLayerGo == null)
             {
                 CreateSingleEyeLayer(
                     "CinemaUnderlayLayer_Left",
                     TexturesExtension.TargetEyeEnum.Left,
+                    leftOrder,
                     _leftEyeRT,
                     out _leftLayerGo,
                     out _leftCompositionLayer,
@@ -236,6 +250,7 @@ namespace Quest2DTo3D
                 CreateSingleEyeLayer(
                     "CinemaUnderlayLayer_Right",
                     TexturesExtension.TargetEyeEnum.Right,
+                    rightOrder,
                     _rightEyeRT,
                     out _rightLayerGo,
                     out _rightCompositionLayer,
@@ -247,6 +262,7 @@ namespace Quest2DTo3D
         private void CreateSingleEyeLayer(
             string goName,
             TexturesExtension.TargetEyeEnum targetEye,
+            int layerOrder,
             RenderTexture eyeTexture,
             out GameObject layerGo,
             out CompositionLayer compLayer,
@@ -258,11 +274,11 @@ namespace Quest2DTo3D
             layerGo.SetActive(false);
 
             compLayer = layerGo.AddComponent<CompositionLayer>();
-            compLayer.Order = underlayOrder;
-            if (_lastLayerWasFlat)
-                compLayer.ChangeLayerDataType<QuadLayerData>();
-            else
+            compLayer.Order = layerOrder;
+            if (_useCylinderAlways)
                 compLayer.ChangeLayerDataType<CylinderLayerData>();
+            else
+                compLayer.ChangeLayerDataType<QuadLayerData>();
 
             texExt = layerGo.AddComponent<TexturesExtension>();
             texExt.sourceTexture = TexturesExtension.SourceTextureEnum.LocalTexture;
@@ -410,11 +426,8 @@ namespace Quest2DTo3D
             float baseHeight = _curvedScreen.BaseHeight;
             float aspectRatio = Mathf.Max(0.25f, _curvedScreen.AspectRatio);
 
-            if (isFlat)
+            if (!_useCylinderAlways)
             {
-                if (!(compLayer.LayerData is QuadLayerData))
-                    compLayer.ChangeLayerDataType<QuadLayerData>();
-
                 var quad = compLayer.LayerData as QuadLayerData;
                 if (quad != null)
                 {
@@ -429,10 +442,8 @@ namespace Quest2DTo3D
             }
             else
             {
-                if (!(compLayer.LayerData is CylinderLayerData))
-                    compLayer.ChangeLayerDataType<CylinderLayerData>();
-
                 float baseArcRad = baseWidth / Mathf.Max(0.01f, baseRadius);
+                // Min 0.01 rad (~0.57 deg across 5.3m = visually flat) when curvature=0, smoothly curving up to 100%!
                 float effectiveArcRad = Mathf.Clamp(baseArcRad * Mathf.Clamp01(_curvedScreen.Curvature), 0.01f, Mathf.PI * 1.95f);
                 float curveRadius = baseWidth / effectiveArcRad;
 

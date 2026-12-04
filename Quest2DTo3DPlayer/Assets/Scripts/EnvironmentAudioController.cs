@@ -120,13 +120,28 @@ namespace Quest2DTo3D
             float rate = dt * 3.5f;
 
             float targetEnvFade = (_spatialSoundEnabled && _beachActive && _masterVolume > 0.001f) ? 1f : 0f;
-            float targetDay = (_timeOfDay == BeachTimeOfDay.Day) ? 1f :
-                              (_timeOfDay == BeachTimeOfDay.Sunset ? 0.65f : 0.25f);
-            float targetNight = (_timeOfDay == BeachTimeOfDay.Night) ? 0.85f :
-                                (_timeOfDay == BeachTimeOfDay.LateNight ? 1.0f :
-                                (_timeOfDay == BeachTimeOfDay.Sunset ? 0.28f : 0f));
-            float targetCampfire = (_timeOfDay == BeachTimeOfDay.Day) ? 0.35f :
-                                   (_timeOfDay == BeachTimeOfDay.Sunset ? 0.75f : 1.0f);
+            float targetDay = _timeOfDay switch
+            {
+                BeachTimeOfDay.Day => 1.0f,
+                BeachTimeOfDay.Dawn => 0.80f,
+                BeachTimeOfDay.Sunset => 0.65f,
+                _ => 0.25f
+            };
+            float targetNight = _timeOfDay switch
+            {
+                BeachTimeOfDay.LateNight => 1.0f,
+                BeachTimeOfDay.Night => 0.85f,
+                BeachTimeOfDay.Sunset => 0.28f,
+                BeachTimeOfDay.Dawn => 0.14f,
+                _ => 0f
+            };
+            float targetCampfire = _timeOfDay switch
+            {
+                BeachTimeOfDay.Day => 0.35f,
+                BeachTimeOfDay.Dawn => 0.55f,
+                BeachTimeOfDay.Sunset => 0.75f,
+                _ => 1.0f
+            };
 
             _currentEnvFade = Mathf.MoveTowards(_currentEnvFade, targetEnvFade, rate);
             _currentDayWeight = Mathf.MoveTowards(_currentDayWeight, targetDay, rate * 0.6f);
@@ -151,13 +166,28 @@ namespace Quest2DTo3D
         private void UpdateTargetWeightsImmediate()
         {
             _currentEnvFade = (_spatialSoundEnabled && _beachActive && _masterVolume > 0.001f) ? 1f : 0f;
-            _currentDayWeight = (_timeOfDay == BeachTimeOfDay.Day) ? 1f :
-                                (_timeOfDay == BeachTimeOfDay.Sunset ? 0.65f : 0.25f);
-            _currentNightWeight = (_timeOfDay == BeachTimeOfDay.Night) ? 0.85f :
-                                  (_timeOfDay == BeachTimeOfDay.LateNight ? 1.0f :
-                                  (_timeOfDay == BeachTimeOfDay.Sunset ? 0.28f : 0f));
-            _currentCampfireWeight = (_timeOfDay == BeachTimeOfDay.Day) ? 0.35f :
-                                     (_timeOfDay == BeachTimeOfDay.Sunset ? 0.75f : 1.0f);
+            _currentDayWeight = _timeOfDay switch
+            {
+                BeachTimeOfDay.Day => 1.0f,
+                BeachTimeOfDay.Dawn => 0.80f,
+                BeachTimeOfDay.Sunset => 0.65f,
+                _ => 0.25f
+            };
+            _currentNightWeight = _timeOfDay switch
+            {
+                BeachTimeOfDay.LateNight => 1.0f,
+                BeachTimeOfDay.Night => 0.85f,
+                BeachTimeOfDay.Sunset => 0.28f,
+                BeachTimeOfDay.Dawn => 0.14f,
+                _ => 0f
+            };
+            _currentCampfireWeight = _timeOfDay switch
+            {
+                BeachTimeOfDay.Day => 0.35f,
+                BeachTimeOfDay.Dawn => 0.55f,
+                BeachTimeOfDay.Sunset => 0.75f,
+                _ => 1.0f
+            };
         }
 
         private void ApplyVolumesAndPlayback()

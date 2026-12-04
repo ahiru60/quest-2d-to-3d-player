@@ -244,6 +244,13 @@ namespace Quest2DTo3D.Editor
                     EditorUtility.SetDirty(touchPlus);
                 }
 
+                var touchPro = openXrAndroid.GetFeature<MetaQuestTouchProControllerProfile>();
+                if (touchPro != null)
+                {
+                    touchPro.enabled = true;
+                    EditorUtility.SetDirty(touchPro);
+                }
+
                 var oculusTouch = openXrAndroid.GetFeature<OculusTouchControllerProfile>();
                 if (oculusTouch != null)
                 {
@@ -251,18 +258,18 @@ namespace Quest2DTo3D.Editor
                     EditorUtility.SetDirty(oculusTouch);
                 }
 
-                // Enable Meta Quest OpenXR Hand Tracking & Pinch/Grasp Interaction Profiles
+                // Controller-required app: disable all OpenXR Hand Tracking interaction profiles
                 var handInteraction = openXrAndroid.GetFeature<HandInteractionProfile>();
                 if (handInteraction != null)
                 {
-                    handInteraction.enabled = true;
+                    handInteraction.enabled = false;
                     EditorUtility.SetDirty(handInteraction);
                 }
 
                 var handPoses = openXrAndroid.GetFeature<HandCommonPosesInteraction>();
                 if (handPoses != null)
                 {
-                    handPoses.enabled = true;
+                    handPoses.enabled = false;
                     EditorUtility.SetDirty(handPoses);
                 }
 

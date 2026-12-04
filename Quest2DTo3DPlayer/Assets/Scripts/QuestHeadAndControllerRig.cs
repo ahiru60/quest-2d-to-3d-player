@@ -33,6 +33,12 @@ namespace Quest2DTo3D
         [SerializeField] private float controllerGripPitchFallbackDegrees = 38.0f;
         [SerializeField] private float browserScrollSpeed = 3.2f;
 
+        [Header("Distance-Scaled Pointer Dot")]
+        [SerializeField] private float pointerDotAngularScale = 0.016f;
+        [SerializeField] private float pointerDotHoverScaleMultiplier = 1.15f;
+        [SerializeField] private float pointerDotMinScale = 0.010f;
+        [SerializeField] private float pointerDotMaxScale = 1.25f;
+
         private static readonly InputFeatureUsage<Vector3> PointerPositionUsage = new InputFeatureUsage<Vector3>("PointerPosition");
         private static readonly InputFeatureUsage<Quaternion> PointerRotationUsage = new InputFeatureUsage<Quaternion>("PointerRotation");
 
@@ -144,10 +150,12 @@ namespace Quest2DTo3D
             [System.NonSerialized] public HudDragHandle CachedHitHudHandle;
             [System.NonSerialized] public ScreenMoveBarHandle CachedHitMoveBar;
             [System.NonSerialized] public ScreenCornerGripHandle CachedHitCornerGrip;
+            [System.NonSerialized] public CinemaHudController CachedHitCinemaHud;
         }
 
         private ControllerHand _leftHand;
         private ControllerHand _rightHand;
+        private CinemaHudController _cinemaHud;
 #if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
         private bool _editorMouseDownOnBrowser;
         private Vector2 _editorLastBrowserUv;
@@ -168,6 +176,7 @@ namespace Quest2DTo3D
                 headCameraTransform = Camera.main.transform;
             if (playerController == null)
                 playerController = FindAnyObjectByType<Quest2DTo3DPlayerController>();
+            _cinemaHud = FindAnyObjectByType<CinemaHudController>();
 
             ConfigureDeviceTrackingOrigin();
 
@@ -288,12 +297,12 @@ namespace Quest2DTo3D
             if (_leftHand != null)
             {
                 _leftHand.PhysicalCache.Bind(FindPhysicalControllerDevice(true), isHand: false);
-                _leftHand.HandCache.Bind(FindHandInteractionDevice(true), isHand: true);
+                _leftHand.HandCache.Bind(null, isHand: true);
             }
             if (_rightHand != null)
             {
                 _rightHand.PhysicalCache.Bind(FindPhysicalControllerDevice(false), isHand: false);
-                _rightHand.HandCache.Bind(FindHandInteractionDevice(false), isHand: true);
+                _rightHand.HandCache.Bind(null, isHand: true);
             }
         }
 #endif
@@ -518,9 +527,7 @@ namespace Quest2DTo3D
 #if ENABLE_INPUT_SYSTEM
             RefreshCachedInputDevicesIfNeeded();
 
-            // 1. PRIORITY: Physical Touch Controller (if actively tracked in InputSystem).
-            // Checking physical controller FIRST prevents Quest's multimodal/stale HandInteraction device
-            // from hijacking rays and swallowing trigger clicks when switching from hands back to controllers!
+            // 1. Physical Touch Controller (controller-required app; hand tracking is disabled)
             if (TrySamplePhysicalControllerFromInputSystem(
                     hand,
                     out localPos,
@@ -534,54 +541,21 @@ namespace Quest2DTo3D
                 isHandTracking = false;
                 return true;
             }
-
-            // 2. OpenXR Hand Interaction Profile (when bare hands are tracked and controllers are set down)
-            var handCache = hand.HandCache;
-            if (handCache.Device != null && handCache.Device.added && handCache.Device.enabled)
-            {
-                bool handTracked = (handCache.IsTracked != null && handCache.IsTracked.isPressed) ||
-                                   (handCache.NestedPtrTracked != null && handCache.NestedPtrTracked.isPressed);
-                if (handTracked && TryReadPoseFromCached(handCache, out Vector3 hPos, out Quaternion hRot, out _))
-                {
-                    isHandTracking = true;
-                    localPos = hPos;
-                    localRot = hRot;
-
-                    float aimActVal = handCache.AimActVal != null ? Mathf.Clamp01(handCache.AimActVal.ReadValue()) : 0f;
-                    bool aimActBtn = handCache.AimActBtn != null && handCache.AimActBtn.isPressed;
-                    float rawPinchVal = handCache.PinchVal != null ? Mathf.Clamp01(handCache.PinchVal.ReadValue()) : 0f;
-                    float selectVal = handCache.SelectVal != null ? Mathf.Clamp01(handCache.SelectVal.ReadValue()) : 0f;
-
-                    // Use the strongest active pinch signal (pointerActivateValue is primary on Quest XR_EXT_hand_interaction)
-                    pinchStrength = aimActVal > 0.01f
-                        ? aimActVal
-                        : Mathf.Max(rawPinchVal, selectVal);
-
-                    float pressThresh = Mathf.Clamp(pinchThreshold, 0.55f, 0.95f);
-                    float releaseThresh = Mathf.Clamp(pinchReleaseThreshold, 0.35f, pressThresh - 0.05f);
-                    float effectivePinchThresh = hand.WasTriggerDown ? releaseThresh : pressThresh;
-
-                    triggerDown = (pinchStrength >= effectivePinchThresh) || aimActBtn;
-
-                    float graspStrength = handCache.GraspVal != null ? Mathf.Clamp01(handCache.GraspVal.ReadValue()) : 0f;
-                    float gPressThresh = Mathf.Clamp(graspThreshold, 0.55f, 0.95f);
-                    float gReleaseThresh = Mathf.Clamp(graspReleaseThreshold, 0.35f, gPressThresh - 0.05f);
-                    float effectiveGraspThresh = hand.WasGripDown ? gReleaseThresh : gPressThresh;
-                    gripDown = !triggerDown && graspStrength >= effectiveGraspThresh;
-                    return true;
-                }
-            }
 #endif
 
-            // 3. Fallback: Legacy XR InputDevices (only if InputSystem had neither controller nor hand tracked)
+            // 2. Fallback: Legacy XR InputDevices (physical controllers ONLY; strictly reject hand tracking)
             var device = InputDevices.GetDeviceAtXRNode(hand.Node);
             if (!device.isValid)
+                return false;
+
+            if ((device.characteristics & InputDeviceCharacteristics.HandTracking) != 0 ||
+                (device.characteristics & InputDeviceCharacteristics.Controller) == 0)
                 return false;
 
             if (device.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked) && !tracked)
                 return false;
 
-            isHandTracking = (device.characteristics & InputDeviceCharacteristics.HandTracking) != 0;
+            isHandTracking = false;
 
             bool gotAimPose = false;
             if (device.TryGetFeatureValue(PointerPositionUsage, out Vector3 xrAimPos) &&
@@ -742,6 +716,7 @@ namespace Quest2DTo3D
             // 1. Active Movable HUD drag
             if (hand.GrabbedHud != null)
             {
+                NotifyHudPointerActive();
                 bool stillHolding = hand.GrabbedHudWithGrip ? gripDown : triggerDown;
                 if (stillHolding)
                 {
@@ -751,8 +726,7 @@ namespace Quest2DTo3D
                     hand.Line.SetPosition(0, origin);
                     hand.Line.SetPosition(1, grabEnd);
                     hand.Line.startColor = new Color(1.0f, 0.85f, 0.34f, 0.96f);
-                    hand.Dot.SetActive(true);
-                    hand.Dot.transform.position = grabEnd - dir * 0.01f;
+                    UpdatePointerDot(hand, grabEnd, dir, isHoveringInteractable: true, minPullback: 0.01f);
                     return;
                 }
                 else
@@ -773,8 +747,7 @@ namespace Quest2DTo3D
                     hand.Line.SetPosition(0, origin);
                     hand.Line.SetPosition(1, gripPos);
                     hand.Line.startColor = new Color(1.0f, 0.88f, 0.40f, 0.96f);
-                    hand.Dot.SetActive(true);
-                    hand.Dot.transform.position = gripPos - dir * 0.01f;
+                    UpdatePointerDot(hand, gripPos, dir, isHoveringInteractable: true, minPullback: 0.01f);
                     return;
                 }
                 else
@@ -806,8 +779,7 @@ namespace Quest2DTo3D
                     hand.Line.SetPosition(0, origin);
                     hand.Line.SetPosition(1, grabEnd);
                     hand.Line.startColor = new Color(1.0f, 0.82f, 0.28f, 0.95f);
-                    hand.Dot.SetActive(true);
-                    hand.Dot.transform.position = grabEnd - dir * 0.01f;
+                    UpdatePointerDot(hand, grabEnd, dir, isHoveringInteractable: true, minPullback: 0.01f);
                     return;
                 }
                 else
@@ -816,20 +788,21 @@ namespace Quest2DTo3D
                 }
             }
 
+            if (secondaryJustPressed)
+                WakeHud();
+
             Vector3 endPoint = origin + dir * rayLength;
             bool hitInteractable = false;
             bool hitBrowserScreen = false;
+            bool hasHitPoint = false;
+            Vector3 lastHitPoint = endPoint;
             bool browserActive = playerController != null && playerController.IsBrowserMode && playerController.BrowserBackend != null;
 
             if (Physics.Raycast(origin, dir, out RaycastHit hit, rayLength))
             {
                 endPoint = hit.point;
-                hand.Dot.SetActive(true);
-                hand.Dot.transform.position = hit.point - dir * 0.005f;
-                float dotScale = isHandTracking
-                    ? Mathf.Lerp(0.016f, 0.010f, pinchStrength)
-                    : 0.016f;
-                hand.Dot.transform.localScale = Vector3.one * dotScale;
+                hasHitPoint = true;
+                lastHitPoint = hit.point;
 
                 // Cache GetComponentInParent lookups per hovered collider (0 hierarchy walks while pointing at same collider!)
                 if (hit.collider != hand.LastHitCollider)
@@ -839,11 +812,20 @@ namespace Quest2DTo3D
                     hand.CachedHitHudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
                     hand.CachedHitMoveBar = hit.collider.GetComponentInParent<ScreenMoveBarHandle>();
                     hand.CachedHitCornerGrip = hit.collider.GetComponentInParent<ScreenCornerGripHandle>();
+                    hand.CachedHitCinemaHud = hit.collider.GetComponentInParent<CinemaHudController>();
                 }
 
                 // Reveal screen corner resize grips & move bar whenever pointer is on the screen or its handles
                 if (hand.CachedHitScreenGrips != null)
                     hand.CachedHitScreenGrips.NotifyPointerOnScreen();
+
+                // Keep Cinema HUD visible (or fade it back in) whenever pointer hits any part of the HUD
+                bool hudWasHiddenBeforeHover = false;
+                if (hand.CachedHitCinemaHud != null)
+                {
+                    hudWasHiddenBeforeHover = !hand.CachedHitCinemaHud.IsHudVisible;
+                    hand.CachedHitCinemaHud.NotifyPointerOnHud();
+                }
 
                 // Priority A: Dedicated HUD Grab Bar Handle
                 var hudHandle = hand.CachedHitHudHandle;
@@ -855,7 +837,7 @@ namespace Quest2DTo3D
                     SetHoveredScreenMoveBar(hand, null);
                     SetHoveredHudHandle(hand, hudHandle);
 
-                    if ((triggerJustPressed || gripJustPressed) && !hudHandle.TargetPanel.IsBeingMoved)
+                    if (!hudWasHiddenBeforeHover && (triggerJustPressed || gripJustPressed) && !hudHandle.TargetPanel.IsBeingMoved)
                     {
                         hand.GrabbedHud = hudHandle.TargetPanel;
                         hand.GrabbedHudWithGrip = gripJustPressed;
@@ -918,7 +900,7 @@ namespace Quest2DTo3D
                             var button = hit.collider.GetComponentInParent<Button>();
                             var movableHud = hit.collider.GetComponentInParent<MovableHudPanel>();
 
-                            if (movableHud != null && gripJustPressed && !movableHud.IsBeingMoved)
+                            if (movableHud != null && !hudWasHiddenBeforeHover && gripJustPressed && !movableHud.IsBeingMoved)
                             {
                                 hitInteractable = true;
                                 SetHoveredButton(hand, null);
@@ -929,19 +911,22 @@ namespace Quest2DTo3D
                             else if (slider != null || button != null)
                             {
                                 hitInteractable = true;
-                                if (slider != null && triggerJustPressed)
-                                    hand.ActiveSlider = slider;
+                                if (!hudWasHiddenBeforeHover)
+                                {
+                                    if (slider != null && triggerJustPressed)
+                                        hand.ActiveSlider = slider;
 
-                                SetHoveredButton(hand, button);
-                                if (button != null && triggerJustPressed)
-                                    button.onClick?.Invoke();
+                                    SetHoveredButton(hand, button);
+                                    if (button != null && triggerJustPressed)
+                                        button.onClick?.Invoke();
+                                }
                             }
                             else if (movableHud != null)
                             {
-                                // Pointing at HUD panel glass background (Trigger/Pinch or Grip/Grasp moves HUD!)
+                                // Pointing at HUD panel glass background (Trigger or Grip moves HUD!)
                                 hitInteractable = true;
                                 SetHoveredButton(hand, null);
-                                if ((triggerJustPressed || gripJustPressed) && !movableHud.IsBeingMoved)
+                                if (!hudWasHiddenBeforeHover && (triggerJustPressed || gripJustPressed) && !movableHud.IsBeingMoved)
                                 {
                                     hand.GrabbedHud = movableHud;
                                     hand.GrabbedHudWithGrip = gripJustPressed;
@@ -984,6 +969,11 @@ namespace Quest2DTo3D
                                         browser.SendScroll(uv, sx, sy);
                                     }
                                 }
+                                else if (triggerJustPressed)
+                                {
+                                    // Clicking on non-browser screen or environment wakes the auto-hidden HUD
+                                    WakeHud();
+                                }
                             }
                         }
                     }
@@ -996,7 +986,12 @@ namespace Quest2DTo3D
                 SetHoveredHudHandle(hand, null);
                 SetHoveredCornerGrip(hand, null);
                 SetHoveredScreenMoveBar(hand, null);
+                if (triggerJustPressed)
+                    WakeHud();
             }
+
+            if (hasHitPoint)
+                UpdatePointerDot(hand, lastHitPoint, dir, hitInteractable, minPullback: 0.005f);
 
             if (!hitBrowserScreen && hand.IsBrowserPointerDown)
             {
@@ -1012,7 +1007,10 @@ namespace Quest2DTo3D
             }
 
             if (hand.ActiveSlider != null && triggerDown)
+            {
+                NotifyHudPointerActive();
                 UpdateSliderFromRay(hand.ActiveSlider, handRay);
+            }
             if (triggerJustReleased)
                 hand.ActiveSlider = null;
 
@@ -1027,6 +1025,42 @@ namespace Quest2DTo3D
             if (isHandTracking && pinchStrength > 0.25f)
                 activeColor = Color.Lerp(activeColor, new Color(0.35f, 0.95f, 1.0f, 1.0f), pinchStrength);
             hand.Line.startColor = activeColor;
+        }
+
+        private void UpdatePointerDot(ControllerHand hand, Vector3 worldHitPos, Vector3 rayDir, bool isHoveringInteractable, float minPullback = 0.005f)
+        {
+            if (hand == null || hand.Dot == null)
+                return;
+
+            Vector3 eyePos = headCameraTransform != null ? headCameraTransform.position : hand.Root.position;
+            float viewDist = Mathf.Max(0.25f, Vector3.Distance(eyePos, worldHitPos));
+            float angularScale = isHoveringInteractable
+                ? pointerDotAngularScale * pointerDotHoverScaleMultiplier
+                : pointerDotAngularScale;
+            float dotScale = Mathf.Clamp(viewDist * angularScale, pointerDotMinScale, pointerDotMaxScale);
+
+            // Pull the dot slightly toward the viewer proportional to its scaled radius so it never clips into distant screens/UI
+            float pullback = Mathf.Max(minPullback, dotScale * 0.55f);
+            hand.Dot.SetActive(true);
+            hand.Dot.transform.position = worldHitPos - rayDir * pullback;
+            hand.Dot.transform.localScale = Vector3.one * dotScale;
+
+            if (hand.Line != null)
+                hand.Line.endWidth = Mathf.Clamp(viewDist * 0.0022f, 0.0018f, 0.045f);
+        }
+
+        private void NotifyHudPointerActive()
+        {
+            if (_cinemaHud == null)
+                _cinemaHud = FindAnyObjectByType<CinemaHudController>();
+            _cinemaHud?.NotifyPointerOnHud();
+        }
+
+        private void WakeHud()
+        {
+            if (_cinemaHud == null)
+                _cinemaHud = FindAnyObjectByType<CinemaHudController>();
+            _cinemaHud?.WakeHud();
         }
 
         private void SetHoveredButton(ControllerHand hand, Button newHovered)
@@ -1179,6 +1213,7 @@ namespace Quest2DTo3D
             // Active Editor HUD Drag
             if (_editorGrabbedHud != null)
             {
+                NotifyHudPointerActive();
                 bool held = _editorHudGrabbedWithRightClick ? rightHeld : leftHeld;
                 if (held)
                 {
@@ -1234,6 +1269,10 @@ namespace Quest2DTo3D
                 var hitScreenGrips = hit.collider.GetComponentInParent<ScreenCornerGrips>();
                 if (hitScreenGrips != null)
                     hitScreenGrips.NotifyPointerOnScreen();
+
+                var hitCinemaHud = hit.collider.GetComponentInParent<CinemaHudController>();
+                if (hitCinemaHud != null)
+                    hitCinemaHud.NotifyPointerOnHud();
 
                 var hudHandle = hit.collider.GetComponentInParent<HudDragHandle>();
                 if (_editorHoveredHudHandle != hudHandle)
@@ -1353,7 +1392,10 @@ namespace Quest2DTo3D
             }
 
             if (_editorActiveSlider != null && leftHeld)
+            {
+                NotifyHudPointerActive();
                 UpdateSliderFromRay(_editorActiveSlider, ray);
+            }
             if (leftReleased)
             {
                 _editorActiveSlider = null;

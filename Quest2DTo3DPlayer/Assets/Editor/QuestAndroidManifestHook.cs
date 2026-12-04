@@ -43,20 +43,25 @@ namespace Quest2DTo3D.Editor
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.READ_EXTERNAL_STORAGE");
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.INTERNET");
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.ACCESS_NETWORK_STATE");
-            EnsurePermission(doc, manifestNode, androidNs, "com.oculus.permission.HAND_TRACKING");
-            EnsureFeature(doc, manifestNode, androidNs, "oculus.software.handtracking", required: false);
 
-            // Allow in-app browser to load local LAN/HTTP pages & ensure hardware-accelerated WebView + Quest Hand Tracking V2
+            // Controller-required VR app: strip any hand-tracking permissions, features, or metadata
+            RemoveElementsByName(manifestNode, "uses-permission", "com.oculus.permission.HAND_TRACKING");
+            RemoveElementsByName(manifestNode, "uses-feature", "oculus.software.handtracking");
+            RemoveElementsByName(manifestNode, "uses-feature", "com.oculus.feature.HANDTRACKING");
+            EnsureFeature(doc, manifestNode, androidNs, "android.hardware.vr.headtracking", required: true);
+
+            // Allow in-app browser to load local LAN/HTTP pages & ensure hardware-accelerated WebView
             if (doc.SelectSingleNode("/manifest/application") is XmlElement appNode)
             {
                 EnsureApplicationAttribute(doc, appNode, androidNs, "usesCleartextTraffic", "true");
                 EnsureApplicationAttribute(doc, appNode, androidNs, "hardwareAccelerated", "true");
-                EnsureMetaData(doc, appNode, androidNs, "com.oculus.handtracking.frequency", "HIGH");
-                EnsureMetaData(doc, appNode, androidNs, "com.oculus.handtracking.version", "V2.0");
+                RemoveElementsByName(appNode, "meta-data", "com.oculus.handtracking.frequency");
+                RemoveElementsByName(appNode, "meta-data", "com.oculus.handtracking.version");
+                EnsureMetaData(doc, appNode, androidNs, "com.oculus.supportedDevices", "quest2|questpro|quest3|quest3s");
             }
 
             doc.Save(manifestPath);
-            Debug.Log("[QuestAndroidManifestHook] Injected storage, network & WebView attributes into AndroidManifest.xml.");
+            Debug.Log("[QuestAndroidManifestHook] Injected controller-required VR manifest (hand tracking disabled) + storage/network/WebView attributes.");
         }
 
         private static void PatchUnityLibraryBuildGradle(string unityLibraryPath)
@@ -175,13 +180,33 @@ namespace Quest2DTo3D.Editor
             appNode.Attributes.Append(attr);
         }
 
+        private static void RemoveElementsByName(XmlNode parentNode, string tagName, string androidNameValue)
+        {
+            if (parentNode == null)
+                return;
+
+            for (int i = parentNode.ChildNodes.Count - 1; i >= 0; i--)
+            {
+                XmlNode child = parentNode.ChildNodes[i];
+                if (child.Name == tagName &&
+                    child.Attributes?["android:name"]?.Value == androidNameValue)
+                {
+                    parentNode.RemoveChild(child);
+                }
+            }
+        }
+
         private static void EnsureFeature(XmlDocument doc, XmlNode manifestNode, string androidNs, string featureName, bool required)
         {
             foreach (XmlNode child in manifestNode.ChildNodes)
             {
                 if (child.Name == "uses-feature" &&
                     child.Attributes?["android:name"]?.Value == featureName)
+                {
+                    if (child.Attributes["android:required"] != null)
+                        child.Attributes["android:required"].Value = required ? "true" : "false";
                     return;
+                }
             }
 
             XmlElement elem = doc.CreateElement("uses-feature");

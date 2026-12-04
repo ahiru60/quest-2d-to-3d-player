@@ -270,8 +270,12 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 // Keep UI below HDR bloom threshold (~1.05) so Bloom NEVER hazes UI edges or washes out white text!
                 finalRgb = min(finalRgb, float3(0.96, 0.97, 0.99));
 
-                float fallbackAlpha = saturate(IN.color.a * shapeMask + rimStrength * 0.55);
-                float finalAlpha = lerp(fallbackAlpha, saturate(IN.color.a + 0.16), saturate(_GlassOptics.w)) * shapeMask;
+                if (IN.color.a <= 0.002)
+                    discard;
+
+                float groupFade = smoothstep(0.0, 0.25, IN.color.a);
+                float fallbackAlpha = saturate(IN.color.a * shapeMask + rimStrength * 0.55 * groupFade);
+                float finalAlpha = lerp(fallbackAlpha, saturate(IN.color.a + 0.16 * groupFade), saturate(_GlassOptics.w)) * shapeMask;
 
                 return half4(finalRgb, finalAlpha);
             }

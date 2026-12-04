@@ -26,6 +26,12 @@ namespace Quest2DTo3D
         [SerializeField] private DepthEstimator depthEstimator;
         [SerializeField] private BeachEnvironmentController beachEnvironment;
 
+        [Header("HUD Auto-Hide")]
+        [SerializeField] private bool autoHideWhenUnpointed = true;
+        [SerializeField] private float autoHideDelaySeconds = 4.5f;
+        [SerializeField] private float hudFadeOutDuration = 0.75f;
+        [SerializeField] private float hudFadeInDuration = 0.18f;
+
         // Legacy serialized fields kept so existing QuestCinema.unity scene references stay warning-free
         [HideInInspector, SerializeField] private Button playPauseButton;
         [HideInInspector, SerializeField] private Button nextVideoButton;
@@ -216,8 +222,28 @@ namespace Quest2DTo3D
 
         private float _uiRefreshTimer;
 
+        // Auto-hide visibility state
+        private Canvas _hudCanvas;
+        private CanvasGroup _hudCanvasGroup;
+        private BrowserHudController _browserHud;
+        private bool _pointerOnHudThisFrame;
+        private float _timeSincePointerLeftHud;
+        private float _hudVisibilityAlpha = 1f;
+
         public event Action<bool> OnDrawerOpenChanged;
         public bool IsAnyDrawerOpen => _spatialShellPanel != null && _spatialShellPanel.activeSelf;
+        public bool IsHudVisible => _hudVisibilityAlpha >= 0.25f;
+
+        public void NotifyPointerOnHud()
+        {
+            _pointerOnHudThisFrame = true;
+        }
+
+        public void WakeHud()
+        {
+            _pointerOnHudThisFrame = true;
+            _timeSincePointerLeftHud = 0f;
+        }
 
         private class NavItemSlot
         {
@@ -297,6 +323,13 @@ namespace Quest2DTo3D
             _movablePanel = GetComponent<MovableHudPanel>();
             if (_movablePanel == null)
                 _movablePanel = gameObject.AddComponent<MovableHudPanel>();
+
+            _hudCanvas = GetComponent<Canvas>();
+            _hudCanvasGroup = GetComponent<CanvasGroup>();
+            if (_hudCanvasGroup == null)
+                _hudCanvasGroup = gameObject.AddComponent<CanvasGroup>();
+            _hudCanvasGroup.alpha = 1f;
+            _browserHud = FindAnyObjectByType<BrowserHudController>();
         }
 
         private void OnEnable()
@@ -410,9 +443,52 @@ namespace Quest2DTo3D
             }
         }
 
+        private void LateUpdate()
+        {
+            if (_hudCanvasGroup == null)
+                return;
+
+            if (_browserHud == null)
+                _browserHud = FindAnyObjectByType<BrowserHudController>();
+
+            bool keepAwake = _pointerOnHudThisFrame ||
+                             (_movablePanel != null && _movablePanel.IsBeingMoved) ||
+                             (_browserHud != null && _browserHud.IsKeyboardOpen);
+            _pointerOnHudThisFrame = false;
+
+            float dt = Time.unscaledDeltaTime;
+            float prevAlpha = _hudVisibilityAlpha;
+
+            if (!autoHideWhenUnpointed || keepAwake)
+            {
+                _timeSincePointerLeftHud = 0f;
+                float step = hudFadeInDuration > 0.001f ? dt / hudFadeInDuration : 1f;
+                _hudVisibilityAlpha = Mathf.MoveTowards(_hudVisibilityAlpha, 1f, step);
+            }
+            else
+            {
+                _timeSincePointerLeftHud += dt;
+                if (_timeSincePointerLeftHud >= autoHideDelaySeconds)
+                {
+                    float step = hudFadeOutDuration > 0.001f ? dt / hudFadeOutDuration : 1f;
+                    _hudVisibilityAlpha = Mathf.MoveTowards(_hudVisibilityAlpha, 0f, step);
+                }
+            }
+
+            if (Mathf.Abs(_hudVisibilityAlpha - prevAlpha) > 0.0001f ||
+                (_hudCanvas != null && _hudCanvas.enabled != (_hudVisibilityAlpha > 0.005f)))
+            {
+                _hudCanvasGroup.alpha = _hudVisibilityAlpha;
+                bool shouldRender = _hudVisibilityAlpha > 0.005f;
+                if (_hudCanvas != null && _hudCanvas.enabled != shouldRender)
+                    _hudCanvas.enabled = shouldRender;
+            }
+        }
+
         private void HandleRecenter(Transform head)
         {
             if (head == null) return;
+            WakeHud();
 
             Vector3 flatFwd = Vector3.ProjectOnPlane(head.forward, Vector3.up);
             if (flatFwd.sqrMagnitude < 0.001f)
@@ -2287,6 +2363,7 @@ namespace Quest2DTo3D
                 {
                     _uiTimeBtn.targetGraphic.color = beachEnvironment.CurrentTimeOfDay switch
                     {
+                        BeachTimeOfDay.Dawn => VisionOsGlassStyle.PillDawnRoseBg,
                         BeachTimeOfDay.Sunset => VisionOsGlassStyle.ErrorContainerRed,
                         BeachTimeOfDay.Night => VisionOsGlassStyle.PillNightIndigoBg,
                         BeachTimeOfDay.LateNight => VisionOsGlassStyle.PillLateNightBg,

@@ -50,6 +50,7 @@ namespace Quest2DTo3D
         public static readonly Color PillInactiveDarkBg  = SurfaceContainerBg;
         public static readonly Color PillDangerBg        = ErrorContainerRed;
         public static readonly Color PillAmberBg         = SecondaryContainerGold;
+        public static readonly Color PillDawnRoseBg      = new Color(0.520f, 0.255f, 0.310f, 0.92f);
         public static readonly Color PillNightIndigoBg   = new Color(0.115f, 0.195f, 0.440f, 0.92f);
         public static readonly Color PillLateNightBg     = new Color(0.165f, 0.115f, 0.340f, 0.92f);
         public static readonly Color AddressBarBg        = SurfaceContainerLowestBg;

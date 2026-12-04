@@ -55,6 +55,8 @@ namespace Quest2DTo3D
         private bool _wasWebInputFocused = false;
         private float _uiRefreshTimer = 0f;
 
+        public bool IsKeyboardOpen => _keyboardCanvasGo != null && _keyboardCanvasGo.activeSelf;
+
         private static readonly (string label, string url)[] QuickBookmarks =
         {
             ("YouTube", "https://www.youtube.com"),
