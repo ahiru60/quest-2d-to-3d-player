@@ -151,6 +151,23 @@ namespace Quest2DTo3D
             if (postProcessVolume == null)
                 postProcessVolume = FindAnyObjectByType<Volume>();
 
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // CRITICAL Quest Adreno GMEM optimization (preserves 1.40x SSAA + 4x MSAA clarity!):
+            // Any active URP Post-Processing Volume forces an extra full-screen 4x MSAA resolve to RAM +
+            // UberPost blit at 1.40x stereo resolution (halving FPS on Quest). Disable post-processing on
+            // Quest so URP renders directly into the XR swapchain in a single on-chip GMEM pass.
+            if (postProcessVolume != null)
+                postProcessVolume.enabled = false;
+            if (mainCamera != null && mainCamera.TryGetComponent<UniversalAdditionalCameraData>(out var camData))
+                camData.renderPostProcessing = false;
+
+            if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
+            {
+                urp.shadowCascadeCount = 1;
+                urp.shadowDistance = 20f;
+            }
+#endif
+
             _mpb = new MaterialPropertyBlock();
             CaptureAuthoredOceanMaterialDefaults();
             EnsureDynamicSkyMaterial();

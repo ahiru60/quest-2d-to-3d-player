@@ -159,58 +159,67 @@ Shader "Quest2DTo3D/BeachSand"
                 return frac((p3.xxy + p3.yzz) * p3.zyx);
             }
 
-            // Dual-tier Centered Parallax Occlusion Mapping with secant refinement:
-            //   - Meta Quest / Mobile (SHADER_API_MOBILE): 4-step POM (crisp 3D ripples at mobile-friendly cost!)
-            //   - PC / Desktop: 8-step POM
+            // Dual-tier Centered Parallax Occlusion Mapping:
+            //   - Meta Quest / Mobile (SHADER_API_MOBILE): fast 1-tap offset-limiting parallax (5x fewer fetches,
+            //     preserves crisp ripple relief & zero shimmer at 1.40x SSAA + 4x MSAA!)
+            //   - PC / Desktop: 8-step POM with secant refinement
             inline float2 ComputeSandParallax(float2 baseUV, float3 viewTS, float camDist, float parallaxScale, out half3 outDryORH)
             {
                 #if defined(SHADER_API_MOBILE)
-                    const float maxPomDist = 15.0;
-                    const int numSteps = 4;
+                    outDryORH = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, baseUV).rgb;
+                    float distFade = 1.0 - smoothstep(3.5, 11.0, camDist);
+                    float angleFade = smoothstep(0.14, 0.45, viewTS.z);
+                    float effectiveScale = parallaxScale * distFade * angleFade;
+                    if (effectiveScale < 0.0005)
+                        return baseUV;
+
+                    float h = (float)outDryORH.b - 0.5;
+                    float2 offset = (viewTS.xy / max(viewTS.z, 0.42)) * (h * effectiveScale);
+                    return baseUV + offset;
                 #else
                     const float maxPomDist = 18.0;
                     const int numSteps = 8;
+
+                    float distFade = 1.0 - smoothstep(4.0, maxPomDist, camDist);
+                    float angleFade = smoothstep(0.10, 0.42, viewTS.z);
+                    float effectiveScale = parallaxScale * distFade * angleFade;
+                    if (effectiveScale < 0.0004)
+                    {
+                        outDryORH = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, baseUV).rgb;
+                        return baseUV;
+                    }
+
+                    float2 maxOffset = (viewTS.xy / max(viewTS.z, 0.35)) * effectiveScale;
+                    float2 uvStart = baseUV + maxOffset * 0.5;
+
+                    const float layerDepth = 1.0 / (float)numSteps;
+                    float2 deltaUV = maxOffset * layerDepth;
+
+                    float currentLayerDepth = 0.0;
+                    float2 currentUV = uvStart;
+                    float currentHeight = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, currentUV, 0).b;
+
+                    [unroll]
+                    for (int i = 0; i < numSteps; ++i)
+                    {
+                        if (currentLayerDepth >= (1.0 - currentHeight))
+                            break;
+                        currentUV -= deltaUV;
+                        currentHeight = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, currentUV, 0).b;
+                        currentLayerDepth += layerDepth;
+                    }
+
+                    float2 prevUV = currentUV + deltaUV;
+                    float prevHeight = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, prevUV, 0).b;
+                    float afterDepth = (1.0 - currentHeight) - currentLayerDepth;
+                    float beforeDepth = (1.0 - prevHeight) - (currentLayerDepth - layerDepth);
+                    float denom = afterDepth - beforeDepth;
+                    float weight = abs(denom) > 1e-5 ? saturate(afterDepth / denom) : 0.5;
+
+                    float2 finalUV = lerp(currentUV, prevUV, weight);
+                    outDryORH = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, finalUV).rgb;
+                    return finalUV;
                 #endif
-
-                float distFade = 1.0 - smoothstep(4.0, maxPomDist, camDist);
-                float angleFade = smoothstep(0.10, 0.42, viewTS.z);
-                float effectiveScale = parallaxScale * distFade * angleFade;
-                if (effectiveScale < 0.0004)
-                {
-                    outDryORH = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, baseUV).rgb;
-                    return baseUV;
-                }
-
-                float2 maxOffset = (viewTS.xy / max(viewTS.z, 0.35)) * effectiveScale;
-                float2 uvStart = baseUV + maxOffset * 0.5;
-
-                const float layerDepth = 1.0 / (float)numSteps;
-                float2 deltaUV = maxOffset * layerDepth;
-
-                float currentLayerDepth = 0.0;
-                float2 currentUV = uvStart;
-                float currentHeight = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, currentUV, 0).b;
-
-                [unroll]
-                for (int i = 0; i < numSteps; ++i)
-                {
-                    if (currentLayerDepth >= (1.0 - currentHeight))
-                        break;
-                    currentUV -= deltaUV;
-                    currentHeight = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, currentUV, 0).b;
-                    currentLayerDepth += layerDepth;
-                }
-
-                float2 prevUV = currentUV + deltaUV;
-                float prevHeight = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, prevUV, 0).b;
-                float afterDepth = (1.0 - currentHeight) - currentLayerDepth;
-                float beforeDepth = (1.0 - prevHeight) - (currentLayerDepth - layerDepth);
-                float denom = afterDepth - beforeDepth;
-                float weight = abs(denom) > 1e-5 ? saturate(afterDepth / denom) : 0.5;
-
-                float2 finalUV = lerp(currentUV, prevUV, weight);
-                outDryORH = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, finalUV).rgb;
-                return finalUV;
             }
 
             half4 Frag(Varyings IN) : SV_Target
@@ -337,6 +346,7 @@ Shader "Quest2DTo3D/BeachSand"
                 Light mainLight = GetMainLight(shadowCoord);
 
                 half rippleShadow = 1.0h;
+                #if !defined(SHADER_API_MOBILE)
                 UNITY_BRANCH
                 if (_ParallaxShadow > 0.01 && _ParallaxHeight > 0.001 && camDist < 18.0)
                 {
@@ -348,18 +358,15 @@ Shader "Quest2DTo3D/BeachSand"
                     float2 lStep = (lightTS.xy / lightTS.z) * (_ParallaxHeight * 0.95);
                     float h1 = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, uvPrimary + lStep * 0.45, 0).b;
                     float h2 = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, uvPrimary + lStep * 0.95, 0).b;
-                    #if defined(SHADER_API_MOBILE)
-                        float occ = saturate(max(h1 - dryHeight - 0.05, (h2 - dryHeight - 0.11) * 0.72) * 2.8);
-                    #else
-                        float h3 = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, uvPrimary + lStep * 0.70, 0).b;
-                        float occ = saturate(max(max(h1 - dryHeight - 0.05, (h3 - dryHeight - 0.09) * 0.78), (h2 - dryHeight - 0.14) * 0.58) * 2.8);
-                    #endif
+                    float h3 = SAMPLE_TEXTURE2D_LOD(_DryORH, sampler_DryORH, uvPrimary + lStep * 0.70, 0).b;
+                    float occ = saturate(max(max(h1 - dryHeight - 0.05, (h3 - dryHeight - 0.09) * 0.78), (h2 - dryHeight - 0.14) * 0.58) * 2.8);
                     rippleShadow = (half)(1.0 - occ * _ParallaxShadow * pomShadowFade * (1.0 - (float)mirrorFilm * 0.75));
                 }
+                #endif
 
                 #if defined(SHADER_API_MOBILE)
-                    const float sparkleMaxDist = 11.0;
-                    const float sparkleFadeStart = 2.5;
+                    const float sparkleMaxDist = 6.5;
+                    const float sparkleFadeStart = 2.0;
                 #else
                     const float sparkleMaxDist = 12.0;
                     const float sparkleFadeStart = 2.5;

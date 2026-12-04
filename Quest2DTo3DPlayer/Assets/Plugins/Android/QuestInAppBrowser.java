@@ -89,7 +89,7 @@ public class QuestInAppBrowser {
 
     private static final String FALLBACK_CHROME_VERSION = "136.0.0.0";
     private static final String DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + FALLBACK_CHROME_VERSION + " Safari/537.36";
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + FALLBACK_CHROME_VERSION + " Safari/537.36";
     private static final Pattern CHROME_VERSION_PATTERN = Pattern.compile("Chrome/([0-9]+(?:\\.[0-9]+)*)");
 
     private static final String VERTEX_SHADER =
@@ -1119,7 +1119,7 @@ public class QuestInAppBrowser {
     private String buildCleanUserAgent(boolean desktop) {
         String chromeVer = extractRealChromeVersion(_defaultUserAgent);
         if (desktop) {
-            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Safari/537.36";
+            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Safari/537.36";
         }
         // Strip "; wv" from Android WebView UA so YouTube treats it as standard Chrome instead of restricted WebView
         if (_defaultUserAgent != null && !_defaultUserAgent.isEmpty()) {
@@ -1131,10 +1131,30 @@ public class QuestInAppBrowser {
                 + ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Mobile Safari/537.36";
     }
 
+    private void stripRequestedWithHeader(WebSettings settings) {
+        if (settings == null) return;
+        // Strip Android WebView's "X-Requested-With: com.quest2dto3d.player" header so YouTube SABR/BotGuard
+        // does not reject playback as an unauthorized embedded WebView ("Something went wrong").
+        try {
+            Class<?> featCls = Class.forName("androidx.webkit.WebViewFeature");
+            Method isSupported = featCls.getMethod("isFeatureSupported", String.class);
+            Boolean supported = (Boolean) isSupported.invoke(null, "REQUESTED_WITH_HEADER_ALLOW_LIST");
+            if (Boolean.TRUE.equals(supported)) {
+                Class<?> compatCls = Class.forName("androidx.webkit.WebSettingsCompat");
+                compatCls.getMethod("setRequestedWithHeaderOriginAllowList", WebSettings.class, Set.class)
+                        .invoke(null, settings, Collections.emptySet());
+                Log.i(TAG, "Stripped WebView X-Requested-With header via WebSettingsCompat.");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "stripRequestedWithHeader skipped: " + t.getMessage());
+        }
+    }
+
     private void applyUserAgentAndClientHints(WebSettings settings, boolean desktop) {
         if (settings == null) return;
         _activeUserAgent = buildCleanUserAgent(desktop);
         settings.setUserAgentString(_activeUserAgent);
+        stripRequestedWithHeader(settings);
 
         // Synchronize Chromium Client Hints (Sec-CH-UA / navigator.userAgentData) with User-Agent
         // so YouTube SABR/BotGuard never detects a Desktop-UA vs Android-Client-Hints mismatch!
@@ -1179,12 +1199,18 @@ public class QuestInAppBrowser {
             Object mb = metaBuilderCls.getConstructor().newInstance();
             metaBuilderCls.getMethod("setBrandVersionList", List.class).invoke(mb, brands);
             metaBuilderCls.getMethod("setFullVersion", String.class).invoke(mb, fullVer);
-            metaBuilderCls.getMethod("setPlatform", String.class).invoke(mb, desktop ? "Linux" : "Android");
-            metaBuilderCls.getMethod("setPlatformVersion", String.class).invoke(mb, desktop ? "6.6.0" : Build.VERSION.RELEASE);
+            metaBuilderCls.getMethod("setPlatform", String.class).invoke(mb, desktop ? "Windows" : "Android");
+            metaBuilderCls.getMethod("setPlatformVersion", String.class).invoke(mb, desktop ? "15.0.0" : Build.VERSION.RELEASE);
             metaBuilderCls.getMethod("setArchitecture", String.class).invoke(mb, desktop ? "x86" : "arm");
             metaBuilderCls.getMethod("setModel", String.class).invoke(mb, desktop ? "" : Build.MODEL);
             metaBuilderCls.getMethod("setMobile", boolean.class).invoke(mb, !desktop);
-            metaBuilderCls.getMethod("setBitness", int.class).invoke(mb, 64);
+            try {
+                metaBuilderCls.getMethod("setBitness", int.class).invoke(mb, 64);
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    metaBuilderCls.getMethod("setBitness", String.class).invoke(mb, "64");
+                } catch (Throwable ignored2) {}
+            }
             Object metadata = metaBuilderCls.getMethod("build").invoke(mb);
 
             Class<?> compatCls = Class.forName("androidx.webkit.WebSettingsCompat");
@@ -1252,9 +1278,9 @@ public class QuestInAppBrowser {
             cookies.setAcceptThirdPartyCookies(_webView, true);
         }
 
-        // Do NOT monkey-patch YouTube/browser MediaSource/SourceBuffer.appendBuffer (real-time LiteRT GPU depth
-        // needs zero MSE hooking, and hooking appendBuffer causes JS heap pressure & YouTube playback failures).
-        _webView.addJavascriptInterface(new QuestPrebakeBridge(), "QuestPrebakeBridge");
+        // Do NOT monkey-patch YouTube/browser MediaSource/SourceBuffer.appendBuffer or expose unnecessary
+        // JavascriptInterface objects on window (real-time LiteRT GPU depth needs zero MSE hooking, and
+        // injected JS bridges / appendBuffer hooks trigger YouTube BotGuard "Something went wrong").
 
         _fullscreenContainer = new FrameLayout(ctx);
         _fullscreenContainer.setBackgroundColor(Color.BLACK);
@@ -1545,7 +1571,18 @@ public class QuestInAppBrowser {
                     _ytLastRecoveryUptimeMs = now;
                     long resumeSec = (long) Math.max(0.0, Math.floor(_ytLastHealthyPosSec));
                     String targetUrl = appendOrReplaceYouTubeTimestamp(_currentUrl, resumeSec);
-                    Log.i(TAG, "Auto-recovering YouTube playback at t=" + resumeSec + "s (attempt " + _ytRecoveryCountForUrl + "/2)");
+                    // On 2nd recovery attempt, if Desktop UA was rejected by YouTube SABR/BotGuard,
+                    // switch cleanly to native non-wv Android Chrome UA so playback succeeds reliably!
+                    if (_ytRecoveryCountForUrl >= 2 && _desktopMode && _webView != null) {
+                        _desktopMode = false;
+                        applyUserAgentAndClientHints(_webView.getSettings(), false);
+                        if (targetUrl != null && targetUrl.contains("www.youtube.com")) {
+                            targetUrl = targetUrl.replace("www.youtube.com", "m.youtube.com");
+                        }
+                        Log.i(TAG, "YouTube desktop rejected; falling back to clean Android Chrome UA at t=" + resumeSec + "s");
+                    } else {
+                        Log.i(TAG, "Auto-recovering YouTube playback at t=" + resumeSec + "s (attempt " + _ytRecoveryCountForUrl + "/2)");
+                    }
                     if (_isFullscreenVideo) {
                         hideCustomFullscreenViewInternal();
                     }

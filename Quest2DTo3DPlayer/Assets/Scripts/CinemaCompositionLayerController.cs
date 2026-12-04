@@ -13,11 +13,17 @@ namespace Quest2DTo3D
     /// <summary>
     /// NEX 3D-grade OpenXR Composition Layer Underlay controller for CurvedCinemaScreen.
     ///
+    /// Uses TWO independent single-eye OpenXR Composition Layers (Left + Right via TargetEyeEnum.Left / Right)
+    /// rather than Unity OpenXR 1.19's single-layer Individual stereo path. Each eye layer owns its own
+    /// swapchain and QuestLayerSuperSamplingExtension, driven by OpenXRCustomLayerHandler's battle-tested
+    /// async RequestRenderTextureId pipeline (eliminating one-eye freezes, swapchain phase flicker, and
+    /// runtime stereo/mono downgrade bugs).
+    ///
     /// When running on Meta Quest OpenXR:
     ///   - Renders StereoViewSynthesis.shader Pass 2 (OffscreenEyeSynthesisPass) ONCE per video/depth frame
-    ///     (24-60 FPS instead of 72-90 FPS) into dedicated high-res mipmapped Left/Right eye RenderTextures.
-    ///   - Submits those eye textures directly to Meta Quest's hardware TimeWarp compositor as an Underlay
-    ///     Quad (when flat) or Cylinder (when curved) Composition Layer with XR_FB_composition_layer_settings
+    ///     (24-60 FPS instead of 72-90 FPS) into fixed-size Left/Right eye RenderTextures.
+    ///   - Submits those eye textures directly to Meta Quest's hardware TimeWarp compositor as Underlay
+    ///     Quad (when flat) or Cylinder (when curved) Composition Layers with XR_FB_composition_layer_settings
     ///     hardware SuperSampling & Sharpening.
     ///   - Switches the cinema screen MeshRenderer to Quest2DTo3D/UnderlayPunchHole so controllers, laser rays,
     ///     HUD panels, and analytical fwidth() rounded corners composite cleanly in front of the hardware layer.
@@ -56,15 +62,19 @@ namespace Quest2DTo3D
         private RenderTexture _rightEyeRT;
         private bool _contentDirty = true;
         private bool _geometryDirty = true;
-        private bool _lastModeWasStereo = true;
         private bool _lastLayerWasFlat = true;
         private float _activationRetryTimer;
 
 #if XR_COMPOSITION_LAYERS
-        private GameObject _layerGo;
-        private CompositionLayer _compositionLayer;
-        private TexturesExtension _texturesExtension;
-        private QuestLayerSuperSamplingExtension _superSamplingExt;
+        private GameObject _leftLayerGo;
+        private CompositionLayer _leftCompositionLayer;
+        private TexturesExtension _leftTexturesExt;
+        private QuestLayerSuperSamplingExtension _leftSuperSamplingExt;
+
+        private GameObject _rightLayerGo;
+        private CompositionLayer _rightCompositionLayer;
+        private TexturesExtension _rightTexturesExt;
+        private QuestLayerSuperSamplingExtension _rightSuperSamplingExt;
 #endif
 
         public void Initialize(CurvedCinemaScreen screen, MeshRenderer screenRenderer, Material stereoMaterial)
@@ -162,14 +172,20 @@ namespace Quest2DTo3D
         private void ActivateHardwareLayer()
         {
 #if XR_COMPOSITION_LAYERS
-            EnsureEyeRenderTextures(1280, 720);
-            EnsureLayerGameObject();
+            // Allocate fixed-size stereo eye RTs ONCE at full resolution and never destroy/resize them
+            // while the OpenXR layers are active. Recreating RTs at runtime triggers swapchain teardown
+            // (or MissingReferenceException on the destroyed RT) and causes blackouts!
+            EnsureEyeRenderTextures(maxEyeTextureWidth, maxEyeTextureHeight);
+            EnsureLayerGameObjects();
 
-            if (_compositionLayer == null || _texturesExtension == null)
+            if (_leftCompositionLayer == null || _rightCompositionLayer == null)
                 return;
 
-            _layerGo.SetActive(true);
-            _compositionLayer.enabled = true;
+            _leftLayerGo.SetActive(true);
+            _leftCompositionLayer.enabled = true;
+            _rightLayerGo.SetActive(true);
+            _rightCompositionLayer.enabled = true;
+
             IsHardwareLayerActive = true;
             _geometryDirty = true;
             _contentDirty = true;
@@ -181,7 +197,7 @@ namespace Quest2DTo3D
             SyncLayerGeometry();
             RenderOffscreenEyesIfNeeded();
 
-            Debug.Log($"[CinemaCompositionLayer] Activated native OpenXR Underlay Composition Layer ({ActiveEyeWidth}x{ActiveEyeHeight}, SuperSampling={QuestCompositionLayerSettingsFeature.IsExtensionAvailable}).");
+            Debug.Log($"[CinemaCompositionLayer] Activated dual-eye OpenXR Underlay Layers ({ActiveEyeWidth}x{ActiveEyeHeight}, SuperSampling={QuestCompositionLayerSettingsFeature.IsExtensionAvailable}).");
 #endif
         }
 
@@ -189,43 +205,78 @@ namespace Quest2DTo3D
         {
             IsHardwareLayerActive = false;
 #if XR_COMPOSITION_LAYERS
-            if (_layerGo != null)
-                _layerGo.SetActive(false);
+            if (_leftLayerGo != null)
+                _leftLayerGo.SetActive(false);
+            if (_rightLayerGo != null)
+                _rightLayerGo.SetActive(false);
 #endif
             if (_screenRenderer != null && _stereoMaterial != null)
                 _screenRenderer.sharedMaterial = _stereoMaterial;
         }
 
 #if XR_COMPOSITION_LAYERS
-        private void EnsureLayerGameObject()
+        private void EnsureLayerGameObjects()
         {
-            if (_layerGo != null && _compositionLayer != null && _texturesExtension != null)
-                return;
-
-            _layerGo = new GameObject("CinemaUnderlayCompositionLayer");
-            _layerGo.transform.SetParent(transform, worldPositionStays: false);
-            _layerGo.SetActive(false);
-
-            _compositionLayer = _layerGo.AddComponent<CompositionLayer>();
-            _compositionLayer.Order = underlayOrder;
             _lastLayerWasFlat = _curvedScreen == null || _curvedScreen.IsFlat;
+
+            if (_leftLayerGo == null)
+            {
+                CreateSingleEyeLayer(
+                    "CinemaUnderlayLayer_Left",
+                    TexturesExtension.TargetEyeEnum.Left,
+                    _leftEyeRT,
+                    out _leftLayerGo,
+                    out _leftCompositionLayer,
+                    out _leftTexturesExt,
+                    out _leftSuperSamplingExt);
+            }
+
+            if (_rightLayerGo == null)
+            {
+                CreateSingleEyeLayer(
+                    "CinemaUnderlayLayer_Right",
+                    TexturesExtension.TargetEyeEnum.Right,
+                    _rightEyeRT,
+                    out _rightLayerGo,
+                    out _rightCompositionLayer,
+                    out _rightTexturesExt,
+                    out _rightSuperSamplingExt);
+            }
+        }
+
+        private void CreateSingleEyeLayer(
+            string goName,
+            TexturesExtension.TargetEyeEnum targetEye,
+            RenderTexture eyeTexture,
+            out GameObject layerGo,
+            out CompositionLayer compLayer,
+            out TexturesExtension texExt,
+            out QuestLayerSuperSamplingExtension ssExt)
+        {
+            layerGo = new GameObject(goName);
+            layerGo.transform.SetParent(transform, worldPositionStays: false);
+            layerGo.SetActive(false);
+
+            compLayer = layerGo.AddComponent<CompositionLayer>();
+            compLayer.Order = underlayOrder;
             if (_lastLayerWasFlat)
-                _compositionLayer.ChangeLayerDataType<QuadLayerData>();
+                compLayer.ChangeLayerDataType<QuadLayerData>();
             else
-                _compositionLayer.ChangeLayerDataType<CylinderLayerData>();
+                compLayer.ChangeLayerDataType<CylinderLayerData>();
 
-            _texturesExtension = _layerGo.AddComponent<TexturesExtension>();
-            _texturesExtension.sourceTexture = TexturesExtension.SourceTextureEnum.LocalTexture;
-            _texturesExtension.CropToAspect = false;
-            _texturesExtension.IsDynamic = true;
-            _texturesExtension.MipMapMode = TexturesExtension.MipMapModeEnum.AutoGenerate;
-            _texturesExtension.TargetEye = TexturesExtension.TargetEyeEnum.Individual;
-            _texturesExtension.LeftTexture = _leftEyeRT;
-            _texturesExtension.RightTexture = _rightEyeRT;
+            texExt = layerGo.AddComponent<TexturesExtension>();
+            texExt.sourceTexture = TexturesExtension.SourceTextureEnum.LocalTexture;
+            texExt.CropToAspect = false;
+            texExt.IsDynamic = true;
+            texExt.MipMapMode = TexturesExtension.MipMapModeEnum.AutoGenerate;
+            texExt.TargetEye = targetEye;
+            // OpenXR single-eye layers (Left / Right) always read their texture from LeftTexture
+            texExt.LeftTexture = eyeTexture;
+            texExt.RightTexture = null;
 
-            _superSamplingExt = _layerGo.AddComponent<QuestLayerSuperSamplingExtension>();
-            _superSamplingExt.EnableSuperSampling = true;
-            _superSamplingExt.EnableSharpening = true;
+            ssExt = layerGo.AddComponent<QuestLayerSuperSamplingExtension>();
+            ssExt.EnableSuperSampling = true;
+            ssExt.EnableSharpening = true;
         }
 #endif
 
@@ -243,10 +294,15 @@ namespace Quest2DTo3D
             _rightEyeRT = CreateEyeRT(w, h, "CinemaLayerEye_R");
 
 #if XR_COMPOSITION_LAYERS
-            if (_texturesExtension != null)
+            if (_leftTexturesExt != null)
             {
-                _texturesExtension.LeftTexture = _leftEyeRT;
-                _texturesExtension.RightTexture = _lastModeWasStereo ? _rightEyeRT : null;
+                _leftTexturesExt.TargetEye = TexturesExtension.TargetEyeEnum.Left;
+                _leftTexturesExt.LeftTexture = _leftEyeRT;
+            }
+            if (_rightTexturesExt != null)
+            {
+                _rightTexturesExt.TargetEye = TexturesExtension.TargetEyeEnum.Right;
+                _rightTexturesExt.LeftTexture = _rightEyeRT;
             }
 #endif
             _contentDirty = true;
@@ -254,13 +310,14 @@ namespace Quest2DTo3D
 
         private static RenderTexture CreateEyeRT(int width, int height, string rtName)
         {
+            // No mipmaps needed on the intermediate RT: OpenXR's MipMapMode.AutoGenerate blits mip 0
+            // into the swapchain and generates hardware swapchain mipmaps directly (saves 2x 1080p mip chains!).
             var rt = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
             {
-                filterMode = FilterMode.Trilinear,
-                anisoLevel = 8,
-                useMipMap = true,
-                autoGenerateMips = true,
-                mipMapBias = 0f,
+                filterMode = FilterMode.Bilinear,
+                anisoLevel = 1,
+                useMipMap = false,
+                autoGenerateMips = false,
                 wrapMode = TextureWrapMode.Clamp,
                 name = $"{rtName}_{width}x{height}"
             };
@@ -332,10 +389,22 @@ namespace Quest2DTo3D
             SyncPunchHoleMaterial();
 
 #if XR_COMPOSITION_LAYERS
-            if (_curvedScreen == null || _compositionLayer == null || _layerGo == null)
+            if (_curvedScreen == null)
                 return;
 
             bool isFlat = _curvedScreen.IsFlat;
+            SyncSingleEyeLayerGeometry(_leftLayerGo, _leftCompositionLayer, isFlat);
+            SyncSingleEyeLayerGeometry(_rightLayerGo, _rightCompositionLayer, isFlat);
+            _lastLayerWasFlat = isFlat;
+#endif
+        }
+
+#if XR_COMPOSITION_LAYERS
+        private void SyncSingleEyeLayerGeometry(GameObject layerGo, CompositionLayer compLayer, bool isFlat)
+        {
+            if (layerGo == null || compLayer == null || _curvedScreen == null)
+                return;
+
             float baseRadius = _curvedScreen.BaseRadius;
             float baseWidth = _curvedScreen.BaseWidth;
             float baseHeight = _curvedScreen.BaseHeight;
@@ -343,10 +412,10 @@ namespace Quest2DTo3D
 
             if (isFlat)
             {
-                if (!(_compositionLayer.LayerData is QuadLayerData))
-                    _compositionLayer.ChangeLayerDataType<QuadLayerData>();
+                if (!(compLayer.LayerData is QuadLayerData))
+                    compLayer.ChangeLayerDataType<QuadLayerData>();
 
-                var quad = _compositionLayer.LayerData as QuadLayerData;
+                var quad = compLayer.LayerData as QuadLayerData;
                 if (quad != null)
                 {
                     quad.ApplyTransformScale = true;
@@ -354,20 +423,20 @@ namespace Quest2DTo3D
                 }
 
                 // Matches CurvedCinemaScreen flat mesh: vertices lie on local Z = baseRadius
-                _layerGo.transform.localPosition = new Vector3(0f, 0f, baseRadius);
-                _layerGo.transform.localRotation = Quaternion.identity;
-                _layerGo.transform.localScale = Vector3.one;
+                layerGo.transform.localPosition = new Vector3(0f, 0f, baseRadius);
+                layerGo.transform.localRotation = Quaternion.identity;
+                layerGo.transform.localScale = Vector3.one;
             }
             else
             {
-                if (!(_compositionLayer.LayerData is CylinderLayerData))
-                    _compositionLayer.ChangeLayerDataType<CylinderLayerData>();
+                if (!(compLayer.LayerData is CylinderLayerData))
+                    compLayer.ChangeLayerDataType<CylinderLayerData>();
 
                 float baseArcRad = baseWidth / Mathf.Max(0.01f, baseRadius);
                 float effectiveArcRad = Mathf.Clamp(baseArcRad * Mathf.Clamp01(_curvedScreen.Curvature), 0.01f, Mathf.PI * 1.95f);
                 float curveRadius = baseWidth / effectiveArcRad;
 
-                var cyl = _compositionLayer.LayerData as CylinderLayerData;
+                var cyl = compLayer.LayerData as CylinderLayerData;
                 if (cyl != null)
                 {
                     cyl.ApplyTransformScale = true;
@@ -379,14 +448,12 @@ namespace Quest2DTo3D
                 // Matches CurvedCinemaScreen curved mesh:
                 //   px = sin(angle) * curveRadius
                 //   pz = (baseRadius - curveRadius) + cos(angle) * curveRadius
-                _layerGo.transform.localPosition = new Vector3(0f, 0f, baseRadius - curveRadius);
-                _layerGo.transform.localRotation = Quaternion.identity;
-                _layerGo.transform.localScale = Vector3.one;
+                layerGo.transform.localPosition = new Vector3(0f, 0f, baseRadius - curveRadius);
+                layerGo.transform.localRotation = Quaternion.identity;
+                layerGo.transform.localScale = Vector3.one;
             }
-
-            _lastLayerWasFlat = isFlat;
-#endif
         }
+#endif
 
         private void RenderOffscreenEyesIfNeeded()
         {
@@ -404,45 +471,34 @@ namespace Quest2DTo3D
             // Modes 1 (SBS_Preview), 2 (Depth_Debug), 3 (Anaglyph), 6 (VR_Flat_2D) are identical for both eyes!
             bool isStereo = (viewModeInt == 0 || viewModeInt == 4 || viewModeInt == 5);
 
-            // Preserve crisp native per-eye resolution (for Native SBS/OU, each half is one eye)
-            int desiredW = mainTex.width;
-            int desiredH = mainTex.height;
-            if (viewModeInt == 4 && desiredW >= 640)
-                desiredW = Mathf.Max(320, desiredW / 2);
-            else if (viewModeInt == 5 && desiredH >= 360)
-                desiredH = Mathf.Max(180, desiredH / 2);
+            if (_leftEyeRT == null || _rightEyeRT == null)
+                EnsureEyeRenderTextures(maxEyeTextureWidth, maxEyeTextureHeight);
 
-            EnsureEyeRenderTextures(desiredW, desiredH);
-
-#if XR_COMPOSITION_LAYERS
-            if (_texturesExtension != null && isStereo != _lastModeWasStereo)
-            {
-                _lastModeWasStereo = isStereo;
-                if (isStereo)
-                {
-                    _texturesExtension.TargetEye = TexturesExtension.TargetEyeEnum.Individual;
-                    _texturesExtension.LeftTexture = _leftEyeRT;
-                    _texturesExtension.RightTexture = _rightEyeRT;
-                }
-                else
-                {
-                    _texturesExtension.TargetEye = TexturesExtension.TargetEyeEnum.Both;
-                    _texturesExtension.LeftTexture = _leftEyeRT;
-                    _texturesExtension.RightTexture = null;
-                }
-            }
-#endif
-
-            // Ensure Pass 2 (OffscreenEyeSynthesisPass) exists before blitting
             int passIdx = _stereoMaterial.passCount > OffscreenEyeSynthesisPassIndex ? OffscreenEyeSynthesisPassIndex : 0;
 
-            _stereoMaterial.SetFloat(OffscreenEyeSignId, -1.0f);
-            Graphics.Blit(mainTex, _leftEyeRT, _stereoMaterial, passIdx);
-
-            if (isStereo && _rightEyeRT != null)
+            RenderTexture prevActive = RenderTexture.active;
+            try
             {
-                _stereoMaterial.SetFloat(OffscreenEyeSignId, 1.0f);
-                Graphics.Blit(mainTex, _rightEyeRT, _stereoMaterial, passIdx);
+                _stereoMaterial.SetFloat(OffscreenEyeSignId, -1.0f);
+                Graphics.Blit(mainTex, _leftEyeRT, _stereoMaterial, passIdx);
+
+                if (_rightEyeRT != null)
+                {
+                    if (isStereo)
+                    {
+                        _stereoMaterial.SetFloat(OffscreenEyeSignId, 1.0f);
+                        Graphics.Blit(mainTex, _rightEyeRT, _stereoMaterial, passIdx);
+                    }
+                    else
+                    {
+                        // Identical 2D / preview frame for both eyes via Vulkan-safe blit
+                        Graphics.Blit(_leftEyeRT, _rightEyeRT);
+                    }
+                }
+            }
+            finally
+            {
+                RenderTexture.active = prevActive;
             }
         }
 
@@ -465,10 +521,15 @@ namespace Quest2DTo3D
                 _punchHoleMaterial = null;
             }
 #if XR_COMPOSITION_LAYERS
-            if (_layerGo != null)
+            if (_leftLayerGo != null)
             {
-                Destroy(_layerGo);
-                _layerGo = null;
+                Destroy(_leftLayerGo);
+                _leftLayerGo = null;
+            }
+            if (_rightLayerGo != null)
+            {
+                Destroy(_rightLayerGo);
+                _rightLayerGo = null;
             }
 #endif
         }

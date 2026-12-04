@@ -191,9 +191,14 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                     return 0.0;
 
                 // Puffy cauliflower domes via 2x2 Worley cellular noise
+                // On Quest mobile, 1 Worley octave keeps puffy cumulus silhouettes crisp while cutting sky ALU nearly in half!
                 float w1 = Worley2D(uv * 1.45);
-                float w2 = detailAmt > 0.05 ? Worley2D(uv * 3.15 + float2(-3.7, 5.1)) : 0.5;
-                float domes = saturate(w1 * 0.72 + w2 * (0.28 * detailAmt));
+                #if defined(SHADER_API_MOBILE)
+                    float domes = saturate(w1 * 0.86 + 0.14);
+                #else
+                    float w2 = detailAmt > 0.05 ? Worley2D(uv * 3.15 + float2(-3.7, 5.1)) : 0.5;
+                    float domes = saturate(w1 * 0.72 + w2 * (0.28 * detailAmt));
+                #endif
 
                 return saturate(macro * 1.25 - (1.0 - domes) * 0.62);
             }

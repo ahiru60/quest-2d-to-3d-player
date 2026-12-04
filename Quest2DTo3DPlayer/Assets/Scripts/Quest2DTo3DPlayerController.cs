@@ -2664,14 +2664,17 @@ namespace Quest2DTo3D
                 if (showLocalPreview || showBrowserPreview)
                 {
                     _browserShowedFirstPreview = true;
-                    RenderTexture displayTex = (_browserCacheMode == BrowserFullscreenCacheMode.BurstBuffering && _frozenBrowserRT != null)
-                        ? _frozenBrowserRT
-                        : _videoRT;
+                    Texture displayTex = (_browserCacheMode == BrowserFullscreenCacheMode.BurstBuffering && _frozenBrowserRT != null)
+                        ? (Texture)_frozenBrowserRT
+                        : (!_isBrowserMode && _mainBackend != null && _mainBackend.DisplayTexture != null
+                            ? _mainBackend.DisplayTexture
+                            : (Texture)_videoRT);
                     RenderTexture preview = _temporalFilter.Process(rawDepthRT, displayTex);
                     if (stereoMaterial != null)
                     {
                         stereoMaterial.SetTexture(MainTexId, displayTex);
                         stereoMaterial.SetTexture(DepthTexId, preview);
+                        _compositionLayer?.MarkContentDirty();
                     }
                 }
                 return;
