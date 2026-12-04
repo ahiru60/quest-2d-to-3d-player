@@ -103,6 +103,7 @@ Shader "Quest2DTo3D/BeachSand"
                 float3 worldNormal : TEXCOORD1;
                 half4 color : TEXCOORD2;
                 float fogFactor : TEXCOORD3;
+                nointerpolation half dayLift : TEXCOORD4;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -140,6 +141,8 @@ Shader "Quest2DTo3D/BeachSand"
                 OUT.color = (half4)IN.color;
                 OUT.positionHCS = TransformWorldToHClip(OUT.worldPos);
                 OUT.fogFactor = ComputeFogFactor(OUT.positionHCS.z);
+                half3 shUp = (half3)SampleSH(float3(0.0, 1.0, 0.0));
+                OUT.dayLift = saturate(dot(shUp, half3(0.3h, 0.6h, 0.1h)) * 2.2h);
                 return OUT;
             }
 
@@ -266,15 +269,19 @@ Shader "Quest2DTo3D/BeachSand"
                 half3 dryMacro = SAMPLE_TEXTURE2D(_DryAlbedo, sampler_DryAlbedo, uvMacro).rgb;
                 half3 dryCol = lerp(dryA, dryA * (dryMacro * 1.38h + 0.30h), 0.45h) * (half3)_DryTint.rgb;
 
-                half dryMacroRough = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, uvMacro).g;
-                half dryRough = lerp((half)_DryRoughnessMin, (half)_DryRoughnessMax, lerp(dryRoughMap, dryMacroRough, 0.25h));
+                #if defined(SHADER_API_MOBILE)
+                    half dryRough = lerp((half)_DryRoughnessMin, (half)_DryRoughnessMax, dryRoughMap);
+                #else
+                    half dryMacroRough = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, uvMacro).g;
+                    half dryRough = lerp((half)_DryRoughnessMin, (half)_DryRoughnessMax, lerp(dryRoughMap, dryMacroRough, 0.25h));
+                #endif
 
                 half3 nDry = UnpackNormalScale(SAMPLE_TEXTURE2D(_DryNormal, sampler_DryNormal, uvPrimary), (half)_NormalStrength);
 
-                // Close-up tactile individual sand grain normal (consistent visual parity across Quest & PC!)
+                // Close-up tactile individual sand grain normal (tightened on Quest to save bandwidth at distance!)
                 #if defined(SHADER_API_MOBILE)
-                    const float grainMaxDist = 18.0;
-                    const float grainFadeStart = 4.0;
+                    const float grainMaxDist = 10.0;
+                    const float grainFadeStart = 3.0;
                 #else
                     const float grainMaxDist = 22.0;
                     const float grainFadeStart = 4.5;
@@ -330,13 +337,17 @@ Shader "Quest2DTo3D/BeachSand"
                 // Transform tangent-space normal into world space using right-handed basis
                 float3 normalWS = normalize(tWS * tsNormal.x + bWS * tsNormal.y + geomN * tsNormal.z);
 
-                // Geometric Specular Anti-Aliasing (Kaplanyan / Toksvig) prevents VR shimmer
-                float3 dndu = ddx(normalWS);
-                float3 dndv = ddy(normalWS);
-                float variance = saturate(max(dot(dndu, dndu), dot(dndv, dndv)) * 2.5);
-                half aaRoughness = sqrt(saturate(roughness * roughness + (half)variance * 0.35h));
+                // Geometric Specular Anti-Aliasing (fast distance-based on Quest mobile, Toksvig ddx/ddy on PC)
+                #if defined(SHADER_API_MOBILE)
+                    half variance = (half)(smoothstep(12.0, 70.0, camDist) * 0.28);
+                #else
+                    float3 dndu = ddx(normalWS);
+                    float3 dndv = ddy(normalWS);
+                    half variance = (half)saturate(max(dot(dndu, dndu), dot(dndv, dndv)) * 2.5);
+                #endif
+                half aaRoughness = saturate(roughness + variance * 0.22h);
                 half smoothness = saturate(1.0h - aaRoughness);
-                clearCoatSmoothness = saturate(clearCoatSmoothness - (half)variance * 0.28h);
+                clearCoatSmoothness = saturate(clearCoatSmoothness - variance * 0.28h);
 
                 // -----------------------------------------------------------------
                 // 3. MAIN LIGHT, RIPPLE SELF-SHADOW (PC) & QUARTZ MICRO-GLINTS
@@ -364,15 +375,10 @@ Shader "Quest2DTo3D/BeachSand"
                 }
                 #endif
 
-                #if defined(SHADER_API_MOBILE)
-                    const float sparkleMaxDist = 6.5;
-                    const float sparkleFadeStart = 2.0;
-                #else
-                    const float sparkleMaxDist = 12.0;
-                    const float sparkleFadeStart = 2.5;
-                #endif
-
                 half3 sparkleEmission = half3(0.0h, 0.0h, 0.0h);
+                #if !defined(SHADER_API_MOBILE)
+                const float sparkleMaxDist = 12.0;
+                const float sparkleFadeStart = 2.5;
                 UNITY_BRANCH
                 if (_SparkleStrength > 0.005 && camDist < sparkleMaxDist && wetMask < 0.75h)
                 {
@@ -386,6 +392,7 @@ Shader "Quest2DTo3D/BeachSand"
                     half shadowVis = (half)(mainLight.shadowAttenuation * saturate(dot(normalWS, mainLight.direction) * 2.0));
                     sparkleEmission = (half3)mainLight.color * (half)(glint * _SparkleStrength * (float)sparkleFade) * shadowVis;
                 }
+                #endif
 
                 // Combined ambient occlusion (Poly Haven AO * vertex AO * ripple micro-shadow * URP SSAO)
                 half vertAO = lerp(0.82h, 1.0h, saturate(IN.color.g));
@@ -409,13 +416,11 @@ Shader "Quest2DTo3D/BeachSand"
                 BRDFData brdfData;
                 InitializeBRDFData(surfaceData, brdfData);
 
-                // Indirect Diffuse GI (Surface Cache GI on PC, warm SH + sky bounce fill on Quest to match PC GI!)
+                // Indirect Diffuse GI (Surface Cache GI on PC, single SampleSH + vertex dayLift on Quest!)
                 #if defined(_SCREEN_SPACE_IRRADIANCE)
                     half3 bakedGI = (half3)SampleScreenSpaceGI(IN.positionHCS.xy);
                 #else
-                    half3 shUp = (half3)SampleSH(float3(0.0, 1.0, 0.0));
-                    half dayLift = saturate(dot(shUp, half3(0.3h, 0.6h, 0.1h)) * 2.2h);
-                    half3 bakedGI = (half3)SampleSH(normalWS) * 1.18h + half3(0.045h, 0.042h, 0.038h) * dayLift;
+                    half3 bakedGI = (half3)SampleSH(normalWS) * 1.18h + half3(0.045h, 0.042h, 0.038h) * IN.dayLift;
                 #endif
 
                 half3 vDirH = (half3)viewDir;
@@ -426,21 +431,22 @@ Shader "Quest2DTo3D/BeachSand"
                 // Unified SINGLE cubemap sample + live analytical sky fill (guarantees crisp Quest reflections on frame 1!)
                 float3 grazingN = normalize(lerp(normalWS, geomN, lerp(0.35, 0.65, (float)mirrorFilm)));
                 half ndvGrazing = saturate((half)dot(grazingN, viewDir));
-                half grazingFresnel = pow(1.0h - ndvGrazing, (half)_GrazingReflPower);
+                half grazingFresnel = Pow4(1.0h - ndvGrazing);
 
                 float3 reflDir = normalize(reflect(-viewDir, grazingN));
                 reflDir.y = max(0.02, reflDir.y);
 
-                half grazingRough = saturate(lerp((half)_GrazingReflRoughness, (half)_GrazingReflRoughness * 0.45h, wetMask) + (half)variance * 0.25h);
+                half grazingRough = saturate(lerp((half)_GrazingReflRoughness, (half)_GrazingReflRoughness * 0.45h, wetMask) + variance * 0.25h);
                 half wetFilmRough = 1.0h - clearCoatSmoothness;
                 half sharedReflRough = lerp(aaRoughness, grazingRough, saturate(grazingFresnel * 1.35h));
                 sharedReflRough = lerp(sharedReflRough, wetFilmRough, clearCoatMask);
 
                 half3 probeEnv = GlossyEnvironmentReflection((half3)reflDir, sharedReflRough, aoFactor.indirectAmbientOcclusion);
 
-                // Live analytical coastal sky gradient fallback (protects Quest reflections if probe hasn't baked yet!)
-                half reflHoriz = pow(1.0h - saturate((half)reflDir.y), 2.8h);
-                half3 analyticalSky = lerp((half3)SampleSH(reflDir) * 1.35h, (half3)_HorizonFogColor.rgb * 1.15h, reflHoriz) * aoFactor.indirectAmbientOcclusion;
+                // Live analytical coastal sky gradient fallback reusing bakedGI (saves an extra SampleSH per pixel!)
+                half invRY = 1.0h - saturate((half)reflDir.y);
+                half reflHoriz = invRY * invRY * invRY;
+                half3 analyticalSky = lerp(bakedGI * 1.15h, (half3)_HorizonFogColor.rgb * 1.15h, reflHoriz) * aoFactor.indirectAmbientOcclusion;
                 half probeLum = dot(probeEnv, half3(0.3h, 0.6h, 0.1h));
                 half probeValid = saturate(probeLum * 6.0h);
                 half3 envIrradiance = lerp(analyticalSky, probeEnv, probeValid);
@@ -485,15 +491,16 @@ Shader "Quest2DTo3D/BeachSand"
 
                 half3 pbrRgb = indirectColor + directColor + sparkleEmission;
 
-                // Steep / Grazing-Angle Sky & Sun Sheen (energy-conserving Fresnel blend, never washes out foreground!)
+                // Steep / Grazing-Angle Sky & Sun Sheen (fast algebraic 32nd power, zero pow()!)
                 UNITY_BRANCH
                 if (_GrazingReflStrength > 0.005)
                 {
-                    half sunGrazing = pow(saturate((half)dot(reflDir, mainLight.direction)), 32.0h) * (half)mainLight.shadowAttenuation;
+                    half rdl = saturate((half)dot(reflDir, mainLight.direction));
+                    half r2 = rdl * rdl; half r4 = r2 * r2; half r8 = r4 * r4; half r16 = r8 * r8;
+                    half sunGrazing = (r16 * r16) * (half)mainLight.shadowAttenuation;
                     half3 grazingSpec = envIrradiance * 0.92h + (half3)mainLight.color * (sunGrazing * 0.65h);
                     half patchWeight = lerp(1.12h, 0.68h, dryRoughMap);
                     half grazingWeight = saturate(grazingFresnel * (half)_GrazingReflStrength * patchWeight * (1.0h - clearCoatMask * 0.65h)) * aoFactor.indirectAmbientOcclusion;
-                    // Pure energy-conserving Fresnel lerp preserves warm sand contrast while reflecting sky at steep angles
                     pbrRgb = lerp(pbrRgb, grazingSpec, saturate(grazingWeight * 0.65h));
                 }
 

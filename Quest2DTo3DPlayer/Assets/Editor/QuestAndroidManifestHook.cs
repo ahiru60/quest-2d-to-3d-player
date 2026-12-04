@@ -57,7 +57,8 @@ namespace Quest2DTo3D.Editor
                 EnsureApplicationAttribute(doc, appNode, androidNs, "hardwareAccelerated", "true");
                 RemoveElementsByName(appNode, "meta-data", "com.oculus.handtracking.frequency");
                 RemoveElementsByName(appNode, "meta-data", "com.oculus.handtracking.version");
-                EnsureMetaData(doc, appNode, androidNs, "com.oculus.supportedDevices", "quest2|questpro|quest3|quest3s");
+                // Let OpenXR's xrmanifest.androidlib provide com.oculus.supportedDevices to avoid Gradle manifest merger collisions
+                RemoveElementsByName(appNode, "meta-data", "com.oculus.supportedDevices");
             }
 
             doc.Save(manifestPath);

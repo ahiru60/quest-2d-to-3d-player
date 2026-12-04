@@ -36,9 +36,9 @@ Material:
     - _AtmosphereDensity: 0.915
     - _CoveCurvature: 0.01
     - _NormalStrength: 1.43
-    - _ReflectionStrength: 0.23
+    - _ReflectionStrength: 0.45
     - _ShoreBaseZ: 12.02
-    - _WaveScale: 1.49
+    - _WaveScale: 1.95
     m_Colors:
     - _DeepColor: {r: 0.10588235, g: 0.3055945, b: 0.44313726, a: 1}
     - _FoamColor: {r: 0.95, g: 0.9, b: 0.87, a: 1}

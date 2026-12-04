@@ -70,6 +70,8 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 float2 uv : TEXCOORD2;
                 half4 color : TEXCOORD3;
                 float fogFactor : TEXCOORD4;
+                half varWave : TEXCOORD5;
+                nointerpolation half dayLift : TEXCOORD6;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -117,6 +119,9 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 OUT.color = (half4)IN.color;
                 OUT.positionHCS = TransformWorldToHClip(posWS);
                 OUT.fogFactor = ComputeFogFactor(OUT.positionHCS.z);
+                OUT.varWave = (half)(sin(posWS.x * 0.55 + posWS.z * 0.47) * cos(posWS.z * 0.39 - posWS.y * 0.31) * 0.5 + 0.5);
+                half3 shUp = (half3)SampleSH(float3(0.0, 1.0, 0.0));
+                OUT.dayLift = saturate(dot(shUp, half3(0.3h, 0.6h, 0.1h)) * 2.2h);
                 return OUT;
             }
 
@@ -137,17 +142,21 @@ Shader "Quest2DTo3D/BeachFoliageWind"
 
                 float3 camDelta = _WorldSpaceCameraPos.xyz - IN.worldPos;
                 float camDist = length(camDelta);
-                half3 viewDir = (half3)(camDelta / max(camDist, 1e-4));
+                half3 viewDir = (half3)(camDelta * rcp(max(camDist, 1e-4)));
 
-                half varWave = (half)(sin(IN.worldPos.x * 0.55 + IN.worldPos.z * 0.47) * cos(IN.worldPos.z * 0.39 - IN.worldPos.y * 0.31) * 0.5 + 0.5);
-                half3 tint = lerp((half3)_BaseColor.rgb, (half3)_BaseColor.rgb * (half3)_VariationTint.rgb, varWave);
+                half3 tint = lerp((half3)_BaseColor.rgb, (half3)_BaseColor.rgb * (half3)_VariationTint.rgb, IN.varWave);
                 half3 albedo = texSample.rgb * tint;
 
                 half3 normalWS = normalize(IN.worldNormal) * (facing >= 0 ? 1.0h : -1.0h);
 
-                // Branch-skip foliage normal map beyond 42m (cuts texture load on distant mountain foliage in half!)
+                // Branch-skip foliage normal map beyond 18m on Quest mobile (42m on PC)
+                #if defined(SHADER_API_MOBILE)
+                    const float bumpMaxDist = 18.0;
+                #else
+                    const float bumpMaxDist = 42.0;
+                #endif
                 UNITY_BRANCH
-                if (camDist < 42.0)
+                if (camDist < bumpMaxDist)
                 {
                     half3 nDetail = UnpackNormal(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, IN.uv));
                     normalWS = normalize(normalWS + half3(nDetail.x, 0.0h, nDetail.y) * 0.30h);
@@ -160,31 +169,38 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 half3 lDir = (half3)mainLight.direction;
                 half wrapNdl = saturate((dot(normalWS, lDir) + 0.35h) / 1.35h);
 
-                half backView = pow(saturate(dot(viewDir, -lDir)), 3.2h);
+                half bv = saturate(dot(viewDir, -lDir));
+                half backView = bv * bv * bv;
                 half sssMask = saturate(IN.color.g * 0.70h + 0.30h);
                 half3 sss = (half3)_SSSColor.rgb * (half3)mainLight.color * ((backView * 0.75h + 0.05h) * (half)_SSSStrength * sssMask * (half)mainLight.shadowAttenuation);
 
-                // Geometric Specular Anti-Aliasing: damp sharp highlights where leaf normals vary rapidly across pixels
-                float3 nDdx = ddx((float3)normalWS);
-                float3 nDdy = ddy((float3)normalWS);
-                float normalVariance = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 3.5);
-                half specPower = lerp(32.0h, 6.0h, (half)normalVariance);
-                half specDamp = lerp(1.0h, 0.25h, (half)normalVariance);
-
                 half3 halfVec = normalize(lDir + viewDir);
-                half spec = pow(saturate(dot(normalWS, halfVec)), specPower) * (half)_SpecStrength * specDamp * (half)mainLight.shadowAttenuation;
+                half ndh = saturate(dot(normalWS, halfVec));
+                #if defined(SHADER_API_MOBILE)
+                    half h2 = ndh * ndh;
+                    half h4 = h2 * h2;
+                    half h8 = h4 * h4;
+                    half spec = (h8 * h8) * (half)_SpecStrength * 0.75h * (half)mainLight.shadowAttenuation;
+                #else
+                    // Geometric Specular Anti-Aliasing: damp sharp highlights where leaf normals vary rapidly across pixels
+                    float3 nDdx = ddx((float3)normalWS);
+                    float3 nDdy = ddy((float3)normalWS);
+                    float normalVariance = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 3.5);
+                    half specPower = lerp(32.0h, 6.0h, (half)normalVariance);
+                    half specDamp = lerp(1.0h, 0.25h, (half)normalVariance);
+                    half spec = pow(ndh, specPower) * (half)_SpecStrength * specDamp * (half)mainLight.shadowAttenuation;
+                #endif
 
                 #if defined(_SCREEN_SPACE_IRRADIANCE)
                     half3 indirectGI = (half3)SampleScreenSpaceGI(IN.positionHCS.xy) * 1.15h;
                 #else
-                    half3 shUp = (half3)SampleSH(float3(0, 1, 0));
-                    half dayLift = saturate(dot(shUp, half3(0.3h, 0.6h, 0.1h)) * 2.2h);
-                    half3 hemiFill = lerp(half3(0.05h, 0.06h, 0.06h), half3(0.14h, 0.17h, 0.21h), normalWS.y * 0.5h + 0.5h) * dayLift;
+                    half3 hemiFill = lerp(half3(0.05h, 0.06h, 0.06h), half3(0.14h, 0.17h, 0.21h), normalWS.y * 0.5h + 0.5h) * IN.dayLift;
                     half3 indirectGI = (half3)SampleSH((float3)normalWS) * 1.25h + hemiFill;
                 #endif
                 half3 col = albedo * (indirectGI + (half3)mainLight.color * wrapNdl * shadowAtten) + sss + (half3)mainLight.color * spec;
 
                 // Additional point lights (only affect close foliage within 26m of deck/campfire!)
+                #if defined(_ADDITIONAL_LIGHTS)
                 UNITY_BRANCH
                 if (camDist < 26.0)
                 {
@@ -196,6 +212,7 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                         col += albedo * (half3)l.color * (aNdl * (half)l.distanceAttenuation);
                     }
                 }
+                #endif
 
                 half ao = lerp(0.62h, 1.0h, saturate(IN.color.b));
                 col *= ao;

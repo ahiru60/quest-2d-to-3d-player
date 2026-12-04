@@ -375,6 +375,9 @@ namespace Quest2DTo3D
 
         private void Awake()
         {
+            AudioListener.pause = false;
+            AudioListener.volume = 1f;
+            Application.quitting += HandleApplicationQuitting;
             Application.targetFrameRate = 90;
             QualitySettings.vSyncCount = 0;
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -688,6 +691,12 @@ namespace Quest2DTo3D
             }
         }
 
+        private void HandleApplicationQuitting()
+        {
+            UserPreferences.SaveNow();
+            ShutdownAllMediaBackends();
+        }
+
         private void OnApplicationQuit()
         {
             UserPreferences.SaveNow();
@@ -720,7 +729,7 @@ namespace Quest2DTo3D
 
         private void ResumeMediaAfterLifecycle()
         {
-            if (!_suspendedByLifecycle || _isShuttingDown)
+            if (!_suspendedByLifecycle || _isShuttingDown || _appPaused || !_appFocused)
                 return;
 
             _suspendedByLifecycle = false;
@@ -752,6 +761,10 @@ namespace Quest2DTo3D
             _prebakeWasPlayingBeforeSuspend = false;
             _browserWasPlayingBeforeSuspend = false;
 
+            // Immediately silence all Unity FMOD audio (ambient soundscape & Editor audio sources) on quit
+            AudioListener.pause = true;
+            AudioListener.volume = 0f;
+
             if (_mainBackend != null)
             {
                 _mainBackend.OnPrepared -= OnVideoPrepared;
@@ -781,6 +794,7 @@ namespace Quest2DTo3D
 
         private void OnDestroy()
         {
+            Application.quitting -= HandleApplicationQuitting;
             UserPreferences.SaveNow();
             if (_curvedScreen != null)
             {

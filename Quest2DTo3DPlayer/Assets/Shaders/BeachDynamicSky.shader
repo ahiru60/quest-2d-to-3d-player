@@ -12,6 +12,7 @@ Shader "Quest2DTo3D/BeachDynamicSky"
         _MieStrength ("Mie Horizon & Solar Scatter", Range(0.1, 2.0)) = 0.85
         _Exposure ("Sky Exposure", Range(0.2, 2.5)) = 1.05
 
+        [NoScaleOffset] _CloudMap ("Cloud Panorama PNG (R=Cumulus, G=Body, B=Cirrus, A=Detail)", 2D) = "black" {}
         _CloudCoverage ("Cloud Coverage", Range(0.0, 1.0)) = 0.48
         _CloudDensity ("Cloud Optical Density", Range(0.2, 2.0)) = 1.05
         _CloudSpeed ("Cloud Wind Speed", Range(0.0, 0.25)) = 0.022
@@ -61,9 +62,26 @@ Shader "Quest2DTo3D/BeachDynamicSky"
             struct Varyings
             {
                 float4 positionHCS : SV_POSITION;
-                float3 viewDirWS : TEXCOORD0;
+                float3 viewDirWS   : TEXCOORD0;
+
+                // Frame-invariant sky & lighting data precomputed once per vertex (36 verts vs 4M+ VR pixels!)
+                // Keep sunDir/moonDir in float (FP32) so small angular discs (Sun/Moon) stay razor-sharp on mobile GPUs!
+                nointerpolation float4 sunDirVis     : TEXCOORD1;  // xyz = norm sunDir (FP32), w = sunVis
+                nointerpolation float4 moonDirVis    : TEXCOORD2;  // xyz = norm moonDir (FP32), w = moonVis
+                nointerpolation half4 regimeWeights  : TEXCOORD3;  // x = dayWeight, y = sunsetBell, z = nightWeight, w = useSun
+                nointerpolation float windYaw        : TEXCOORD11; // FP32 smooth slow cloud drift (no FP16 stepping!)
+                nointerpolation half4 zenithDiscR    : TEXCOORD4;  // xyz = zenithCol, w = discCol.r
+                nointerpolation half4 horizonDiscG   : TEXCOORD5;  // xyz = horizonCol, w = discCol.g
+                nointerpolation half4 scatterDiscB   : TEXCOORD6;  // xyz = sunScatterTint, w = discCol.b
+                nointerpolation half4 cloudSunCovMin : TEXCOORD7;  // xyz = cloudSunCol, w = covMin
+                nointerpolation half4 cloudAmbInvSpn : TEXCOORD8;  // xyz = cloudAmbCol, w = invCovSpan
+                nointerpolation half4 cirrusLitThr   : TEXCOORD9;  // xyz = cirrusLit, w = cirrusThresh
+                nointerpolation half4 groundOvc      : TEXCOORD10; // xyz = groundDeep, w = overcastScale
                 UNITY_VERTEX_OUTPUT_STEREO
             };
+
+            TEXTURE2D(_CloudMap);
+            SAMPLER(sampler_CloudMap);
 
             TEXTURE2D(_MoonTex);
             SAMPLER(sampler_MoonTex);
@@ -98,193 +116,29 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
                 OUT.positionHCS = TransformObjectToHClip(IN.positionOS.xyz);
                 OUT.viewDirWS = IN.positionOS.xyz;
-                return OUT;
-            }
 
-            // Ultra-fast integer-free 2D hash & smooth value noise (optimized for 72+ FPS VR)
-            inline float Hash21(float2 p)
-            {
-                p = frac(p * float2(123.34, 456.21));
-                p += dot(p, p + 45.32);
-                return frac(p.x * p.y);
-            }
-
-            inline float3 Hash33(float3 p3)
-            {
-                p3 = frac(p3 * float3(0.1031, 0.1030, 0.0973));
-                p3 += dot(p3, p3.yxz + 33.33);
-                return frac((p3.xxy + p3.yxx) * p3.zyx);
-            }
-
-            // Ultra-fast 3-corner 2D Simplex Gradient Noise (ZERO square grid facets, faster than 4-corner value noise!)
-            inline float2 Hash22(float2 p)
-            {
-                float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
-                p3 += dot(p3, p3.yzx + 33.33);
-                return frac((p3.xx + p3.yz) * p3.zy) * 2.0 - 1.0;
-            }
-
-            inline float Noise2D(float2 p)
-            {
-                const float K1 = 0.366025404; // (sqrt(3)-1)/2
-                const float K2 = 0.211324865; // (3-sqrt(3))/6
-
-                float2 i = floor(p + (p.x + p.y) * K1);
-                float2 a = p - i + (i.x + i.y) * K2;
-                float m = step(a.y, a.x);
-                float2 o = float2(m, 1.0 - m);
-                float2 b = a - o + K2;
-                float2 c = a - 1.0 + 2.0 * K2;
-
-                float3 h = max(0.5 - float3(dot(a, a), dot(b, b), dot(c, c)), 0.0);
-                float3 n = h * h * h * h * float3(
-                    dot(a, Hash22(i)),
-                    dot(b, Hash22(i + o)),
-                    dot(c, Hash22(i + 1.0)));
-
-                // Remap smoothly to [0, 1]
-                return saturate(dot(n, float3(58.0, 58.0, 58.0)) * 0.5 + 0.5);
-            }
-
-            // Ultra-Fast 2D Cellular Worley Noise (2x2 neighborhood = 4 cells, 25x faster than 3D Worley on Quest GPU!)
-            // Inverted distance produces authentic puffy cauliflower cumulus domes (zero flat FBM marble look).
-            inline float Worley2D(float2 p)
-            {
-                float2 i = floor(p);
-                float2 f = frac(p);
-                float minDistSq = 1.0;
-
-                [unroll]
-                for (int y = 0; y <= 1; y++)
-                {
-                    [unroll]
-                    for (int x = 0; x <= 1; x++)
-                    {
-                        float2 cellOffset = float2(x, y);
-                        float2 rnd = Hash22(i + cellOffset) * 0.42 + 0.5;
-                        float2 diff = cellOffset + rnd - f;
-                        minDistSq = min(minDistSq, dot(diff, diff));
-                    }
-                }
-                return saturate(1.0 - sqrt(minDistSq) * 0.96);
-            }
-
-            // Analytical ray-sphere intersection from Earth surface (y = R_earth) to atmospheric cloud shell
-            inline float RayShellDist(float upY, float shellAlt)
-            {
-                const float R = 6371000.0;
-                float r2 = R * R;
-                float sR = R + shellAlt;
-                float b = R * upY;
-                float disc = max(b * b + (sR * sR - r2), 0.0);
-                return -b + sqrt(disc);
-            }
-
-            // Fast 2D Worley-Cumulus Cloud Sample (macro weather clusters + puffy cellular cumulus lobes)
-            inline float SampleFastCumulus(float2 uv, float coverage, float detailAmt)
-            {
-                // Distinct realistic cloud clusters & clear sky gaps
-                float weather = Noise2D(uv * 0.52) * 0.68 + Noise2D(uv * 1.15 + float2(4.3, -2.9)) * 0.32;
-                float covMin = lerp(0.74, 0.25, coverage);
-                float macro = smoothstep(covMin, covMin + 0.26, weather);
-                if (macro <= 0.002)
-                    return 0.0;
-
-                // Puffy cauliflower domes via 2x2 Worley cellular noise
-                // On Quest mobile, 1 Worley octave keeps puffy cumulus silhouettes crisp while cutting sky ALU nearly in half!
-                float w1 = Worley2D(uv * 1.45);
-                #if defined(SHADER_API_MOBILE)
-                    float domes = saturate(w1 * 0.86 + 0.14);
-                #else
-                    float w2 = detailAmt > 0.05 ? Worley2D(uv * 3.15 + float2(-3.7, 5.1)) : 0.5;
-                    float domes = saturate(w1 * 0.72 + w2 * (0.28 * detailAmt));
-                #endif
-
-                return saturate(macro * 1.25 - (1.0 - domes) * 0.62);
-            }
-
-            // 3-octave domain-warped wispy cirrus streaks (for high-altitude ice clouds & night Milky Way)
-            inline float CirrusFbm2(float2 p)
-            {
-                float n1 = Noise2D(p);
-                float2 q = p * 2.25 + float2(n1 * 0.65 + 4.1, -n1 * 0.45 - 3.7);
-                float n2 = Noise2D(q);
-                return n1 * 0.62 + n2 * 0.38;
-            }
-
-            // Henyey-Greenstein Mie phase function
-            inline float HgPhase(float cosTheta, float g)
-            {
-                float g2 = g * g;
-                float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.001);
-                return (1.0 - g2) * rcp(4.0 * 3.14159265 * denom * sqrt(denom));
-            }
-
-            // Single 3D cubic-grid star layer (zero polar pinching)
-            inline half3 StarLayer(float3 dir, float gridScale, float densityThreshold, float sizeScale)
-            {
-                float3 p = dir * gridScale;
-                float3 cell = floor(p);
-                float3 f = frac(p);
-
-                float3 rnd = Hash33(cell);
-                if (rnd.x < densityThreshold)
-                    return half3(0.0h, 0.0h, 0.0h);
-
-                float3 center = lerp(float3(0.22, 0.22, 0.22), float3(0.78, 0.78, 0.78), rnd);
-                float d = length(f - center);
-                float rad = lerp(0.045, 0.11, frac(rnd.y * 17.3)) * sizeScale;
-                float core = smoothstep(rad, rad * 0.15, d);
-                float twinkle = 0.75 + 0.25 * sin(_Time.y * (1.4 + rnd.z * 2.2) + rnd.x * 62.83);
-
-                float temp = frac(rnd.z * 29.1);
-                half3 tint = lerp(
-                    lerp(half3(0.74h, 0.86h, 1.0h), half3(1.0h, 0.99h, 0.97h), (half)saturate(temp * 2.0)),
-                    half3(1.0h, 0.85h, 0.66h),
-                    (half)saturate((temp - 0.55) * 2.2));
-                half mag = (half)(pow(frac(rnd.x * 43.7), 1.7) * 1.55 + 0.35);
-                return tint * ((half)(core * twinkle) * mag);
-            }
-
-            half4 Frag(Varyings IN) : SV_Target
-            {
-                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
-
-                float3 dir = normalize(IN.viewDirWS);
-                float up = dir.y;
                 float3 sunDir = normalize(_SunDir.xyz);
                 float3 moonDir = normalize(_MoonDir.xyz);
-
                 float sunElev = sunDir.y;
-                float sunCos = dot(dir, sunDir);
-                float moonCos = dot(dir, moonDir);
 
-                // Smooth physical time-of-day regime weights driven purely by Sun Elevation!
-                float dayWeight = smoothstep(-0.06, 0.22, sunElev);
-                float sunsetBell = exp(-pow((sunElev - 0.045) * 5.6, 2.0));
+                // Smooth physical time-of-day regime weights driven purely by Sun Elevation
+                float dayWeight    = smoothstep(-0.06, 0.22, sunElev);
+                float sunsetBell   = exp(-pow((sunElev - 0.045) * 5.6, 2.0));
                 float twilightBell = exp(-pow((sunElev + 0.045) * 7.0, 2.0));
-                float nightWeight = 1.0 - smoothstep(-0.15, 0.05, sunElev);
+                float nightWeight  = 1.0 - smoothstep(-0.15, 0.05, sunElev);
 
-                // =========================================================================
-                // 1. PHYSICALLY-INSPIRED RAYLEIGH + OZONE + MIE ATMOSPHERIC SCATTERING
-                // =========================================================================
-                float skyUp = saturate(up);
-                // Smooth horizon optical depth curve (Rayleigh airmass)
-                float horizonCurve = pow(1.0 - skyUp, lerp(3.4, 2.5, sunsetBell));
-                float midCurve = pow(skyUp, 0.52);
+                float sunVis  = smoothstep(-0.07, 0.03, sunElev);
+                float moonVis = smoothstep(-0.04, 0.08, moonDir.y) * nightWeight;
 
-                // Zenith & Horizon palettes smoothly interpolated from Sun Elevation
-                float3 dayZenith = float3(0.085, 0.255, 0.640);
-                float3 dayHorizon = float3(0.560, 0.745, 0.900);
-
-                float3 goldenZenith = float3(0.115, 0.165, 0.380);
-                float3 goldenHorizon = float3(0.980, 0.465, 0.225);
-
-                float3 twilightZenith = float3(0.022, 0.038, 0.110);
+                // Zenith & Horizon palettes
+                float3 dayZenith       = float3(0.085, 0.255, 0.640);
+                float3 dayHorizon      = float3(0.560, 0.745, 0.900);
+                float3 goldenZenith    = float3(0.115, 0.165, 0.380);
+                float3 goldenHorizon   = float3(0.980, 0.465, 0.225);
+                float3 twilightZenith  = float3(0.022, 0.038, 0.110);
                 float3 twilightHorizon = float3(0.280, 0.155, 0.265);
-
-                float3 nightZenith = float3(0.0012, 0.0028, 0.009);
-                float3 nightHorizon = float3(0.008, 0.016, 0.036);
+                float3 nightZenith     = float3(0.0012, 0.0028, 0.009);
+                float3 nightHorizon    = float3(0.008, 0.016, 0.036);
 
                 float3 zenithCol = lerp(nightZenith, dayZenith, dayWeight);
                 zenithCol = lerp(zenithCol, goldenZenith, sunsetBell * 0.72);
@@ -294,233 +148,370 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 horizonCol = lerp(horizonCol, goldenHorizon, sunsetBell * 0.92);
                 horizonCol = lerp(horizonCol, twilightHorizon, twilightBell * 0.68);
 
-                // Subtle antisolar Earth shadow / Belt of Venus pink band opposite the setting sun!
-                float antiSolar = saturate(-sunCos * 0.5 + 0.5);
-                float3 beltOfVenus = float3(0.52, 0.34, 0.46) * sunsetBell * smoothstep(0.0, 0.14, skyUp) * (1.0 - smoothstep(0.14, 0.42, skyUp)) * antiSolar * 0.32;
+                float3 groundDeep = lerp(float3(0.006, 0.012, 0.026), float3(0.10, 0.16, 0.24), dayWeight);
 
-                float3 skyCol = lerp(zenithCol, horizonCol, saturate(horizonCurve * _AtmosphereThickness));
-                skyCol = lerp(skyCol, zenithCol * 0.88, midCurve * 0.25) + beltOfVenus;
+                float3 sunScatterTint = lerp(float3(1.0, 0.38, 0.12), _SunColor.rgb, smoothstep(-0.02, 0.32, sunElev));
+                float3 discCol = lerp(float3(1.0, 0.54, 0.22), float3(1.0, 0.98, 0.93), smoothstep(0.0, 0.25, sunElev));
 
-                // Below horizon: smooth ocean-reflection ground haze so lower hemisphere blends seamlessly
-                if (up < 0.0)
+                // Cloud & Cirrus lighting palettes
+                float3 dayLitCol    = float3(1.12, 1.08, 1.02);
+                float3 dayAmbCol    = float3(0.34, 0.48, 0.70);
+                float3 sunsetLitCol = float3(1.32, 0.56, 0.24);
+                float3 sunsetAmbCol = float3(0.24, 0.18, 0.36);
+                float3 nightLitCol  = float3(0.28, 0.40, 0.68);
+                float3 nightAmbCol  = float3(0.018, 0.032, 0.075);
+
+                float3 cloudSunCol = lerp(nightLitCol, dayLitCol, dayWeight);
+                cloudSunCol = lerp(cloudSunCol, sunsetLitCol, sunsetBell * 0.94);
+
+                float3 cloudAmbCol = lerp(nightAmbCol, dayAmbCol, dayWeight);
+                cloudAmbCol = lerp(cloudAmbCol, sunsetAmbCol, sunsetBell * 0.85);
+
+                float3 cirrusLit = lerp(
+                    lerp(float3(0.14, 0.20, 0.34), float3(0.96, 0.98, 1.0), dayWeight),
+                    float3(1.0, 0.68, 0.44),
+                    sunsetBell * 0.85);
+
+                // Very slow, peaceful cloud drift around the 360-degree panorama (FP32 for silky-smooth VR motion)
+                float windSign = (_CloudWindDir.x >= 0.0) ? 1.0 : -1.0;
+                float windYaw = frac(_Time.y * _CloudSpeed * 0.012 * windSign);
+
+                // Precompute cloud threshold & coverage terms once per vertex instead of per pixel
+                float cov = saturate(_CloudCoverage);
+                float covMin = lerp(0.76, 0.10, cov);
+                float covMax = min(covMin + 0.34, 0.98);
+                float invCovSpan = 1.0 / max(covMax - covMin, 0.001);
+                float cirrusThresh = lerp(0.55, 0.08, saturate(_CirrusCoverage));
+                float overcastScale = saturate((cov - 0.52) * 1.45) * 0.55;
+                float useSunFlag = (sunElev > -0.04) ? 1.0 : 0.0;
+
+                OUT.sunDirVis      = float4(sunDir, sunVis);
+                OUT.moonDirVis     = float4(moonDir, moonVis);
+                OUT.regimeWeights  = half4((half)dayWeight, (half)sunsetBell, (half)nightWeight, (half)useSunFlag);
+                OUT.windYaw        = windYaw;
+                OUT.zenithDiscR    = half4((half3)zenithCol, (half)discCol.r);
+                OUT.horizonDiscG   = half4((half3)horizonCol, (half)discCol.g);
+                OUT.scatterDiscB   = half4((half3)sunScatterTint, (half)discCol.b);
+                OUT.cloudSunCovMin = half4((half3)cloudSunCol, (half)covMin);
+                OUT.cloudAmbInvSpn = half4((half3)cloudAmbCol, (half)invCovSpan);
+                OUT.cirrusLitThr   = half4((half3)cirrusLit, (half)cirrusThresh);
+                OUT.groundOvc      = half4((half3)groundDeep, (half)overcastScale);
+                return OUT;
+            }
+
+            // Ultra-fast integer-free 3D hash for crisp starfield
+            inline float3 Hash33(float3 p3)
+            {
+                p3 = frac(p3 * float3(0.1031, 0.1030, 0.0973));
+                p3 += dot(p3, p3.yxz + 33.33);
+                return frac((p3.xxy + p3.yxx) * p3.zyx);
+            }
+
+            // Fast Schlick Mie Phase approximation (zero sqrt, visually identical to Henyey-Greenstein!)
+            inline half SchlickPhase(half cosTheta, half g)
+            {
+                half k = 1.55h * g - 0.55h * g * g * g;
+                half d = max(1.0h - k * cosTheta, 0.05h);
+                return (1.0h - k * k) * rcp(12.56637h * d * d);
+            }
+
+            // Fast atan2(y, x) / (2*PI) + 0.5 -> [0..1] seamless azimuth (no transcendental atan2 on mobile!)
+            inline float FastAzimuth01(float x, float z)
+            {
+                float ax = abs(x);
+                float az = abs(z);
+                float mn = min(ax, az);
+                float mx = max(ax, az);
+                float a = mn * rcp(max(mx, 1e-6));
+                float s = a * a;
+                float r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+                if (az < ax) r = 1.57079637 - r;
+                if (z < 0.0) r = 3.14159274 - r;
+                if (x < 0.0) r = -r;
+                return r * 0.15915494 + 0.5;
+            }
+
+            // Fast asin(x) for x in [0, 1] -> [0, PI/2] (3 ALU ops, max error < 0.001 rad)
+            inline half FastASin01(half x)
+            {
+                return 1.570796h - sqrt(max(1.0h - x, 0.0h)) * (1.570728h + x * (-0.212114h + x * (0.074261h - 0.018729h * x)));
+            }
+
+            // Fast 3D cubic-grid star layer (zero polar pinching, FP16 color/twinkle, no pow!)
+            inline half3 StarLayer(float3 dir, float gridScale, float densityThreshold, half sizeScale)
+            {
+                float3 p = dir * gridScale;
+                float3 cell = floor(p);
+                float3 f = frac(p);
+
+                float3 rnd = Hash33(cell);
+                if (rnd.x < densityThreshold)
+                    return half3(0.0h, 0.0h, 0.0h);
+
+                half3 center = lerp(half3(0.22h, 0.22h, 0.22h), half3(0.78h, 0.78h, 0.78h), (half3)rnd);
+                half d = length((half3)f - center);
+                half rad = lerp(0.045h, 0.11h, (half)frac(rnd.y * 17.3)) * sizeScale;
+                half core = smoothstep(rad, rad * 0.15h, d);
+                if (core <= 0.001h)
+                    return half3(0.0h, 0.0h, 0.0h);
+
+                half twinkle = 0.75h + 0.25h * (half)sin(_Time.y * (1.4 + rnd.z * 2.2) + rnd.x * 62.83);
+                half temp = (half)frac(rnd.z * 29.1);
+                half3 tint = lerp(
+                    lerp(half3(0.74h, 0.86h, 1.0h), half3(1.0h, 0.99h, 0.97h), saturate(temp * 2.0h)),
+                    half3(1.0h, 0.85h, 0.66h),
+                    saturate((temp - 0.55h) * 2.2h));
+                half m = (half)frac(rnd.x * 43.7);
+                half mag = (m * m) * 1.55h + 0.35h;
+                return tint * (core * twinkle * mag);
+            }
+
+            half4 Frag(Varyings IN) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
+
+                float3 dirF = normalize(IN.viewDirWS);
+                half3 dir = (half3)dirF;
+                half up = dir.y;
+
+                half3 horizonCol = IN.horizonDiscG.xyz;
+
+                // Fast early-out for below-horizon pixels (zero sun/mie/cloud/star ALU!)
+                UNITY_BRANCH
+                if (up < -0.05h)
                 {
-                    float3 groundDeep = lerp(float3(0.006, 0.012, 0.026), float3(0.10, 0.16, 0.24), dayWeight);
-                    skyCol = lerp(horizonCol * 0.72, groundDeep, saturate(-up * 4.5));
+                    half3 groundCol = lerp(horizonCol * 0.72h, IN.groundOvc.xyz, saturate(-up * 4.5h));
+                    return half4(groundCol * (half)_Exposure, 1.0h);
+                }
+
+                float3 sunDirF  = IN.sunDirVis.xyz;
+                half   sunVis   = (half)IN.sunDirVis.w;
+                float3 moonDirF = IN.moonDirVis.xyz;
+                half   moonVis  = (half)IN.moonDirVis.w;
+
+                half  sunsetBell  = IN.regimeWeights.y;
+                half  nightWeight = IN.regimeWeights.z;
+                bool  useSun      = IN.regimeWeights.w > 0.5h;
+                float windYaw     = IN.windYaw;
+
+                // Keep sunCos & moonCos in FP32 so small angular discs (Sun 0.017 rad, Moon 0.029 rad) never quantize!
+                float sunCosF  = dot(dirF, sunDirF);
+                float moonCosF = dot(dirF, moonDirF);
+                half  sunCos   = (half)sunCosF;
+                half  moonCos  = (half)moonCosF;
+
+                // =========================================================================
+                // 1. RAYLEIGH + OZONE ATMOSPHERIC GRADIENT (FP16, ZERO POW, ZERO SQRT!)
+                // =========================================================================
+                half skyUp = saturate(up);
+                half invUp = 1.0h - skyUp;
+                half invUp2 = invUp * invUp;
+                half horizonCurve = lerp(invUp2 * invUp, invUp2, sunsetBell * 0.55h);
+                half midCurve = skyUp * (2.0h - skyUp);
+
+                half3 zenithCol      = IN.zenithDiscR.xyz;
+                half3 sunScatterTint = IN.scatterDiscB.xyz;
+
+                half3 skyCol = lerp(zenithCol, horizonCol, saturate(horizonCurve * (half)_AtmosphereThickness));
+                skyCol = lerp(skyCol, zenithCol * 0.88h, midCurve * 0.25h);
+
+                // Subtle antisolar Belt of Venus pink band (only evaluated near sunset!)
+                if (sunsetBell > 0.02h)
+                {
+                    half antiSolar = saturate(-sunCos * 0.5h + 0.5h);
+                    skyCol += half3(0.52h, 0.34h, 0.46h)
+                        * (sunsetBell * smoothstep(0.0h, 0.14h, skyUp) * (1.0h - smoothstep(0.14h, 0.42h, skyUp)) * antiSolar * 0.32h);
+                }
+
+                // Narrow horizon transition band [-0.05..0]
+                if (up < 0.0h)
+                {
+                    skyCol = lerp(horizonCol * 0.72h, IN.groundOvc.xyz, saturate(-up * 4.5h));
                 }
 
                 // =========================================================================
-                // 2. MIE SOLAR FORWARD SCATTERING & ANTI-ALIASED SOLAR DISC
+                // 2. SCHLICK MIE SOLAR FORWARD SCATTERING & ANTI-ALIASED SOLAR DISC
                 // =========================================================================
-                float sunVis = smoothstep(-0.07, 0.03, sunElev);
-                if (sunVis > 0.001)
+                if (sunVis > 0.001h)
                 {
-                    // Warm reddening as the sun nears the horizon (optical airmass extinction)
-                    float3 sunScatterTint = lerp(float3(1.0, 0.38, 0.12), _SunColor.rgb, smoothstep(-0.02, 0.32, sunElev));
-                    float mieBroad = HgPhase(sunCos, 0.62) * 0.55;
-                    float mieTight = HgPhase(sunCos, 0.88) * 0.24;
-                    float sc = saturate(sunCos);
-                    float sc2 = sc * sc;
-                    float horizonGlow = (sc2 * sc2) * (0.28 + 0.65 * sunsetBell) * (1.0 - smoothstep(0.0, 0.55, skyUp));
+                    half mieBroad = SchlickPhase(sunCos, 0.62h) * 0.55h;
+                    half mieTight = SchlickPhase(sunCos, 0.88h) * 0.24h;
+                    half sc = saturate(sunCos);
+                    half sc2 = sc * sc;
+                    half horizonGlow = (sc2 * sc2) * (0.28h + 0.65h * sunsetBell) * (1.0h - smoothstep(0.0h, 0.55h, skyUp));
 
-                    skyCol += sunScatterTint * (mieBroad + mieTight + horizonGlow) * _MieStrength * sunVis * smoothstep(-0.05, 0.06, up);
+                    skyCol += sunScatterTint * ((mieBroad + mieTight + horizonGlow) * (half)_MieStrength * sunVis * smoothstep(-0.05h, 0.06h, up));
 
-                    // Crisp fwidth() anti-aliased solar disc with subtle limb darkening (branch-skipped away from sun!)
+                    // Tight branch-skip away from sun disc + FP32 small-angle sqrt(2 - 2*cos) instead of acos()!
                     UNITY_BRANCH
-                    if (sunCos > 0.985 && up > -0.02)
+                    if (sunCosF > 0.985 && dirF.y > -0.02)
                     {
-                        float sunAngle = acos(clamp(sunCos, -1.0, 1.0));
+                        float sunAngle = sqrt(max(0.0, 2.0 - 2.0 * sunCosF));
                         float aaSun = max(fwidth(sunAngle), 0.0014);
-                        float sunDisc = 1.0 - smoothstep(_SunSize - aaSun, _SunSize + aaSun, sunAngle);
-                        if (sunDisc > 0.001)
+                        half sunDisc = (half)(1.0 - smoothstep(_SunSize - aaSun, _SunSize + aaSun, sunAngle));
+                        if (sunDisc > 0.001h)
                         {
-                            float rNorm = saturate(sunAngle / max(_SunSize, 0.001));
-                            float limb = lerp(1.0, 0.72, rNorm * rNorm);
-                            float horizonClip = smoothstep(-0.012, 0.012, up);
-                            float3 discCol = lerp(float3(1.0, 0.54, 0.22), float3(1.0, 0.98, 0.93), smoothstep(0.0, 0.25, sunElev));
-                            skyCol = lerp(skyCol, discCol * (_SunIntensity * limb), sunDisc * horizonClip * sunVis);
+                            half rNorm = (half)saturate(sunAngle * rcp(max(_SunSize, 0.001)));
+                            half limb = lerp(1.0h, 0.72h, rNorm * rNorm);
+                            half horizonClip = smoothstep(-0.012h, 0.012h, up);
+                            half3 discCol = half3(IN.zenithDiscR.w, IN.horizonDiscG.w, IN.scatterDiscB.w);
+                            skyCol = lerp(skyCol, discCol * ((half)_SunIntensity * limb), sunDisc * horizonClip * sunVis);
                         }
                     }
                 }
 
                 // =========================================================================
-                // 3. NIGHT STARS, MILKY WAY & CRATERED MOON (Branch-skipped in daytime!)
+                // 3. SINGLE-TAP CLOUD PNG PANORAMA (ZERO ddx/ddy, ZERO 2ND SHADOW TAP!)
                 // =========================================================================
-                if (nightWeight > 0.01 && up > -0.02)
-                {
-                    float horizonFade = smoothstep(0.015, 0.20, up);
-                    float moonAngle = acos(clamp(moonCos, -1.0, 1.0));
-                    float moonSuppress = smoothstep(_MoonSize * 1.25, _MoonSize * 5.8, moonAngle);
+                half cumulusDensity = 0.0h;
+                half cirrusMask = 0.0h;
+                half4 cloudRGBA = half4(0.0h, 0.0h, 0.0h, 0.0h);
 
-                    // Subtle Milky Way galactic band
-                    if (_MilkyWayIntensity > 0.01 && up > 0.01)
+                bool hasClouds = (up > 0.010h) && (_CloudCoverage > 0.01 || _CirrusCoverage > 0.01 || (nightWeight > 0.01h && _MilkyWayIntensity > 0.01));
+                UNITY_BRANCH
+                if (hasClouds)
+                {
+                    // Seamless 360-degree upper-hemisphere UV using fast polynomial azimuth + seam-free explicit LOD
+                    // (Eliminates slow atan2 + ddx/ddy + SAMPLE_TEXTURE2D_GRAD stalls on Quest Adreno GPUs!)
+                    float azimU = FastAzimuth01(dirF.x, dirF.z);
+                    half elevV = FastASin01(skyUp) * 0.63661977h;
+                    float2 cloudUV = float2(azimU + windYaw, lerp(0.032, 0.992, (float)elevV));
+                    half cloudLod = lerp(1.25h, 0.25h, saturate(skyUp * 3.0h));
+                    cloudRGBA = SAMPLE_TEXTURE2D_LOD(_CloudMap, sampler_CloudMap, cloudUV, cloudLod);
+
+                    // High-altitude wispy cirrus from B channel (zero extra texture taps!)
+                    if (_CirrusCoverage > 0.01)
                     {
-                        float3 galAxis = normalize(float3(0.42, 0.56, -0.71));
-                        float galDist = abs(dot(dir, galAxis));
-                        float galBand = exp(-galDist * galDist * 11.0);
-                        float2 galUV = float2(
-                            dot(dir, normalize(float3(0.76, 0.22, 0.61))),
-                            dot(dir, normalize(float3(-0.54, 0.78, 0.31)))) * 3.1;
-                        float galCloud = CirrusFbm2(galUV * 1.5);
-                        float milkyMask = galBand * smoothstep(0.28, 0.78, galCloud) * horizonFade;
-                        skyCol += float3(0.32, 0.44, 0.74) * (milkyMask * 0.16 * _MilkyWayIntensity * nightWeight);
+                        half cirrusThresh = IN.cirrusLitThr.w;
+                        cirrusMask = smoothstep(cirrusThresh, cirrusThresh + 0.42h, cloudRGBA.b)
+                                   * smoothstep(0.018h, 0.18h, up) * 0.46h;
                     }
 
-                    // Crisp 2-layer twinkling 3D starfield
-                    if (_StarDensity > 0.01 && up > 0.01)
+                    // Cumulus & stratocumulus density from R (puffy cumulus), G (soft body), A (fine detail/overcast)
+                    if (_CloudCoverage > 0.01)
                     {
-                        half3 stars = StarLayer(dir, 105.0, 0.968, 1.05) * 1.35h
-                                    + StarLayer(dir, 205.0, 0.946, 0.92) * 0.85h;
-                        skyCol += (float3)stars * (horizonFade * moonSuppress * _StarDensity * nightWeight);
+                        half cov = (half)_CloudCoverage;
+                        half detailAmt = saturate((half)_CloudDetail);
+
+                        half baseShape = max(cloudRGBA.r, cloudRGBA.g * lerp(0.45h, 0.95h, cov));
+                        half detailBlend = lerp(baseShape, baseShape * (0.72h + 0.48h * cloudRGBA.a), detailAmt * 0.65h);
+                        half combined = saturate(detailBlend + cloudRGBA.a * IN.groundOvc.w);
+
+                        half tCov = saturate((combined - IN.cloudSunCovMin.w) * IN.cloudAmbInvSpn.w);
+                        half smoothCov = tCov * tCov * (3.0h - 2.0h * tCov);
+                        half horizFade = smoothstep(0.012h, 0.095h, up);
+                        cumulusDensity = saturate(smoothCov * (half)_CloudDensity * horizFade);
+                    }
+                }
+
+                // =========================================================================
+                // 4. NIGHT STARS, MILKY WAY & CRATERED MOON (Branch-skipped in daytime!)
+                // =========================================================================
+                UNITY_BRANCH
+                if (nightWeight > 0.01h && up > -0.02h)
+                {
+                    half horizonFade = smoothstep(0.015h, 0.20h, up);
+                    half moonSuppress = smoothstep(0.996h, 0.960h, moonCos);
+
+                    // Milky Way galactic band using B channel of Cloud PNG (zero exp!)
+                    if (_MilkyWayIntensity > 0.01 && up > 0.01h && cumulusDensity < 0.90h)
+                    {
+                        half galDist = abs(dot(dir, half3(0.42h, 0.56h, -0.71h)));
+                        half g = saturate(1.0h - galDist * 2.8h);
+                        half galBand = g * g * g;
+                        half milkyMask = galBand * smoothstep(0.08h, 0.55h, cloudRGBA.b + 0.18h) * horizonFade;
+                        skyCol += half3(0.32h, 0.44h, 0.74h) * (milkyMask * 0.18h * (half)_MilkyWayIntensity * nightWeight);
+                    }
+
+                    // Crisp twinkling 3D starfield (1 fast layer on Quest mobile, 2 layers on PC)
+                    if (_StarDensity > 0.01 && up > 0.01h && cumulusDensity < 0.88h)
+                    {
+                        #if defined(SHADER_API_MOBILE)
+                            half3 stars = StarLayer(dirF, 132.0, 0.946, 1.02h) * 1.35h;
+                        #else
+                            half3 stars = StarLayer(dirF, 105.0, 0.968, 1.05h) * 1.35h
+                                        + StarLayer(dirF, 205.0, 0.946, 0.92h) * 0.85h;
+                        #endif
+                        skyCol += stars * (horizonFade * moonSuppress * (half)_StarDensity * nightWeight);
                     }
 
                     // Soft lunar atmospheric halo + crisp cratered Moon disc
-                    float moonVis = smoothstep(-0.04, 0.08, moonDir.y) * nightWeight;
-                    if (moonVis > 0.005)
+                    if (moonVis > 0.005h)
                     {
-                        float lunarHalo = (pow(saturate(moonCos), 12.0) * 0.18 + pow(saturate(moonCos), 90.0) * 0.52) * moonVis;
-                        skyCol += float3(0.36, 0.54, 0.88) * lunarHalo * saturate(up * 4.0 + 0.3);
+                        half mc = saturate(moonCos);
+                        half mc2 = mc * mc;
+                        half mc4 = mc2 * mc2;
+                        half mc12 = mc4 * mc4 * mc4;
+                        half mc36 = mc12 * mc12 * mc12;
+                        half mc72 = mc36 * mc36;
+                        half lunarHalo = (mc12 * 0.18h + mc72 * 0.52h) * moonVis;
+                        skyCol += half3(0.36h, 0.54h, 0.88h) * (lunarHalo * saturate(up * 4.0h + 0.3h));
 
-                        float aaMoon = max(fwidth(moonAngle), 0.0016);
-                        float moonMask = 1.0 - smoothstep(_MoonSize - aaMoon * 1.4, _MoonSize + aaMoon * 1.4, moonAngle);
-                        if (moonMask > 0.001)
+                        UNITY_BRANCH
+                        if (moonCosF > 0.975)
                         {
-                            float3 mRight = normalize(cross(float3(0.0, 1.0, 0.0), moonDir));
-                            float3 mUp = normalize(cross(moonDir, mRight));
-                            float2 mUV = float2(dot(dir - moonDir, mRight), dot(dir - moonDir, mUp)) / max(_MoonSize, 0.001);
-                            float r2 = dot(mUV, mUV);
-                            float sphereZ = sqrt(saturate(1.0 - r2));
-                            float3 moonNormal = normalize(float3(mUV.x, mUV.y, sphereZ));
+                            float moonAngle = sqrt(max(0.0, 2.0 - 2.0 * moonCosF));
+                            float aaMoon = max(fwidth(moonAngle), 0.0016);
+                            half moonMask = (half)(1.0 - smoothstep(_MoonSize - aaMoon * 1.4, _MoonSize + aaMoon * 1.4, moonAngle));
+                            if (moonMask > 0.001h)
+                            {
+                                float3 mRight = normalize(cross(float3(0.0, 1.0, 0.0), moonDirF));
+                                float3 mUp    = normalize(cross(moonDirF, mRight));
+                                float3 dMoon  = dirF - moonDirF;
+                                float2 mUV    = float2(dot(dMoon, mRight), dot(dMoon, mUp)) / max(_MoonSize, 0.001);
+                                float  sphereZ = sqrt(saturate(1.0 - dot(mUV, mUV)));
+                                float3 moonNormal = normalize(float3(mUV.x, mUV.y, sphereZ));
 
-                            // Sample real photographic Full Moon texture (centered disc, slight inset to avoid black border)
-                            float2 texUV = saturate(mUV * 0.455 + 0.5);
-                            float3 moonTexCol = SAMPLE_TEXTURE2D(_MoonTex, sampler_MoonTex, texUV).rgb;
-                            moonTexCol = pow(max(moonTexCol, 0.0001), 0.96);
+                                float2 texUV = saturate(mUV * 0.455 + 0.5);
+                                half3 moonTexCol = SAMPLE_TEXTURE2D(_MoonTex, sampler_MoonTex, texUV).rgb;
 
-                            // Soft lunar phase lighting + atmospheric sky-fade so Moon sits naturally inside the sky!
-                            float phaseAngle = (1.0 - _MoonPhase) * 2.2;
-                            float3 sunOnMoon = normalize(float3(sin(phaseAngle), 0.14, cos(phaseAngle)));
-                            float phaseLit = smoothstep(-0.08, 0.30, dot(moonNormal, sunOnMoon));
-                            float limbFade = pow(sphereZ, 0.48);
+                                float phaseAngle = (1.0 - _MoonPhase) * 2.2;
+                                float3 sunOnMoon = normalize(float3(sin(phaseAngle), 0.14, cos(phaseAngle)));
+                                half phaseLit = (half)smoothstep(-0.08, 0.30, dot(moonNormal, sunOnMoon));
+                                half limbFade = (half)sqrt(sphereZ);
 
-                            float3 moonCol = moonTexCol * float3(0.92, 0.95, 1.02) * limbFade * (_MoonIntensity * phaseLit);
-                            // Atmospheric veil: blend dark lunar areas & soft edge gently into the surrounding sky color
-                            float moonBlend = moonMask * smoothstep(-0.015, 0.04, up) * moonVis * lerp(0.28, 0.80, phaseLit * limbFade);
-                            skyCol = lerp(skyCol, skyCol * 0.35 + moonCol, moonBlend);
+                                half3 moonCol = moonTexCol * half3(0.92h, 0.95h, 1.02h) * (limbFade * (half)_MoonIntensity * phaseLit);
+                                half moonBlend = moonMask * smoothstep(-0.015h, 0.04h, up) * moonVis * lerp(0.28h, 0.80h, phaseLit * limbFade);
+                                skyCol = lerp(skyCol, skyCol * 0.35h + moonCol, moonBlend);
+                            }
                         }
                     }
                 }
 
                 // =========================================================================
-                // 4. ULTRA-FAST 3-SHELL PARALLAX WORLEY-CUMULUS CLOUDS (72-90 FPS QUEST!)
+                // 5. COMPOSITE PNG CIRRUS & SINGLE-TAP ANALYTICAL VOLUMETRIC CUMULUS
                 // =========================================================================
-                if (up > 0.012 && (_CloudCoverage > 0.01 || _CirrusCoverage > 0.01))
+                if (cirrusMask > 0.002h)
                 {
-                    float2 windDir = normalize(_CloudWindDir.xy + float2(1e-4, 0.0));
-                    float2 windOffset = windDir * (_Time.y * _CloudSpeed * 1.4);
-
-                    // 4a. High-altitude wispy cirrus ice clouds
-                    if (_CirrusCoverage > 0.01)
-                    {
-                        float cirrusT = RayShellDist(up, 8500.0);
-                        float2 cirrusUv = (dir.xz * cirrusT) * (0.000045 * _CloudScale) + windOffset * 0.35;
-                        float2 stretchedUv = float2(dot(cirrusUv, windDir) * 0.45, dot(cirrusUv, float2(-windDir.y, windDir.x)) * 2.15);
-                        float cirrusN = CirrusFbm2(stretchedUv);
-                        float cirrusMask = smoothstep(lerp(0.80, 0.46, _CirrusCoverage), 0.94, cirrusN)
-                                         * smoothstep(0.018, 0.20, up) * 0.34;
-
-                        float3 cirrusLit = lerp(
-                            lerp(float3(0.14, 0.20, 0.34), float3(0.96, 0.98, 1.0), dayWeight),
-                            float3(1.0, 0.68, 0.44),
-                            sunsetBell * 0.85);
-                        skyCol = lerp(skyCol, cirrusLit, cirrusMask);
-                    }
-
-                    // 4b. 3-Shell Parallax Spherical Worley-Cumulus Deck (Base 1500m, Body 2150m, Crown 2850m)
-                    // Delivers real 3D vertical cloud thickness & flat bases at <0.8ms on Quest mobile GPU!
-                    if (_CloudCoverage > 0.01)
-                    {
-                        float uvScale = 0.00024 * _CloudScale;
-                        float detailAmt = saturate(_CloudDetail);
-
-                        #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
-                            // Fast 2-shell parallax Worley-Cumulus on mobile Quest GPU (~40% less sky ALU!)
-                            float tBase = RayShellDist(up, 1650.0);
-                            float tTop  = RayShellDist(up, 2700.0);
-                            float tMid  = (tBase + tTop) * 0.5;
-
-                            float2 uvBase = (dir.xz * tBase) * uvScale + windOffset;
-                            float2 uvTop  = (dir.xz * tTop)  * uvScale + windOffset * 1.07 + float2(-0.06, 0.09);
-                            float2 uvMid  = (uvBase + uvTop) * 0.5;
-
-                            float dBase = SampleFastCumulus(uvBase, _CloudCoverage, 0.0);
-                            float dTop  = SampleFastCumulus(uvTop,  _CloudCoverage * 0.88, detailAmt * 0.75);
-                            float dMid  = (dBase + dTop) * 0.5;
-                            float totalDensity = saturate((dBase * 0.68 + dTop * 0.76) * _CloudDensity);
-                        #else
-                            float tBase = RayShellDist(up, 1500.0);
-                            float tMid  = RayShellDist(up, 2150.0);
-                            float tTop  = RayShellDist(up, 2850.0);
-
-                            float2 uvBase = (dir.xz * tBase) * uvScale + windOffset;
-                            float2 uvMid  = (dir.xz * tMid)  * uvScale + windOffset * 1.04 + float2(0.08, -0.05);
-                            float2 uvTop  = (dir.xz * tTop)  * uvScale + windOffset * 1.08 + float2(-0.06, 0.09);
-
-                            float dBase = SampleFastCumulus(uvBase, _CloudCoverage, detailAmt * 0.45);
-                            float dMid  = SampleFastCumulus(uvMid,  _CloudCoverage * 0.96, detailAmt);
-                            float dTop  = SampleFastCumulus(uvTop,  _CloudCoverage * 0.84, detailAmt * 0.85);
-                            float totalDensity = saturate((dBase * 0.42 + dMid * 0.58 + dTop * 0.45) * _CloudDensity);
-                        #endif
-
-                        float horizFade = smoothstep(0.014, 0.12, up);
-                        totalDensity *= horizFade;
-
-                        if (totalDensity > 0.003)
-                        {
-                            float3 activeLightDir = sunElev > -0.04 ? sunDir : moonDir;
-                            float activeCos = sunElev > -0.04 ? sunCos : moonCos;
-
-                            // Single fast directional sun-shadow tap on the mid shell + vertical height shading
-                            float2 sunStep = activeLightDir.xz * 0.32;
-                            float dShadow = SampleFastCumulus(uvMid + sunStep, _CloudCoverage * 0.95, 0.0);
-
-                            // Height weight: 0 at dark flat base -> 1 at bright sunlit crown!
-                            float heightFrac = saturate((dTop * 1.15 + dMid * 0.45) / max(dBase + dMid + dTop, 0.001));
-                            float shadowOpt = (dShadow * 1.35 + dMid * 0.35) * _CloudDensity;
-
-                            // Multi-scattering Beer-Powder + dual-lobe Henyey-Greenstein silver lining
-                            float beer = max(exp(-shadowOpt * 1.9), exp(-shadowOpt * 0.45) * 0.52);
-                            float powder = 1.0 - exp(-totalDensity * 3.8);
-                            float phase = HgPhase(activeCos, 0.68) * 1.45 + 0.32;
-                            float directLit = saturate(beer * lerp(0.45, 1.0, powder) * phase * lerp(0.58, 1.25, heightFrac));
-
-                            float3 dayLitCol = float3(1.12, 1.08, 1.02);
-                            float3 dayAmbCol = float3(0.30, 0.44, 0.66);
-
-                            float3 sunsetLitCol = float3(1.30, 0.56, 0.24);
-                            float3 sunsetAmbCol = float3(0.22, 0.17, 0.34);
-
-                            float3 nightLitCol = float3(0.28, 0.40, 0.68);
-                            float3 nightAmbCol = float3(0.018, 0.032, 0.075);
-
-                            float3 cloudSunCol = lerp(nightLitCol, dayLitCol, dayWeight);
-                            cloudSunCol = lerp(cloudSunCol, sunsetLitCol, sunsetBell * 0.94);
-
-                            float3 cloudAmbCol = lerp(nightAmbCol, dayAmbCol, dayWeight);
-                            cloudAmbCol = lerp(cloudAmbCol, sunsetAmbCol, sunsetBell * 0.85);
-
-                            float3 cloudCol = cloudAmbCol * lerp(0.42, 1.06, heightFrac) + cloudSunCol * directLit;
-
-                            // True 3D distance aerial perspective toward horizon
-                            float aerialFade = 1.0 - exp(-tMid * 0.000038);
-                            cloudCol = lerp(cloudCol, horizonCol, saturate(aerialFade * 0.72));
-
-                            float cloudAlpha = saturate(totalDensity * 1.35);
-                            skyCol = lerp(skyCol, cloudCol, cloudAlpha);
-                        }
-                    }
+                    skyCol = lerp(skyCol, IN.cirrusLitThr.xyz, cirrusMask);
                 }
 
-                return half4(skyCol * _Exposure, 1.0);
+                if (cumulusDensity > 0.003h)
+                {
+                    half activeCos = useSun ? sunCos : moonCos;
+
+                    // Single-tap volumetric shading: derive sunlit crowns vs cool shadowed bases directly from RGBA
+                    // (Saves 50% cloud texture bandwidth + 3x exp() calls per cloud pixel on Quest!)
+                    half crownMask = saturate(cloudRGBA.r * 0.85h + cloudRGBA.a * 0.30h - cloudRGBA.g * 0.38h + 0.25h);
+                    half shadowOpt = (cloudRGBA.g * 1.15h + cloudRGBA.r * 0.30h) * (half)_CloudDensity;
+
+                    // Fast rational Beer-Powder approximation (zero exp()!) + Schlick silver-lining phase
+                    half beer = max(rcp(1.0h + shadowOpt * 2.2h), rcp(1.0h + shadowOpt * 0.55h) * 0.55h);
+                    half powder = 1.0h - rcp(1.0h + cumulusDensity * 3.8h);
+                    half phase = SchlickPhase(activeCos, 0.68h) * 1.45h + 0.34h;
+                    half directLit = saturate(beer * lerp(0.45h, 1.0h, powder) * phase * lerp(0.62h, 1.28h, crownMask));
+
+                    half3 cloudCol = IN.cloudAmbInvSpn.xyz * lerp(0.50h, 1.08h, crownMask) + IN.cloudSunCovMin.xyz * directLit;
+
+                    // Distance aerial perspective mist toward the horizon
+                    half aerialFade = saturate((1.0h - smoothstep(0.02h, 0.32h, up)) * 0.58h);
+                    cloudCol = lerp(cloudCol, horizonCol, aerialFade);
+
+                    half cloudAlpha = saturate(cumulusDensity * 1.28h);
+                    skyCol = lerp(skyCol, cloudCol, cloudAlpha);
+                }
+
+                return half4(skyCol * (half)_Exposure, 1.0h);
             }
             ENDHLSL
         }

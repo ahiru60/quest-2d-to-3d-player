@@ -154,8 +154,25 @@ namespace Quest2DTo3D
             ApplyVolumesAndPlayback();
         }
 
+        private void Awake()
+        {
+            Application.quitting += Shutdown;
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (pauseStatus)
+                SetAppSuspended(true);
+        }
+
+        private void OnApplicationQuit()
+        {
+            Shutdown();
+        }
+
         private void OnDestroy()
         {
+            Application.quitting -= Shutdown;
             Shutdown();
             if (_oceanClipOwned && _oceanClip != null) Destroy(_oceanClip);
             if (_campfireClipOwned && _campfireClip != null) Destroy(_campfireClip);

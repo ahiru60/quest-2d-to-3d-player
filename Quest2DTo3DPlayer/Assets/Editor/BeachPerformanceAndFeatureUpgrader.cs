@@ -411,6 +411,10 @@ namespace Quest2DTo3D.Editor
                 dynSkyMat.shader = dynSkyShader;
             }
 
+            var cloudTex = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Environment/Beach/Textures/BeachCloudsPanorama.png");
+            if (cloudTex != null)
+                dynSkyMat.SetTexture("_CloudMap", cloudTex);
+
             dynSkyMat.SetFloat("_SunSize", 0.024f);
             dynSkyMat.SetFloat("_SunIntensity", 5.5f);
             dynSkyMat.SetFloat("_AtmosphereThickness", 1.05f);

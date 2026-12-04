@@ -675,8 +675,10 @@ public class QuestInAppBrowser {
 
     // Volatile browser state for non-blocking Unity queries
     private volatile boolean _released = false;
+    private volatile boolean _hostActivityPaused = false;
     private volatile boolean _isReady = false;
     private volatile boolean _isPaused = false;
+    private Runnable _pendingWebViewPauseRunnable = null;
     private volatile boolean _isLoading = false;
     private volatile boolean _canGoBack = false;
     private volatile boolean _canGoForward = false;
@@ -808,19 +810,33 @@ public class QuestInAppBrowser {
             public void onActivityStarted(Activity activity) {}
 
             @Override
-            public void onActivityResumed(Activity activity) {}
+            public void onActivityResumed(Activity activity) {
+                if (activity == _activity) {
+                    _hostActivityPaused = false;
+                }
+            }
 
             @Override
             public void onActivityPaused(Activity activity) {
                 if (activity == _activity && !_released) {
-                    setPaused(true);
+                    _hostActivityPaused = true;
+                    if (activity.isFinishing()) {
+                        release();
+                    } else {
+                        setPaused(true);
+                    }
                 }
             }
 
             @Override
             public void onActivityStopped(Activity activity) {
                 if (activity == _activity && !_released) {
-                    setPaused(true);
+                    _hostActivityPaused = true;
+                    if (activity.isFinishing()) {
+                        release();
+                    } else {
+                        setPaused(true);
+                    }
                 }
             }
 
@@ -830,6 +846,7 @@ public class QuestInAppBrowser {
             @Override
             public void onActivityDestroyed(Activity activity) {
                 if (activity == _activity) {
+                    _hostActivityPaused = true;
                     release();
                 }
             }
@@ -2043,25 +2060,84 @@ public class QuestInAppBrowser {
         });
     }
 
+    private void cancelPendingWebViewPause() {
+        if (_pendingWebViewPauseRunnable != null) {
+            _uiHandler.removeCallbacks(_pendingWebViewPauseRunnable);
+            _pendingWebViewPauseRunnable = null;
+        }
+    }
+
+    private void finalizeWebViewPauseOnUiThread() {
+        cancelPendingWebViewPause();
+        if (_released || !_isPaused || _webView == null) return;
+        try {
+            _webView.onPause();
+            _webView.pauseTimers();
+        } catch (Throwable ignored) {}
+    }
+
     public void setPaused(boolean paused) {
-        _isPaused = paused;
         if (_released) return;
+        if (!paused && _hostActivityPaused) return;
+        _isPaused = paused;
         Runnable action = () -> {
             if (_released || _webView == null) return;
             if (paused) {
+                if (!_isPaused) return;
+                cancelPendingWebViewPause();
                 _uiHandler.removeCallbacks(_videoTelemetryTicker);
                 _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
                 stopTwinLookahead();
-                // Pause any playing HTML5 video/audio (including same-origin iframes) immediately
-                _webView.evaluateJavascript(
-                        "(function(){function p(d){try{var m=d.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].pause();}catch(e){}}var f=d.querySelectorAll('iframe');for(var j=0;j<f.length;j++){try{if(f[j].contentDocument)p(f[j].contentDocument);}catch(e){}}}catch(e){}}p(document);})();",
-                        null);
-                _webView.onPause();
-                _webView.pauseTimers();
+                // Pause & mute all HTML5 video/audio (including shadow DOM & same-origin iframes) and suspend WebAudio
+                // BEFORE calling WebView.onPause()/pauseTimers() so Chromium actually executes the JS immediately!
+                String pauseJs =
+                        "(function(){" +
+                        "function p(r){try{" +
+                        "  var m=r.querySelectorAll('video,audio');" +
+                        "  for(var i=0;i<m.length;i++){try{" +
+                        "    if(m[i].__q2d3dPrevMuted===undefined){m[i].__q2d3dPrevMuted=!!m[i].muted;}" +
+                        "    m[i].muted=true;m[i].pause();" +
+                        "  }catch(e){}}" +
+                        "  var all=r.querySelectorAll('*');" +
+                        "  for(var k=0;k<all.length;k++){try{if(all[k].shadowRoot)p(all[k].shadowRoot);}catch(e){}}" +
+                        "  var f=r.querySelectorAll('iframe');" +
+                        "  for(var j=0;j<f.length;j++){try{if(f[j].contentDocument)p(f[j].contentDocument);}catch(e){}}" +
+                        "}catch(e){}}" +
+                        "p(document);" +
+                        "try{if(window.__q2d3dAudioCtx&&window.__q2d3dAudioCtx.state==='running'){window.__q2d3dAudioCtx.suspend();}}catch(e){}" +
+                        "})();";
+                final Runnable finalize = this::finalizeWebViewPauseOnUiThread;
+                _pendingWebViewPauseRunnable = finalize;
+                _uiHandler.postDelayed(finalize, 120L);
+                try {
+                    _webView.evaluateJavascript(pauseJs, value -> finalizeWebViewPauseOnUiThread());
+                } catch (Throwable t) {
+                    finalizeWebViewPauseOnUiThread();
+                }
             } else {
+                if (_isPaused || _hostActivityPaused) return;
+                cancelPendingWebViewPause();
                 _webView.resumeTimers();
                 _webView.onResume();
                 _webView.invalidate();
+                String resumeAudioJs =
+                        "(function(){" +
+                        "function r(d){try{" +
+                        "  var m=d.querySelectorAll('video,audio');" +
+                        "  for(var i=0;i<m.length;i++){try{" +
+                        "    if(m[i].__q2d3dPrevMuted!==undefined){m[i].muted=!!m[i].__q2d3dPrevMuted;m[i].__q2d3dPrevMuted=undefined;}" +
+                        "  }catch(e){}}" +
+                        "  var all=d.querySelectorAll('*');" +
+                        "  for(var k=0;k<all.length;k++){try{if(all[k].shadowRoot)r(all[k].shadowRoot);}catch(e){}}" +
+                        "  var f=d.querySelectorAll('iframe');" +
+                        "  for(var j=0;j<f.length;j++){try{if(f[j].contentDocument)r(f[j].contentDocument);}catch(e){}}" +
+                        "}catch(e){}}" +
+                        "r(document);" +
+                        "try{if(window.__q2d3dAudioCtx&&window.__q2d3dAudioCtx.state==='suspended'){window.__q2d3dAudioCtx.resume();}}catch(e){}" +
+                        "})();";
+                try {
+                    _webView.evaluateJavascript(resumeAudioJs, null);
+                } catch (Throwable ignored) {}
                 _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
                 _uiHandler.postDelayed(_youtubeWatchdogTicker, 2000);
                 if (_isFullscreenVideo) {
@@ -2072,6 +2148,8 @@ public class QuestInAppBrowser {
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
             action.run();
+        } else if (paused) {
+            _uiHandler.postAtFrontOfQueue(action);
         } else {
             _uiHandler.post(action);
         }
@@ -2526,8 +2604,10 @@ public class QuestInAppBrowser {
 
     public void setActiveVideoPaused(boolean paused) {
         if (_released) return;
+        if (!paused && (_isPaused || _hostActivityPaused)) return;
         _uiHandler.post(() -> {
             if (_released || _webView == null) return;
+            if (!paused && (_isPaused || _hostActivityPaused)) return;
             String js = "(function(){" +
                     "var vids=Array.prototype.slice.call(document.querySelectorAll('video')).filter(function(x){return x.id!=='__q2d3d_twin_video';});" +
                     "if(vids.length===0)return;" +
@@ -2588,11 +2668,13 @@ public class QuestInAppBrowser {
      */
     public void endBurstPreScan(long restorePosMs, boolean resumePlay) {
         if (_released) return;
+        final boolean effectiveResume = resumePlay && !_isPaused && !_hostActivityPaused;
         final double sec = Math.max(0.0, restorePosMs / 1000.0);
         _videoPosMs = Math.max(0L, restorePosMs);
         _videoPosSampleUptimeMs = SystemClock.uptimeMillis();
         _uiHandler.post(() -> {
             if (_released || _webView == null) return;
+            boolean playNow = effectiveResume && !_isPaused && !_hostActivityPaused;
             String js = "(function(){" +
                     "var vids=Array.prototype.slice.call(document.querySelectorAll('video')).filter(function(x){return x.id!=='__q2d3d_twin_video';});" +
                     "if(vids.length===0)return;" +
@@ -2603,7 +2685,7 @@ public class QuestInAppBrowser {
                     "try{v.playbackRate=(saved&&saved.rate)?saved.rate:1.0;}catch(e){}" +
                     "try{v.currentTime=" + sec + ";}catch(e){}" +
                     "v.muted=saved?!!saved.muted:false;" +
-                    (resumePlay ? "v.play().catch(function(){});" : "v.pause();") +
+                    (playNow ? "v.play().catch(function(){});" : "v.pause();") +
                     "})();";
             _webView.evaluateJavascript(js, null);
             pollActiveVideoTelemetry();
@@ -3036,16 +3118,36 @@ public class QuestInAppBrowser {
     }
 
     private void releaseOnUiThread() {
+        cancelPendingWebViewPause();
         _uiHandler.removeCallbacks(_softwareCaptureTicker);
         _uiHandler.removeCallbacks(_videoTelemetryTicker);
         _uiHandler.removeCallbacks(_youtubeWatchdogTicker);
         try {
+            stopTwinLookahead();
             hideCustomFullscreenViewInternal();
             if (_webView != null) {
+                // Immediately silence & tear down active HTML5 media + WebAudio BEFORE pausing/destroying WebView
+                try {
+                    _webView.evaluateJavascript(
+                            "(function(){" +
+                            "function k(r){try{" +
+                            "  var m=r.querySelectorAll('video,audio');" +
+                            "  for(var i=0;i<m.length;i++){try{m[i].muted=true;m[i].pause();m[i].srcObject=null;m[i].removeAttribute('src');m[i].load();}catch(e){}}" +
+                            "  var all=r.querySelectorAll('*');" +
+                            "  for(var x=0;x<all.length;x++){try{if(all[x].shadowRoot)k(all[x].shadowRoot);}catch(e){}}" +
+                            "  var f=r.querySelectorAll('iframe');" +
+                            "  for(var j=0;j<f.length;j++){try{if(f[j].contentDocument)k(f[j].contentDocument);}catch(e){}}" +
+                            "}catch(e){}}" +
+                            "k(document);" +
+                            "try{if(window.__q2d3dAudioCtx){window.__q2d3dAudioCtx.close();window.__q2d3dAudioCtx=null;}}catch(e){}" +
+                            "})();",
+                            null);
+                } catch (Throwable ignored) {}
                 _webView.stopLoading();
+                // Navigate to about:blank BEFORE onPause/pauseTimers so Chromium immediately drops active media pipelines
+                _webView.loadUrl("about:blank");
                 _webView.onPause();
                 _webView.pauseTimers();
-                _webView.loadUrl("about:blank");
                 ViewGroup parent = (ViewGroup) _webView.getParent();
                 if (parent != null) parent.removeView(_webView);
                 _webView.destroy();
@@ -3079,6 +3181,7 @@ public class QuestInAppBrowser {
     public void release() {
         if (_released) return;
         _released = true;
+        _isPaused = true;
 
         if (_application != null && _lifecycleCallbacks != null) {
             try {
@@ -3100,7 +3203,7 @@ public class QuestInAppBrowser {
             });
             if (posted) {
                 try {
-                    uiLatch.await(400, TimeUnit.MILLISECONDS);
+                    uiLatch.await(1000, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }

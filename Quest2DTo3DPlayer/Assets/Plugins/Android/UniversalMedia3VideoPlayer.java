@@ -133,6 +133,7 @@ public class UniversalMedia3VideoPlayer {
     private String _httpReferer = null;
     private boolean _httpHeadersDirty = false;
     private volatile boolean _released = false;
+    private volatile boolean _hostActivityPaused = false;
 
     // EGL / GLES offscreen pipeline (accessed only on _eglThread)
     private EGLDisplay _eglDisplay = EGL14.EGL_NO_DISPLAY;
@@ -269,19 +270,33 @@ public class UniversalMedia3VideoPlayer {
             public void onActivityStarted(@NonNull Activity activity) {}
 
             @Override
-            public void onActivityResumed(@NonNull Activity activity) {}
+            public void onActivityResumed(@NonNull Activity activity) {
+                if (isHost(activity)) {
+                    _hostActivityPaused = false;
+                }
+            }
 
             @Override
             public void onActivityPaused(@NonNull Activity activity) {
                 if (isHost(activity) && !_released) {
-                    pause();
+                    _hostActivityPaused = true;
+                    if (activity.isFinishing()) {
+                        release();
+                    } else {
+                        pauseImmediate(true);
+                    }
                 }
             }
 
             @Override
             public void onActivityStopped(@NonNull Activity activity) {
                 if (isHost(activity) && !_released) {
-                    pause();
+                    _hostActivityPaused = true;
+                    if (activity.isFinishing()) {
+                        release();
+                    } else {
+                        pauseImmediate(true);
+                    }
                 }
             }
 
@@ -291,6 +306,7 @@ public class UniversalMedia3VideoPlayer {
             @Override
             public void onActivityDestroyed(@NonNull Activity activity) {
                 if (isHost(activity)) {
+                    _hostActivityPaused = true;
                     release();
                 }
             }
@@ -1027,24 +1043,60 @@ public class UniversalMedia3VideoPlayer {
     }
 
     public void play() {
-        if (_released) return;
+        if (_released || _hostActivityPaused) return;
+        _spatialAudioProcessor.setForceSilence(false);
         _playerHandler.post(() -> {
-            if (_exoPlayer != null) {
-                _exoPlayer.setPlayWhenReady(true);
-                _exoPlayer.play();
-            }
+            if (_released || _hostActivityPaused || _exoPlayer == null) return;
+            _exoPlayer.setVolume(_muted ? 0f : 1f);
+            _exoPlayer.setPlayWhenReady(true);
+            _exoPlayer.play();
         });
     }
 
     public void pause() {
+        pauseImmediate(false);
+    }
+
+    private void pauseImmediate(boolean waitForPlayerThread) {
         if (_released) return;
-        _playerHandler.post(() -> {
-            if (_exoPlayer != null) {
-                _exoPlayer.setPlayWhenReady(false);
-                _exoPlayer.pause();
-                _positionMs = Math.max(0L, _exoPlayer.getCurrentPosition());
+        _isPlaying = false;
+        _spatialAudioProcessor.setForceSilence(true);
+        if (_playerHandler == null) return;
+
+        if (_playerThread != null && Looper.myLooper() == _playerThread.getLooper()) {
+            pauseExoPlayerOnPlayerThread();
+            return;
+        }
+
+        if (!waitForPlayerThread) {
+            _playerHandler.postAtFrontOfQueue(this::pauseExoPlayerOnPlayerThread);
+            return;
+        }
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        boolean posted = _playerHandler.postAtFrontOfQueue(() -> {
+            try {
+                pauseExoPlayerOnPlayerThread();
+            } finally {
+                latch.countDown();
             }
         });
+        if (posted) {
+            try {
+                latch.await(150, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void pauseExoPlayerOnPlayerThread() {
+        if (_exoPlayer != null) {
+            _exoPlayer.setPlayWhenReady(false);
+            _exoPlayer.setVolume(0f);
+            _exoPlayer.pause();
+            _positionMs = Math.max(0L, _exoPlayer.getCurrentPosition());
+        }
     }
 
     public void stop() {
@@ -1052,10 +1104,12 @@ public class UniversalMedia3VideoPlayer {
         _isPrepared = false;
         _isPlaying = false;
         _reachedEnd = false;
-        _playerHandler.post(() -> {
+        _spatialAudioProcessor.setForceSilence(true);
+        _playerHandler.postAtFrontOfQueue(() -> {
             _playerHandler.removeCallbacks(_positionTicker);
             if (_exoPlayer != null) {
                 _exoPlayer.setPlayWhenReady(false);
+                _exoPlayer.setVolume(0f);
                 _exoPlayer.stop();
             }
         });
@@ -1289,6 +1343,7 @@ public class UniversalMedia3VideoPlayer {
         if (_released) return;
         _released = true;
         _isPlaying = false;
+        _spatialAudioProcessor.setForceSilence(true);
 
         if (_application != null && _lifecycleCallbacks != null) {
             try {
@@ -1315,7 +1370,7 @@ public class UniversalMedia3VideoPlayer {
                 });
                 if (posted) {
                     try {
-                        playerLatch.await(400, TimeUnit.MILLISECONDS);
+                        playerLatch.await(1000, TimeUnit.MILLISECONDS);
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
                     }
@@ -1386,6 +1441,7 @@ public class UniversalMedia3VideoPlayer {
         private static final float MAX_ITD_SECONDS = 0.00055f;
 
         private volatile boolean _enabled = true;
+        private volatile boolean _forceSilence = false;
         private volatile float _targetLL = 1.0f;
         private volatile float _targetLR = 0.0f;
         private volatile float _targetRL = 0.0f;
@@ -1407,6 +1463,10 @@ public class UniversalMedia3VideoPlayer {
         private final float[] _ringL = new float[RING_SIZE];
         private final float[] _ringR = new float[RING_SIZE];
         private int _ringWrite = 0;
+
+        void setForceSilence(boolean silent) {
+            _forceSilence = silent;
+        }
 
         void setTargetParams(boolean enabled, float ll, float lr, float rl, float rr, float panCenter, float rearShadow) {
             _enabled = enabled;
@@ -1465,6 +1525,15 @@ public class UniversalMedia3VideoPlayer {
             if (remaining == 0) return;
 
             ByteBuffer outputBuffer = replaceOutputBuffer(remaining);
+
+            if (_forceSilence) {
+                inputBuffer.position(inputBuffer.limit());
+                for (int i = 0; i < remaining; i++) {
+                    outputBuffer.put((byte) 0);
+                }
+                outputBuffer.flip();
+                return;
+            }
 
             final boolean enabled = _enabled;
             final float tgtLL = enabled ? _targetLL : 1.0f;

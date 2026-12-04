@@ -23,6 +23,10 @@ Material:
   m_SavedProperties:
     serializedVersion: 3
     m_TexEnvs:
+    - _CloudMap:
+        m_Texture: {fileID: 2800000, guid: c7d4e8f2a1b349068c5e2f7a9d1b6e40, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
     - _MoonTex:
         m_Texture: {fileID: 2800000, guid: a4f8c2e19b7d4c308e5a1d6f2c9b4a71, type: 3}
         m_Scale: {x: 1, y: 1}

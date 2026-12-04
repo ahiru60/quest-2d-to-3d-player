@@ -177,8 +177,11 @@ namespace Quest2DTo3D
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
             {
                 urp.shadowCascadeCount = 1;
-                urp.shadowDistance = 20f;
+                urp.shadowDistance = 18f;
             }
+
+            // Cut wasteful real-time shadow casters on Quest (227 -> ~25 hero casters within 18m shadow distance!)
+            OptimizeBeachRenderersForQuest();
 #endif
 
             _mpb = new MaterialPropertyBlock();
@@ -369,12 +372,12 @@ namespace Quest2DTo3D
                 RefreshEnvironmentLightingImmediate();
             }
 
-            // Process debounced GI / ReflectionProbe refresh cleanly without frame spikes
+            // Process debounced GI / ReflectionProbe refresh cleanly without frame spikes (time-sliced!)
             if (_envRefreshDirty && Time.unscaledTime >= _nextEnvRefreshTime)
             {
                 _envRefreshDirty = false;
                 _nextEnvRefreshTime = Time.unscaledTime + MinEnvRefreshInterval;
-                RefreshEnvironmentLightingImmediate();
+                RefreshEnvironmentLightingImmediate(timeSliced: true);
             }
 
             // Throttle slow organic campfire/lantern flicker to 30 Hz (saves CPU + RenderThread MPB churn at 72-90 Hz)
@@ -717,21 +720,31 @@ namespace Quest2DTo3D
             float exposureVal = Mathf.Lerp(Mathf.Lerp(0.08f, -0.35f, midnightWeight), 0.32f, dayWeight) + sunsetBell * 0.06f;
 
             // 4. Campfire & Lantern warmth automatically rise as twilight & night arrive
-            float fireBoost = Mathf.Lerp(1.0f, 1.72f, nightWeight) + sunsetBell * 0.30f;
+            // In bright daytime, dim & disable point lights so URP skips costly _ADDITIONAL_LIGHTS loops!
+            float duskNightFactor = 1f - SmoothStep(0.18f, 0.80f, dayWeight);
+            float fireBoost = Mathf.Lerp(0.0f, 1.72f, duskNightFactor) + sunsetBell * 0.45f;
             _activeCampfireIntensity = Mathf.Max(_baseCampfireIntensity * fireBoost, 3.6f * fireBoost);
-            _lanternScale = Mathf.Lerp(1.0f, 1.85f, nightWeight) + sunsetBell * 0.25f;
+            _lanternScale = Mathf.Lerp(0.0f, 1.85f, duskNightFactor) + sunsetBell * 0.35f;
 
             if (campfireLight != null)
             {
-                campfireLight.intensity = _activeCampfireIntensity;
-                campfireLight.range = Mathf.Lerp(14.0f, 19.0f, nightWeight);
+                bool enableCampfireLight = _activeCampfireIntensity > 0.05f;
+                campfireLight.enabled = enableCampfireLight;
+                if (enableCampfireLight)
+                {
+                    campfireLight.intensity = _activeCampfireIntensity;
+                    campfireLight.range = Mathf.Lerp(14.0f, 19.0f, nightWeight);
+                }
             }
 
             if (lanternLights != null)
             {
+                bool enableLanterns = _lanternScale > 0.02f;
                 for (int i = 0; i < lanternLights.Length; i++)
                 {
                     if (lanternLights[i] == null) continue;
+                    lanternLights[i].enabled = enableLanterns;
+                    if (!enableLanterns) continue;
                     float baseInt = (_baseLanternIntensities != null && i < _baseLanternIntensities.Length)
                         ? _baseLanternIntensities[i] : 1.9f;
                     lanternLights[i].intensity = baseInt * _lanternScale;
@@ -824,7 +837,7 @@ namespace Quest2DTo3D
             }
         }
 
-        private void RefreshEnvironmentLightingImmediate()
+        private void RefreshEnvironmentLightingImmediate(bool timeSliced = false)
         {
             QualitySettings.realtimeReflectionProbes = true;
             DynamicGI.UpdateEnvironment();
@@ -832,7 +845,9 @@ namespace Quest2DTo3D
             {
                 skyboxReflectionProbe.mode = ReflectionProbeMode.Realtime;
                 skyboxReflectionProbe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
-                skyboxReflectionProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+                skyboxReflectionProbe.timeSlicingMode = timeSliced && Application.isPlaying
+                    ? ReflectionProbeTimeSlicingMode.IndividualFaces
+                    : ReflectionProbeTimeSlicingMode.NoTimeSlicing;
                 skyboxReflectionProbe.boxProjection = false;
                 skyboxReflectionProbe.intensity = sunElevationDegrees < -12f ? 0.25f : (sunElevationDegrees < -6f ? 0.58f : 1.05f);
                 skyboxReflectionProbe.RenderProbe();
@@ -854,6 +869,47 @@ namespace Quest2DTo3D
             if (oceanMaterial.HasProperty(ReflectionStrengthId)) oceanMaterial.SetFloat(ReflectionStrengthId, reflStrength);
             if (oceanMaterial.HasProperty(SunDirId)) oceanMaterial.SetVector(SunDirId, new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
             if (oceanMaterial.HasProperty(MoonDirId)) oceanMaterial.SetVector(MoonDirId, new Vector4(moonDir.x, moonDir.y, moonDir.z, 0f));
+        }
+
+        private void OptimizeBeachRenderersForQuest()
+        {
+            if (beachRoot == null)
+                return;
+
+            var renderers = beachRoot.GetComponentsInChildren<Renderer>(true);
+            int disabledShadows = 0;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                var r = renderers[i];
+                if (r == null) continue;
+
+                string n = r.name.ToLowerInvariant();
+                float distFromOrigin = r.bounds.center.magnitude;
+
+                bool neverCastShadow =
+                    n.Contains("ocean") || n.Contains("water") || n.Contains("sand") ||
+                    n.Contains("mountain") || n.Contains("cliff") || n.Contains("island") ||
+                    n.Contains("horizon") || n.Contains("fern") || n.Contains("grass") ||
+                    n.Contains("monstera") || n.Contains("banana") || n.Contains("bush") ||
+                    n.Contains("flame") || n.Contains("ember") || n.Contains("glow") ||
+                    n.Contains("candle") || n.Contains("pebble") || n.Contains("rock") ||
+                    n.Contains("boulder") || distFromOrigin > 19f;
+
+                if (neverCastShadow && r.shadowCastingMode != ShadowCastingMode.Off)
+                {
+                    r.shadowCastingMode = ShadowCastingMode.Off;
+                    disabledShadows++;
+                }
+
+                // Distant scenery outside the 18m shadow frustum doesn't need shadow receiving either
+                if (distFromOrigin > 24f && (n.Contains("mountain") || n.Contains("island") || n.Contains("horizon") || n.Contains("ocean")))
+                {
+                    r.receiveShadows = false;
+                }
+            }
+
+            if (disabledShadows > 0)
+                Debug.Log($"[BeachEnvironment] Quest shadow optimization disabled {disabledShadows} non-hero shadow casters.");
         }
 
         private static float SmoothStep(float edge0, float edge1, float x)

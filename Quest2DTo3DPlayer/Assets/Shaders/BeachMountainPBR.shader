@@ -90,6 +90,7 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 float3 worldPos : TEXCOORD0;
                 float3 worldNormal : TEXCOORD1;
                 float fogFactor : TEXCOORD2;
+                nointerpolation half dayLift : TEXCOORD3;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -120,6 +121,8 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 OUT.worldNormal = TransformObjectToWorldNormal(IN.normalOS);
                 OUT.positionHCS = TransformWorldToHClip(OUT.worldPos);
                 OUT.fogFactor = ComputeFogFactor(OUT.positionHCS.z);
+                half3 shUp = (half3)SampleSH(float3(0.0, 1.0, 0.0));
+                OUT.dayLift = saturate(dot(shUp, half3(0.3h, 0.6h, 0.1h)) * 2.2h);
                 return OUT;
             }
 
@@ -193,13 +196,21 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 rockAlbedo *= lerp(coolBand, warmBand, (half)strata);
 
                 // Distance-scaled rock normal (skip extra normal blend far away to eliminate shimmer & save bandwidth)
+                #if defined(SHADER_API_MOBILE)
+                    const float rockNormMaxDist = 95.0;
+                    const float mossNormMaxDist = 75.0;
+                #else
+                    const float rockNormMaxDist = 175.0;
+                    const float mossNormMaxDist = 130.0;
+                #endif
+
                 half3 rockN = (half3)geomN;
                 UNITY_BRANCH
-                if (camDist < 175.0)
+                if (camDist < rockNormMaxDist)
                 {
                     float2 domRockUv = topWeight > 0.5 ? rockUvTop : rockUvSide;
                     half3 rn = UnpackNormal(SAMPLE_TEXTURE2D(_RockNormal, sampler_RockNormal, domRockUv));
-                    rn.xy *= (half)(_RockNormalStrength * (1.0 - smoothstep(100.0, 175.0, camDist) * 0.55));
+                    rn.xy *= (half)(_RockNormalStrength * (1.0 - smoothstep(rockNormMaxDist * 0.55, rockNormMaxDist, camDist) * 0.55));
                     rockN = normalize((half3)geomN + half3(rn.x, rn.y * 0.35h, rn.y));
                 }
 
@@ -227,7 +238,7 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                     half3 mossAlbedo = mossTex * lerp((half3)_DeepMossTint.rgb, (half3)_MossTint.rgb, (half)macroNoise);
                     albedo = lerp(rockAlbedo, mossAlbedo, mossMask);
 
-                    if (camDist < 130.0)
+                    if (camDist < mossNormMaxDist)
                     {
                         half3 mn = UnpackNormal(SAMPLE_TEXTURE2D(_MossNormal, sampler_MossNormal, mossUv));
                         mn.xy *= (half)_MossNormalStrength;
@@ -255,14 +266,21 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 half ndh = saturate(dot(nWS, halfVec));
                 half ndv = saturate(dot(nWS, vDir));
 
-                half specPower = lerp(24.0h, 8.0h, roughness);
-                // Geometric Specular Anti-Aliasing (Toksvig / screen-space normal variance) prevents distant cliff sparkle
-                float3 nDdx = ddx((float3)nWS);
-                float3 nDdy = ddy((float3)nWS);
-                float rockNormVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 8.0 + smoothstep(45.0, 160.0, camDist) * 0.45);
-                half aaSpecPower = lerp(specPower, 6.0h, (half)rockNormVar);
-                half aaSpecDamp = lerp(1.0h, 0.35h, (half)rockNormVar);
-                half specScalar = pow(ndh, aaSpecPower) * (1.0h - roughness) * lerp(0.45h, 0.14h, mossMask) * aaSpecDamp;
+                #if defined(SHADER_API_MOBILE)
+                    half h2 = ndh * ndh;
+                    half h4 = h2 * h2;
+                    half h8 = h4 * h4;
+                    half specScalar = h8 * (1.0h - roughness) * lerp(0.32h, 0.10h, mossMask);
+                #else
+                    half specPower = lerp(24.0h, 8.0h, roughness);
+                    // Geometric Specular Anti-Aliasing (Toksvig / screen-space normal variance) prevents distant cliff sparkle
+                    float3 nDdx = ddx((float3)nWS);
+                    float3 nDdy = ddy((float3)nWS);
+                    float rockNormVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 8.0 + smoothstep(45.0, 160.0, camDist) * 0.45);
+                    half aaSpecPower = lerp(specPower, 6.0h, (half)rockNormVar);
+                    half aaSpecDamp = lerp(1.0h, 0.35h, (half)rockNormVar);
+                    half specScalar = pow(ndh, aaSpecPower) * (1.0h - roughness) * lerp(0.45h, 0.14h, mossMask) * aaSpecDamp;
+                #endif
                 half3 specular = (half3)mainLight.color * (specScalar * (half)mainLight.shadowAttenuation);
                 half3 diffuse = albedo * ((half3)mainLight.color * wrapNdl * shadowAtten);
 
@@ -270,21 +288,21 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                     half3 scgi = (half3)SampleScreenSpaceGI(IN.positionHCS.xy);
                     half3 ambient = albedo * (scgi * 0.88h) * ao;
                 #else
-                    half3 shUp = (half3)SampleSH(float3(0, 1, 0));
-                    half dayLift = saturate(dot(shUp, half3(0.3h, 0.6h, 0.1h)) * 2.2h);
-                    half3 hemiFill = lerp(half3(0.085h, 0.092h, 0.105h), half3(0.20h, 0.24h, 0.30h), nWS.y * 0.5h + 0.5h) * dayLift;
+                    half3 hemiFill = lerp(half3(0.085h, 0.092h, 0.105h), half3(0.20h, 0.24h, 0.30h), nWS.y * 0.5h + 0.5h) * IN.dayLift;
                     half3 ambient = albedo * ((half3)SampleSH((float3)nWS) * 1.55h + hemiFill) * ao;
                 #endif
 
                 half3 col = ambient + diffuse + specular;
 
-                uint lightCount = GetAdditionalLightsCount();
-                for (uint li = 0u; li < lightCount; ++li)
-                {
-                    Light l = GetAdditionalLight(li, posWS);
-                    half aNdl = saturate(dot(nWS, (half3)l.direction));
-                    col += albedo * (half3)l.color * (aNdl * (half)l.distanceAttenuation);
-                }
+                #if defined(_ADDITIONAL_LIGHTS) && !defined(SHADER_API_MOBILE)
+                    uint lightCount = GetAdditionalLightsCount();
+                    for (uint li = 0u; li < lightCount; ++li)
+                    {
+                        Light l = GetAdditionalLight(li, posWS);
+                        half aNdl = saturate(dot(nWS, (half3)l.direction));
+                        col += albedo * (half3)l.color * (aNdl * (half)l.distanceAttenuation);
+                    }
+                #endif
 
                 // Crisp aerial perspective + URP fog
                 half hazeF = (half)(smoothstep(95.0, 320.0, camDist) * _AtmosphereDensity);

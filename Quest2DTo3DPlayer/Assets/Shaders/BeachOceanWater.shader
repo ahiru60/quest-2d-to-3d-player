@@ -63,6 +63,12 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 half3 waveNormal : TEXCOORD1;
                 half waveCrest : TEXCOORD2;
                 float fogFactor : TEXCOORD3;
+                // Frame-invariant celestial & sky reflection palette precomputed in Vert (zero per-pixel exp/pow!)
+                nointerpolation half4 sunDirVis      : TEXCOORD4; // xyz = sunDir, w = sunVis
+                nointerpolation half4 moonDirVis     : TEXCOORD5; // xyz = moonDir, w = moonVis
+                nointerpolation half4 zenithSunset   : TEXCOORD6; // xyz = zenithCol, w = sunsetBell
+                nointerpolation half4 horizonUseSun  : TEXCOORD7; // xyz = horizonCol, w = useSun
+                nointerpolation half4 sunReflStr     : TEXCOORD8; // xyz = sunReflTint, w = sunStrength
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -141,6 +147,35 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 OUT.waveCrest = (half)saturate(disp.y * 4.5 + 0.35);
                 OUT.positionHCS = TransformWorldToHClip(posWS);
                 OUT.fogFactor = ComputeFogFactor(OUT.positionHCS.z);
+
+                // Precompute time-of-day regime weights & sky reflection palette once per vertex (synced 1:1 with BeachDynamicSky)
+                float3 sunDirF = normalize(_SunDir.xyz);
+                float3 moonDirF = normalize(_MoonDir.xyz);
+                float sunElev = sunDirF.y;
+                float dayWeight = smoothstep(-0.06, 0.22, sunElev);
+                float sunsetBell = exp(-pow((sunElev - 0.045) * 5.6, 2.0));
+                float twilightBell = exp(-pow((sunElev + 0.045) * 7.0, 2.0));
+                float nightWeight = 1.0 - smoothstep(-0.15, 0.05, sunElev);
+
+                float sunVis = smoothstep(-0.07, 0.04, sunElev);
+                float moonVis = nightWeight * smoothstep(-0.02, 0.08, moonDirF.y);
+
+                float3 zenithCol = lerp(float3(0.004, 0.009, 0.026), float3(0.085, 0.255, 0.640), dayWeight);
+                zenithCol = lerp(zenithCol, float3(0.115, 0.165, 0.380), sunsetBell * 0.72);
+                zenithCol = lerp(zenithCol, float3(0.022, 0.038, 0.110), twilightBell * 0.55);
+
+                float3 horizonCol = lerp(float3(0.024, 0.046, 0.095), float3(0.560, 0.745, 0.900), dayWeight);
+                horizonCol = lerp(horizonCol, float3(0.980, 0.465, 0.225), sunsetBell * 0.92);
+                horizonCol = lerp(horizonCol, float3(0.280, 0.155, 0.265), twilightBell * 0.68);
+
+                float3 sunReflTint = lerp(float3(1.0, 0.42, 0.14), float3(1.0, 0.94, 0.82), smoothstep(-0.02, 0.30, sunElev));
+                float sunStrength = sunVis * lerp(0.85, 1.35, sunsetBell);
+
+                OUT.sunDirVis     = half4((half3)sunDirF, (half)sunVis);
+                OUT.moonDirVis    = half4((half3)moonDirF, (half)moonVis);
+                OUT.zenithSunset  = half4((half3)zenithCol, (half)sunsetBell);
+                OUT.horizonUseSun = half4((half3)horizonCol, sunElev > -0.04 ? 1.0h : 0.0h);
+                OUT.sunReflStr    = half4((half3)sunReflTint, (half)sunStrength);
                 return OUT;
             }
 
@@ -151,7 +186,7 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 float3 posWS = IN.worldPos;
                 float3 camDelta = _WorldSpaceCameraPos.xyz - posWS;
                 float camDist = length(camDelta);
-                half3 viewDir = (half3)(camDelta / max(camDist, 1e-4));
+                half3 viewDir = (half3)(camDelta * rcp(max(camDist, 1e-4)));
 
                 float shoreZ = GetShoreZ(posWS.x);
                 float distFromShore = max(0.0, posWS.z - shoreZ);
@@ -164,7 +199,8 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 half3 n2 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv2));
                 half2 detailXY = n1.xy * 0.60h + n2.xy * 0.40h;
 
-                // Branch-skip high-frequency micro-ripple tap beyond 48m (matched 1:1 between Editor and Quest APK)
+                // 3rd micro-ripple normal tap on PC only (2 taps already look crisp on Quest and save 33% texture bandwidth!)
+                #if !defined(SHADER_API_MOBILE)
                 const float microRippleMaxDist = 48.0;
                 UNITY_BRANCH
                 if (camDist < microRippleMaxDist)
@@ -174,6 +210,7 @@ Shader "Quest2DTo3D/BeachOceanWater"
                     half3 n3 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv3));
                     detailXY += n3.xy * (0.22h * microFade);
                 }
+                #endif
 
                 // Distance-based normal softening eliminates horizon specular aliasing completely!
                 half distSmooth = (half)(1.0 - smoothstep(60.0, 190.0, camDist) * 0.55);
@@ -184,85 +221,60 @@ Shader "Quest2DTo3D/BeachOceanWater"
                     IN.waveNormal.y,
                     IN.waveNormal.z + detailXY.y));
 
-                // Beer-Lambert coastal depth absorption
-                half depthFactor = (half)(1.0 - exp(-distFromShore * 0.075));
-                half3 waterBody = lerp((half3)_ShallowColor.rgb, (half3)_DeepColor.rgb, sqrt(depthFactor) * 0.35h + depthFactor * 0.65h);
+                // Fast rational coastal depth absorption (zero exp(), zero sqrt()!)
+                half depthRaw = (half)(distFromShore * 0.095);
+                half depthFactor = depthRaw * rcp(1.0h + depthRaw);
+                half3 waterBody = lerp((half3)_ShallowColor.rgb, (half3)_DeepColor.rgb, depthFactor);
 
-                float3 sunDirF = normalize(_SunDir.xyz);
-                float3 moonDirF = normalize(_MoonDir.xyz);
-                half3 sunDir = (half3)sunDirF;
-                half3 moonDir = (half3)moonDirF;
+                half3 sunDir = IN.sunDirVis.xyz;
+                half  sunVis = IN.sunDirVis.w;
+                half3 moonDir = IN.moonDirVis.xyz;
+                half  moonVis = IN.moonDirVis.w;
+                half  sunsetBell = IN.zenithSunset.w;
+                bool  useSun = IN.horizonUseSun.w > 0.5h;
 
-                // Exact time-of-day regime weights synced 1:1 with BeachDynamicSky.shader
-                float sunElev = sunDirF.y;
-                float dayWeight = smoothstep(-0.06, 0.22, sunElev);
-                float sunsetBell = exp(-pow((sunElev - 0.045) * 5.6, 2.0));
-                float twilightBell = exp(-pow((sunElev + 0.045) * 7.0, 2.0));
-                float nightWeight = 1.0 - smoothstep(-0.15, 0.05, sunElev);
-
-                float sunVis = smoothstep(-0.07, 0.04, sunElev);
-                float moonVis = nightWeight * smoothstep(-0.02, 0.08, moonDirF.y);
-
-                // Subsurface wave crest scattering from active celestial light
-                half3 activeCelestialDir = sunElev > -0.04 ? sunDir : moonDir;
-                half backLight = pow(saturate(dot(viewDir, -activeCelestialDir + normalWS * 0.45h)), 3.0h);
+                // Subsurface wave crest scattering from active celestial light (algebraic cube, zero pow!)
+                half3 activeCelestialDir = useSun ? sunDir : moonDir;
+                half bl = saturate(dot(viewDir, -activeCelestialDir + normalWS * 0.45h));
+                half backLight = bl * bl * bl;
                 half sssMask = saturate(IN.waveCrest * 0.75h + (1.0h - depthFactor) * 0.45h);
                 waterBody += (half3)_SSSColor.rgb * (backLight * 0.50h + 0.10h) * sssMask;
 
-                // Exact real-time analytical sky reflection synced instantaneously with Day / Sunset / Night!
-                // (Eliminates stale baked/cubemap daytime sky reflections when switching to night or moving the sun.)
-                float3 reflDir = reflect(-(float3)viewDir, (float3)normalWS);
-                reflDir.y = max(0.015, reflDir.y);
+                // Fast FP16 analytical sky reflection using vertex-precomputed palette (zero per-pixel pow/exp!)
+                half3 reflDir = reflect(-viewDir, normalWS);
+                reflDir.y = max(0.015h, reflDir.y);
                 reflDir = normalize(reflDir);
 
-                float reflUp = saturate(reflDir.y);
-                float reflHorizCurve = pow(1.0 - reflUp, lerp(3.2, 2.4, sunsetBell));
-
-                float3 dayZenith = float3(0.085, 0.255, 0.640);
-                float3 dayHorizon = float3(0.560, 0.745, 0.900);
-                float3 goldenZenith = float3(0.115, 0.165, 0.380);
-                float3 goldenHorizon = float3(0.980, 0.465, 0.225);
-                float3 twilightZenith = float3(0.022, 0.038, 0.110);
-                float3 twilightHorizon = float3(0.280, 0.155, 0.265);
-                float3 nightZenith = float3(0.004, 0.009, 0.026);
-                float3 nightHorizon = float3(0.024, 0.046, 0.095);
-
-                float3 zenithCol = lerp(nightZenith, dayZenith, dayWeight);
-                zenithCol = lerp(zenithCol, goldenZenith, sunsetBell * 0.72);
-                zenithCol = lerp(zenithCol, twilightZenith, twilightBell * 0.55);
-
-                float3 horizonCol = lerp(nightHorizon, dayHorizon, dayWeight);
-                horizonCol = lerp(horizonCol, goldenHorizon, sunsetBell * 0.92);
-                horizonCol = lerp(horizonCol, twilightHorizon, twilightBell * 0.68);
-
-                float3 skyReflF = lerp(zenithCol, horizonCol, saturate(reflHorizCurve * 1.05));
+                half ir = 1.0h - saturate(reflDir.y);
+                half ir2 = ir * ir;
+                half reflHorizCurve = lerp(ir2 * ir, ir2, sunsetBell * 0.45h);
+                half3 skyReflF = lerp(IN.zenithSunset.xyz, IN.horizonUseSun.xyz, saturate(reflHorizCurve * 1.05h));
 
                 // Solar Mie glow reflected in the water during Day & Sunset
-                if (sunVis > 0.001)
+                if (sunVis > 0.001h)
                 {
-                    float rSunCos = saturate(dot(reflDir, sunDirF));
-                    float rSun2 = rSunCos * rSunCos;
-                    float rSun4 = rSun2 * rSun2;
-                    float rSun8 = rSun4 * rSun4;
-                    float rSun16 = rSun8 * rSun8;
-                    float3 sunReflTint = lerp(float3(1.0, 0.42, 0.14), float3(1.0, 0.94, 0.82), smoothstep(-0.02, 0.30, sunElev));
-                    float sunGlowRefl = ((rSun4 * rSunCos) * (0.28 + 0.65 * sunsetBell) + (rSun16 * rSun16) * 0.45) * sunVis;
-                    skyReflF += sunReflTint * sunGlowRefl;
+                    half rSunCos = saturate(dot(reflDir, sunDir));
+                    half rSun2 = rSunCos * rSunCos;
+                    half rSun4 = rSun2 * rSun2;
+                    half rSun8 = rSun4 * rSun4;
+                    half rSun16 = rSun8 * rSun8;
+                    half sunGlowRefl = ((rSun4 * rSunCos) * (0.28h + 0.65h * sunsetBell) + (rSun16 * rSun16) * 0.45h) * sunVis;
+                    skyReflF += IN.sunReflStr.xyz * sunGlowRefl;
                 }
 
                 // Cool lunar halo reflected in the water at Night
-                if (moonVis > 0.001)
+                if (moonVis > 0.001h)
                 {
-                    float rMoonCos = saturate(dot(reflDir, moonDirF));
-                    float rMoon2 = rMoonCos * rMoonCos;
-                    float rMoon4 = rMoon2 * rMoon2;
-                    float rMoon8 = rMoon4 * rMoon4;
-                    float rMoon16 = rMoon8 * rMoon8;
-                    float moonHaloRefl = (rMoon8 * 0.20 + (rMoon16 * rMoon16 * rMoon16) * 0.48) * moonVis;
-                    skyReflF += float3(0.38, 0.56, 0.90) * moonHaloRefl;
+                    half rMoonCos = saturate(dot(reflDir, moonDir));
+                    half rMoon2 = rMoonCos * rMoonCos;
+                    half rMoon4 = rMoon2 * rMoon2;
+                    half rMoon8 = rMoon4 * rMoon4;
+                    half rMoon16 = rMoon8 * rMoon8;
+                    half moonHaloRefl = (rMoon8 * 0.20h + (rMoon16 * rMoon16 * rMoon16) * 0.48h) * moonVis;
+                    skyReflF += half3(0.38h, 0.56h, 0.90h) * moonHaloRefl;
                 }
 
-                half3 skyRefl = (half3)(skyReflF * _ReflectionStrength);
+                half3 skyRefl = skyReflF * (half)_ReflectionStrength;
 
                 // Physical Schlick Fresnel (F0 = 0.02 for water, fast algebraic 5th power)
                 half ndv = saturate(dot(normalWS, viewDir));
@@ -271,36 +283,49 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 half fresnel = 0.02h + 0.98h * (om2 * om2 * om);
                 half3 col = lerp(waterBody, skyRefl, saturate(fresnel * 0.90h + 0.05h));
 
-                // Dedicated Sun & Moon crisp wavelet glitter paths with Geometric Specular Anti-Aliasing
-                // (prevents grazing-angle specular fireflies / shimmering pixels across ocean waves in VR!)
-                float3 nDdx = ddx((float3)normalWS);
-                float3 nDdy = ddy((float3)normalWS);
-                float normalVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 12.0);
-                float specRoughAA = saturate(normalVar + smoothstep(25.0, 140.0, camDist) * 0.45);
+                // Dedicated Sun & Moon wavelet glitter paths (fast algebraic powers on Mobile, zero pow/ddx stalls!)
                 half horizonMask = (half)(1.0 - smoothstep(105.0, 195.0, camDist));
-                if (sunVis > 0.001)
+                #if defined(SHADER_API_MOBILE)
+                    half specRoughAA = (half)(smoothstep(25.0, 140.0, camDist) * 0.55);
+                #else
+                    float3 nDdx = ddx((float3)normalWS);
+                    float3 nDdy = ddy((float3)normalWS);
+                    float normalVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 12.0);
+                    half specRoughAA = (half)saturate(normalVar + smoothstep(25.0, 140.0, camDist) * 0.45);
+                #endif
+
+                if (sunVis > 0.001h)
                 {
-                    float3 sunHalf = normalize(sunDirF + (float3)viewDir);
-                    float ndhSun = saturate(dot((float3)normalWS, sunHalf));
-                    float tightExp = lerp(240.0, 22.0, specRoughAA);
-                    float tightGain = lerp(2.1, 0.42, specRoughAA);
-                    float tightSun = pow(ndhSun, tightExp) * tightGain;
-                    float broadSun = pow(ndhSun, lerp(42.0, 14.0, specRoughAA)) * 0.38;
-                    float sunsetSheen = pow(ndhSun, 14.0) * (0.16 * sunsetBell);
-                    float sunStrength = sunVis * lerp(0.85, 1.35, sunsetBell);
-                    col += (half3)(_SunGlowColor.rgb * (tightSun + broadSun + sunsetSheen) * sunStrength) * horizonMask;
+                    half3 sunHalf = normalize(sunDir + viewDir);
+                    half ndh = saturate(dot(normalWS, sunHalf));
+                    half h2 = ndh * ndh;
+                    half h4 = h2 * h2;
+                    half h8 = h4 * h4;
+                    half h16 = h8 * h8;
+                    half h32 = h16 * h16;
+                    half h64 = h32 * h32;
+                    half h128 = h64 * h64;
+                    half tightSun = lerp(h128 * h64, h32, specRoughAA) * lerp(2.1h, 0.42h, specRoughAA);
+                    half broadSun = lerp(h32, h16, specRoughAA) * 0.38h;
+                    half sunsetSheen = h16 * (0.16h * sunsetBell);
+                    col += (half3)_SunGlowColor.rgb * ((tightSun + broadSun + sunsetSheen) * IN.sunReflStr.w * horizonMask);
                 }
 
-                if (moonVis > 0.001)
+                if (moonVis > 0.001h)
                 {
-                    float3 moonHalf = normalize(moonDirF + (float3)viewDir);
-                    float ndhMoon = saturate(dot((float3)normalWS, moonHalf));
-                    float tightExp = lerp(200.0, 20.0, specRoughAA);
-                    float tightGain = lerp(1.9, 0.40, specRoughAA);
-                    float tightMoon = pow(ndhMoon, tightExp) * tightGain;
-                    float broadMoon = pow(ndhMoon, lerp(32.0, 12.0, specRoughAA)) * 0.44;
-                    float moonSheen = pow(ndhMoon, 10.0) * 0.14;
-                    col += (half3)(_MoonGlowColor.rgb * (tightMoon + broadMoon + moonSheen) * moonVis) * horizonMask;
+                    half3 moonHalf = normalize(moonDir + viewDir);
+                    half ndh = saturate(dot(normalWS, moonHalf));
+                    half h2 = ndh * ndh;
+                    half h4 = h2 * h2;
+                    half h8 = h4 * h4;
+                    half h16 = h8 * h8;
+                    half h32 = h16 * h16;
+                    half h64 = h32 * h32;
+                    half h128 = h64 * h64;
+                    half tightMoon = lerp(h128 * h32, h16, specRoughAA) * lerp(1.9h, 0.40h, specRoughAA);
+                    half broadMoon = lerp(h32, h8, specRoughAA) * 0.44h;
+                    half moonSheen = h8 * 0.14h;
+                    col += (half3)_MoonGlowColor.rgb * ((tightMoon + broadMoon + moonSheen) * moonVis * horizonMask);
                 }
 
                 // Real-time cinema screen shimmering light reflection across coastal ocean waves (front-side only!)
@@ -308,7 +333,6 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 if (_CinemaScreenLightColor.w > 0.5)
                 {
                     float3 fromScreen = posWS - _CinemaScreenLightPos.xyz;
-                    // Strict front-plane cutoff: zero screen light emitted behind the back of the screen!
                     float frontDist = dot(fromScreen, _CinemaScreenLightForward.xyz);
                     if (frontDist > 0.0 || _CinemaScreenLightForward.w < 0.5)
                     {
@@ -318,10 +342,9 @@ Shader "Quest2DTo3D/BeachOceanWater"
                         half atten = (half)saturate(1.0 - screenDist / maxRange);
                         atten = atten * atten;
 
-                        // Smooth cosine-hemisphere cutoff line aligned with the screen plane
-                        half3 sDir = (half3)(toScreen / screenDist);
+                        half3 sDir = (half3)(toScreen * rcp(screenDist));
                         half frontMask = _CinemaScreenLightForward.w > 0.5
-                            ? (half)(smoothstep(0.0, 0.75, frontDist) * smoothstep(0.05, 0.38, dot(fromScreen / screenDist, _CinemaScreenLightForward.xyz)))
+                            ? (half)(smoothstep(0.0, 0.75, frontDist) * smoothstep(0.05, 0.38, dot(fromScreen * rcp(screenDist), _CinemaScreenLightForward.xyz)))
                             : 1.0h;
                         atten *= frontMask;
 
@@ -329,9 +352,12 @@ Shader "Quest2DTo3D/BeachOceanWater"
                         {
                             half3 sHalf = normalize(sDir + viewDir);
                             half sNdh = saturate(dot(normalWS, sHalf));
-                            half sTightExp = (half)lerp(56.0, 14.0, specRoughAA);
-                            half sTightGain = (half)lerp(0.95, 0.34, specRoughAA);
-                            half sSpec = pow(sNdh, sTightExp) * sTightGain + pow(sNdh, 12.0h) * 0.24h;
+                            half s2 = sNdh * sNdh;
+                            half s4 = s2 * s2;
+                            half s8 = s4 * s4;
+                            half s16 = s8 * s8;
+                            half s32 = s16 * s16;
+                            half sSpec = lerp(s32 * s16, s16, specRoughAA) * lerp(0.95h, 0.34h, specRoughAA) + s8 * s4 * 0.24h;
                             half sDiff = saturate(dot(normalWS, sDir)) * 0.16h;
                             col += (half3)_CinemaScreenLightColor.rgb * (sSpec + sDiff) * atten;
                         }
@@ -360,7 +386,7 @@ Shader "Quest2DTo3D/BeachOceanWater"
                     Light mainLight = GetMainLight();
                     half3 shCol = (half3)SampleSH((float3)normalWS);
                     half3 rawFoamLit = (half3)_FoamColor.rgb * lerp(shCol * 0.78h, (half3)mainLight.color * 0.74h + shCol * 0.34h, saturate(dot(normalWS, activeCelestialDir) * 0.5h + 0.55h));
-                    half3 foamLit = rawFoamLit / (1.0h + rawFoamLit * 0.38h);
+                    half3 foamLit = rawFoamLit * rcp(1.0h + rawFoamLit * 0.38h);
                     col = lerp(col, foamLit, foamMask * 0.72h);
                 }
 
