@@ -86,7 +86,7 @@ namespace Quest2DTo3D
         private const float DockVerticalOffset = -0.30f;
         private const float DockPitchTiltDegrees = 14f;
         private const float DockCanvasScale = 0.00092f;
-        private const float DockWidth = 780f;
+        private const float DockWidth = 890f;
         private const float DockCompactHeight = 82f;
         private const float DockExpandedHeight = 132f;
 
@@ -129,6 +129,9 @@ namespace Quest2DTo3D
         private Button _browserBtn;
         private Image _browserBtnBg;
         private TMP_Text _browserBtnLabel;
+        private Button _theaterBtn;
+        private Image _theaterBtnBg;
+        private TMP_Text _theaterBtnLabel;
         private Button _rewindBtn;
         private Button _playPauseBtn;
         private Image _playPauseIconImg;
@@ -213,6 +216,11 @@ namespace Quest2DTo3D
         private TMP_Text _uiTimeLabel;
         private Button _uiSpatialSoundBtn;
         private TMP_Text _uiSpatialSoundLabel;
+        private Button _uiTheaterWallBtn;
+        private Image _uiTheaterWallBg;
+        private TMP_Text _uiTheaterWallLabel;
+        private LoungeChairController _loungeChair;
+        private bool _hasAutoMovedHudForCurrentSnapSide;
 
         // Development Debug Telemetry Panel
         private GameObject _devDebugPanel;
@@ -338,6 +346,7 @@ namespace Quest2DTo3D
             {
                 playerController.OnRecenterRequested += HandleRecenter;
                 playerController.OnScreenScaleChanged += HandleScreenScaleChanged;
+                playerController.OnScreenWallSnapChanged += HandleScreenWallSnapChanged;
                 playerController.OnMediaLibraryUpdated += HandleMediaLibraryUpdated;
                 playerController.OnPlaybackStateChanged += HandlePlaybackStateChanged;
                 playerController.OnBrowserModeChanged += HandleBrowserModeChanged;
@@ -346,6 +355,11 @@ namespace Quest2DTo3D
                 beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
             if (beachEnvironment != null)
                 beachEnvironment.OnSunAnglesChanged += HandleSunAnglesChanged;
+
+            if (_loungeChair == null)
+                _loungeChair = LoungeChairController.EnsureOnLoungeChair();
+            if (_loungeChair != null)
+                _loungeChair.OnChairTurned += HandleChairTurned;
         }
 
         private void OnDisable()
@@ -354,12 +368,23 @@ namespace Quest2DTo3D
             {
                 playerController.OnRecenterRequested -= HandleRecenter;
                 playerController.OnScreenScaleChanged -= HandleScreenScaleChanged;
+                playerController.OnScreenWallSnapChanged -= HandleScreenWallSnapChanged;
                 playerController.OnMediaLibraryUpdated -= HandleMediaLibraryUpdated;
                 playerController.OnPlaybackStateChanged -= HandlePlaybackStateChanged;
                 playerController.OnBrowserModeChanged -= HandleBrowserModeChanged;
             }
             if (beachEnvironment != null)
                 beachEnvironment.OnSunAnglesChanged -= HandleSunAnglesChanged;
+            if (_loungeChair != null)
+                _loungeChair.OnChairTurned -= HandleChairTurned;
+        }
+
+        private void HandleChairTurned(bool facingTheaterWall, Vector3 chairForwardXZ)
+        {
+            _hasAutoMovedHudForCurrentSnapSide = facingTheaterWall;
+            Camera cam = Camera.main;
+            if (cam != null)
+                MoveHudToFacingDirection(cam.transform, chairForwardXZ);
         }
 
         private void HandleSunAnglesChanged(float elevDeg, float azimDeg)
@@ -488,11 +513,24 @@ namespace Quest2DTo3D
         private void HandleRecenter(Transform head)
         {
             if (head == null) return;
-            WakeHud();
-
             Vector3 flatFwd = Vector3.ProjectOnPlane(head.forward, Vector3.up);
             if (flatFwd.sqrMagnitude < 0.001f)
                 flatFwd = Vector3.ProjectOnPlane(head.up, Vector3.up);
+            if (flatFwd.sqrMagnitude < 0.001f)
+                flatFwd = Vector3.forward;
+            MoveHudToFacingDirection(head, flatFwd);
+        }
+
+        /// <summary>
+        /// Places the Cinema HUD (and Browser HUD if active) in front of the user along facingDirection
+        /// and resolves UI collisions so the panel never clips into scene geometry or the screen.
+        /// </summary>
+        public void MoveHudToFacingDirection(Transform head, Vector3 facingDirection)
+        {
+            if (head == null) return;
+            WakeHud();
+
+            Vector3 flatFwd = Vector3.ProjectOnPlane(facingDirection, Vector3.up);
             if (flatFwd.sqrMagnitude < 0.001f)
                 flatFwd = Vector3.forward;
             flatFwd.Normalize();
@@ -500,6 +538,107 @@ namespace Quest2DTo3D
             Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
             transform.position = head.position + flatFwd * DockDefaultDistance + Vector3.up * DockVerticalOffset;
             transform.rotation = yawRot * Quaternion.Euler(DockPitchTiltDegrees, 0f, 0f);
+            _movablePanel?.ResolveCollisions(head);
+
+            if (_browserHud == null)
+                _browserHud = FindAnyObjectByType<BrowserHudController>();
+            _browserHud?.PositionPanelsInDirection(head, flatFwd, includeKeyboard: true);
+        }
+
+        private void HandleScreenWallSnapChanged(bool isSnapped, bool triggeredManually)
+        {
+            if (isSnapped && triggeredManually)
+            {
+                // Only move the UI to the theater-facing side on manual snap if it isn't already on that side
+                // (avoids resetting the user's HUD position on repeated snaps within the same 180-degree turn).
+                Camera cam = Camera.main;
+                if (cam != null && playerController != null && !_hasAutoMovedHudForCurrentSnapSide)
+                {
+                    Vector3 theaterFacingDir = Vector3.ProjectOnPlane(-playerController.SnappedWallNormal, Vector3.up);
+                    Vector3 hudOffsetXZ = Vector3.ProjectOnPlane(transform.position - cam.transform.position, Vector3.up);
+                    bool hudAlreadyOnTheaterSide = theaterFacingDir.sqrMagnitude > 0.001f &&
+                                                   hudOffsetXZ.sqrMagnitude > 0.001f &&
+                                                   Vector3.Dot(hudOffsetXZ.normalized, theaterFacingDir.normalized) > 0.25f;
+
+                    if (!hudAlreadyOnTheaterSide)
+                        MoveHudToFacingDirection(cam.transform, theaterFacingDir);
+
+                    _hasAutoMovedHudForCurrentSnapSide = true;
+                }
+            }
+
+            SyncSettingsSlidersFromController();
+            RefreshAllUiState();
+        }
+
+        private void OnTheaterWallClicked()
+        {
+            if (playerController == null)
+                return;
+
+            Camera cam = Camera.main;
+            Transform head = cam != null ? cam.transform : null;
+
+            if (_loungeChair == null)
+                _loungeChair = LoungeChairController.EnsureOnLoungeChair();
+
+            if (!playerController.IsScreenWallSnapped)
+            {
+                // Snap screen to theater wall, turn user (XR Origin) 180 deg, turn lounge chair 180 deg, and move UI to theater side
+                if (playerController.SnapScreenToTheaterWall())
+                {
+                    Vector3 theaterFacingDir = -playerController.SnappedWallNormal;
+                    TurnUserToFaceDirection(head, theaterFacingDir);
+                    _loungeChair?.SetFacingTheaterWall(true, immediate: false, triggeredByButton: true);
+                    if (head != null)
+                        MoveHudToFacingDirection(head, theaterFacingDir);
+                }
+            }
+            else
+            {
+                // Exit theater wall: turn user (XR Origin) 180 deg back to front, turn lounge chair back, unsnap screen, and move UI back
+                Vector3 frontFacingDir = playerController.SnappedWallNormal;
+                if (frontFacingDir.sqrMagnitude < 0.001f)
+                    frontFacingDir = Vector3.forward;
+
+                TurnUserToFaceDirection(head, frontFacingDir);
+                _loungeChair?.SetFacingTheaterWall(false, immediate: false, triggeredByButton: true);
+                playerController.UnsnapScreenFromTheaterWall(frontFacingDir);
+                if (head != null)
+                    MoveHudToFacingDirection(head, frontFacingDir);
+            }
+
+            SyncSettingsSlidersFromController();
+            RefreshAllUiState();
+        }
+
+        private static void TurnUserToFaceDirection(Transform head, Vector3 targetFacingDir)
+        {
+            if (head == null)
+                return;
+
+            Transform xrOrigin = head.root;
+            if (xrOrigin == null)
+                return;
+
+            Vector3 targetXZ = Vector3.ProjectOnPlane(targetFacingDir, Vector3.up);
+            if (targetXZ.sqrMagnitude < 0.001f)
+                return;
+            targetXZ.Normalize();
+
+            Vector3 headFwdXZ = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+            if (headFwdXZ.sqrMagnitude < 0.001f)
+                headFwdXZ = Vector3.ProjectOnPlane(xrOrigin.forward, Vector3.up);
+            if (headFwdXZ.sqrMagnitude < 0.001f)
+                headFwdXZ = Vector3.forward;
+            headFwdXZ.Normalize();
+
+            float deltaYaw = Vector3.SignedAngle(headFwdXZ, targetXZ, Vector3.up);
+            if (Mathf.Abs(deltaYaw) > 0.5f)
+            {
+                // Snap-turn XR Origin around the user's exact world head position (zero lateral shift, VR-comfortable)
+                xrOrigin.RotateAround(head.position, Vector3.up, deltaYaw);
+            }
         }
 
         private void HandleScreenScaleChanged(float newScale)
@@ -621,54 +760,60 @@ namespace Quest2DTo3D
             _transportRowRt.anchoredPosition = Vector2.zero;
             _transportRowRt.sizeDelta = new Vector2(DockWidth - 36f, 58f);
 
-            // Left cluster: Shell Menu button (≡) + Web Browser pill
+            // Left cluster: Shell Menu button (≡) + Web Browser pill + Theater Wall snap/turn pill
             _shellToggleBtn = CreateCircleButton("ShellMenuBtn", _transportRowRt, "≡", 24f,
-                new Vector2(-334f, 0f), 44f, VisionOsGlassStyle.SurfaceContainerHighBg,
+                new Vector2(-388f, 0f), 44f, VisionOsGlassStyle.SurfaceContainerHighBg,
                 VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _shellToggleBg, out _shellToggleLabel);
             _shellToggleBtn.onClick.AddListener(ToggleSpatialShell);
 
             _browserBtn = CreateStyledPillButton("BrowserBtn", _transportRowRt, "Web",
-                new Vector2(-260f, 0f), new Vector2(82f, 38f), 15.5f,
+                new Vector2(-316f, 0f), new Vector2(76f, 38f), 15.5f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceVariantText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _browserBtnBg, out _browserBtnLabel);
             _browserBtn.onClick.AddListener(OnBrowserClicked);
 
+            _theaterBtn = CreateStyledPillButton("TheaterWallDockBtn", _transportRowRt, "Theater",
+                new Vector2(-224f, 0f), new Vector2(92f, 38f), 14.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceVariantText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _theaterBtnBg, out _theaterBtnLabel);
+            _theaterBtn.onClick.AddListener(OnTheaterWallClicked);
+
             // Subtle divider
-            CreateDivider("LeftDivider", _transportRowRt, new Vector2(-202f, 0f), new Vector2(1.5f, 28f));
+            CreateDivider("LeftDivider", _transportRowRt, new Vector2(-164f, 0f), new Vector2(1.5f, 28f));
 
             // Center transport cluster: Rewind -15s, Hero Play/Pause (Champagne Gold Ring!), Forward +15s, Stop
             _rewindBtn = CreateStyledPillButton("Rewind15Btn", _transportRowRt, "« 15",
-                new Vector2(-146f, 0f), new Vector2(68f, 38f), 15f,
+                new Vector2(-112f, 0f), new Vector2(68f, 38f), 15f,
                 VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.15f, out _, out _);
             _rewindBtn.onClick.AddListener(() => SkipLocalMediaSeconds(-15.0));
 
             // Stitch COMPONENT: button-icon (Hero Play/Pause with Champagne Gold #DFC390 border & Cyan #8AEBFF icon)
             _playPauseBtn = CreateCircleButton("HeroPlayPauseBtn", _transportRowRt, "", 20f,
-                new Vector2(-68f, 0f), 54f, VisionOsGlassStyle.SurfaceContainerHighBg,
+                new Vector2(-34f, 0f), 54f, VisionOsGlassStyle.SurfaceContainerHighBg,
                 VisionOsGlassStyle.SecondaryGold, 2.4f, out _, out _,
                 rimIntensity: 0.96f, textColor: VisionOsGlassStyle.PrimaryCyan);
             _playPauseIconImg = CreatePlayIconImage("HeroPlayIcon", _playPauseBtn.transform, 24f, VisionOsGlassStyle.PrimaryCyan);
             _playPauseBtn.onClick.AddListener(OnPlayPauseClicked);
 
             _forwardBtn = CreateStyledPillButton("Forward15Btn", _transportRowRt, "15 »",
-                new Vector2(10f, 0f), new Vector2(68f, 38f), 15f,
+                new Vector2(44f, 0f), new Vector2(68f, 38f), 15f,
                 VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.15f, out _, out _);
             _forwardBtn.onClick.AddListener(() => SkipLocalMediaSeconds(15.0));
 
             _stopBtn = CreateCircleButton("StopBtn", _transportRowRt, "■", 16f,
-                new Vector2(74f, 0f), 38f, VisionOsGlassStyle.SurfaceContainerBg,
+                new Vector2(108f, 0f), 38f, VisionOsGlassStyle.SurfaceContainerBg,
                 VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             _stopBtn.onClick.AddListener(OnStopClicked);
 
             // Right vertical divider
-            CreateDivider("RightDivider", _transportRowRt, new Vector2(114f, 0f), new Vector2(1.5f, 28f));
+            CreateDivider("RightDivider", _transportRowRt, new Vector2(148f, 0f), new Vector2(1.5f, 28f));
 
             // Stitch COMPONENT: toggle-label ("VR 3D mode" + cyan pill switch)
             _dock3DSwitch = CreateToggleSwitch("Vr3DModeToggle", _transportRowRt, "VR 3D mode",
-                new Vector2(238f, 0f), 54f, 28f, labelWidth: 122f, onClicked: OnToggle3DClicked);
+                new Vector2(274f, 0f), 54f, 28f, labelWidth: 122f, onClicked: OnToggle3DClicked);
         }
 
         private void BuildLocalMediaSeekerRow()
@@ -1474,8 +1619,14 @@ namespace Quest2DTo3D
                 new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceVariantText);
 
+            _uiTheaterWallBtn = CreateStyledPillButton("SettingsTheaterWallBtn", _settingsTabRoot.transform, "Theater Wall",
+                new Vector2(146f, 244f), new Vector2(126f, 36f), 14f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _uiTheaterWallBg, out _uiTheaterWallLabel);
+            _uiTheaterWallBtn.onClick.AddListener(OnTheaterWallClicked);
+
             var recenterTopBtn = CreateStyledPillButton("SettingsRecenterTopBtn", _settingsTabRoot.transform, "Recenter",
-                new Vector2(276f, 244f), new Vector2(118f, 36f), 14.5f,
+                new Vector2(278f, 244f), new Vector2(114f, 36f), 14.5f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
             recenterTopBtn.onClick.AddListener(() =>
@@ -1668,6 +1819,9 @@ namespace Quest2DTo3D
 
             if (_spatialShellPanel != null)
                 _spatialShellPanel.SetActive(open);
+
+            if (open && Camera.main != null)
+                _movablePanel?.ResolveCollisions(Camera.main.transform);
 
             RefreshAllUiState();
             OnDrawerOpenChanged?.Invoke(IsAnyDrawerOpen);
@@ -2157,14 +2311,19 @@ namespace Quest2DTo3D
 
         private void RefreshRailCinemaBadge()
         {
+            bool wallSnapped = playerController != null && playerController.IsScreenWallSnapped;
             float curve = playerController != null ? playerController.ScreenCurvature : 0f;
             bool isFlat = curve <= 0.01f;
-            string arcText = isFlat ? "Flat Cinema" : $"{Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}° Curved";
+            string arcText = wallSnapped
+                ? "Theater Wall"
+                : (isFlat ? "Flat Cinema" : $"{Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}° Curved");
 
             if (_railCinemaModeLabel != null)
                 _railCinemaModeLabel.text = arcText;
             if (_homeScreenArcLabel != null)
-                _homeScreenArcLabel.text = isFlat ? "Screen Arc: Flat" : $"Screen Arc: {Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}°";
+                _homeScreenArcLabel.text = wallSnapped
+                    ? "Screen: Theater Wall"
+                    : (isFlat ? "Screen Arc: Flat" : $"Screen Arc: {Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}°");
         }
 
         private void RefreshDockState()
@@ -2208,13 +2367,28 @@ namespace Quest2DTo3D
             {
                 _browserBtnBg.color = inBrowser ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
                 _browserBtnBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                    _glassShader, 82f, 38f, 19f, 1.25f, inBrowser ? 0.85f : 0.45f,
+                    _glassShader, 76f, 38f, 19f, 1.25f, inBrowser ? 0.85f : 0.45f,
                     rimColor: inBrowser ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
             }
             if (_browserBtnLabel != null)
             {
                 _browserBtnLabel.text = inBrowser ? "Web •" : "Web";
                 _browserBtnLabel.color = inBrowser ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+            }
+
+            // Theater Wall toggle button
+            bool wallSnapped = playerController.IsScreenWallSnapped;
+            if (_theaterBtnBg != null)
+            {
+                _theaterBtnBg.color = wallSnapped ? VisionOsGlassStyle.SecondaryContainerGold : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _theaterBtnBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 92f, 38f, 19f, 1.25f, wallSnapped ? 0.88f : 0.45f,
+                    rimColor: wallSnapped ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OutlineVariantColor);
+            }
+            if (_theaterBtnLabel != null)
+            {
+                _theaterBtnLabel.text = wallSnapped ? "Theater •" : "Theater";
+                _theaterBtnLabel.color = wallSnapped ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OnSurfaceVariantText;
             }
 
             // Hero Play/Pause icon
@@ -2326,7 +2500,10 @@ namespace Quest2DTo3D
                 seg.Label.color = sel ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
             }
 
-            UpdateToggleSwitchVisual(_convCurvedSwitch, !playerController.IsScreenFlat);
+            bool wallSnappedConv = playerController.IsScreenWallSnapped;
+            if (_convCurvedSwitch != null && _convCurvedSwitch.Button != null)
+                _convCurvedSwitch.Button.interactable = !wallSnappedConv;
+            UpdateToggleSwitchVisual(_convCurvedSwitch, !wallSnappedConv && !playerController.IsScreenFlat);
             UpdateToggleSwitchVisual(_convAutoDepthSwitch, playerController.AutoDepthStrengthEnabled);
             UpdateToggleSwitchVisual(_convAutoConvSwitch, playerController.AutoConvergenceEnabled);
 
@@ -2338,14 +2515,49 @@ namespace Quest2DTo3D
 
         private void RefreshSettingsTabState()
         {
+            bool wallSnapped = playerController != null && playerController.IsScreenWallSnapped;
             float curve = playerController != null ? playerController.ScreenCurvature : 0f;
-            bool isFlat = curve <= 0.01f;
+            bool isFlat = wallSnapped || curve <= 0.01f;
+
+            // Lock resize & curve controls while snapped to the theater wall
+            if (_uiSizeSlider != null)
+                _uiSizeSlider.interactable = !wallSnapped;
+            if (_uiSizeVal != null && wallSnapped)
+                _uiSizeVal.text = "Wall";
+
+            if (_uiDistSlider != null)
+                _uiDistSlider.interactable = !wallSnapped;
+            if (_uiDistVal != null && wallSnapped)
+                _uiDistVal.text = "Wall";
+
+            if (_uiCurveSlider != null)
+            {
+                _uiCurveSlider.interactable = !wallSnapped;
+                if (wallSnapped)
+                    _uiCurveSlider.SetValueWithoutNotify(0f);
+            }
             if (_uiCurveVal != null)
-                _uiCurveVal.text = isFlat ? "Flat" : $"{Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}°";
+                _uiCurveVal.text = wallSnapped ? "Wall Flat" : (isFlat ? "Flat" : $"{Mathf.RoundToInt(Mathf.Lerp(40f, 140f, curve))}°");
+
+            if (_uiFlatCurvedBtn != null)
+                _uiFlatCurvedBtn.interactable = !wallSnapped;
             if (_uiFlatCurvedLabel != null)
-                _uiFlatCurvedLabel.text = isFlat ? "Flat Screen" : "Curved Screen";
+                _uiFlatCurvedLabel.text = wallSnapped ? "Wall Flat" : (isFlat ? "Flat Screen" : "Curved Screen");
             if (_uiFlatCurvedBtn != null && _uiFlatCurvedBtn.targetGraphic != null)
                 _uiFlatCurvedBtn.targetGraphic.color = isFlat ? VisionOsGlassStyle.SurfaceContainerHighBg : VisionOsGlassStyle.PrimaryTintBg;
+
+            if (_uiTheaterWallBg != null)
+            {
+                _uiTheaterWallBg.color = wallSnapped ? VisionOsGlassStyle.SecondaryContainerGold : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _uiTheaterWallBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 126f, 36f, 18f, 1.25f, wallSnapped ? 0.88f : 0.45f,
+                    rimColor: wallSnapped ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OutlineVariantColor);
+            }
+            if (_uiTheaterWallLabel != null)
+            {
+                _uiTheaterWallLabel.text = wallSnapped ? "Exit Wall" : "Theater Wall";
+                _uiTheaterWallLabel.color = wallSnapped ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OnSurfaceText;
+            }
 
             if (beachEnvironment == null)
                 beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
@@ -2353,7 +2565,7 @@ namespace Quest2DTo3D
             {
                 bool isBeach = beachEnvironment.IsBeachActive;
                 if (_uiEnvLabel != null)
-                    _uiEnvLabel.text = isBeach ? "Beach" : "Dark Theater";
+                    _uiEnvLabel.text = isBeach ? "Beach" : "Cinema Lounge";
                 if (_uiEnvBtn != null && _uiEnvBtn.targetGraphic != null)
                     _uiEnvBtn.targetGraphic.color = isBeach ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
 

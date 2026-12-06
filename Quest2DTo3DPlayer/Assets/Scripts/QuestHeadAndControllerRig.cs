@@ -772,6 +772,11 @@ namespace Quest2DTo3D
                 else if (stillHolding)
                 {
                     hand.GrabbedScreen.UpdateGrab(handRay, headCameraTransform, thumbstick, Time.unscaledDeltaTime);
+                    if (!hand.GrabbedScreen.IsBeingMoved)
+                    {
+                        ReleaseGrabbedScreen(hand);
+                        return;
+                    }
                     Vector3 screenCenter = hand.GrabbedScreen.GetScreenCenterWorld();
                     float distToScreen = Vector3.Distance(origin, screenCenter);
                     Vector3 grabEnd = origin + dir * Mathf.Clamp(distToScreen, 1.0f, rayLength);
@@ -910,14 +915,16 @@ namespace Quest2DTo3D
                             }
                             else if (slider != null || button != null)
                             {
-                                hitInteractable = true;
+                                bool sliderActive = slider != null && slider.interactable;
+                                bool buttonActive = button != null && button.interactable;
+                                hitInteractable = sliderActive || buttonActive;
                                 if (!hudWasHiddenBeforeHover)
                                 {
-                                    if (slider != null && triggerJustPressed)
+                                    if (sliderActive && triggerJustPressed)
                                         hand.ActiveSlider = slider;
 
-                                    SetHoveredButton(hand, button);
-                                    if (button != null && triggerJustPressed)
+                                    SetHoveredButton(hand, buttonActive ? button : null);
+                                    if (buttonActive && triggerJustPressed)
                                         button.onClick?.Invoke();
                                 }
                             }
@@ -1235,6 +1242,11 @@ namespace Quest2DTo3D
                 if (held)
                 {
                     _editorActiveScreenMoveBar.Screen.UpdateGrab(ray, head, new Vector2(0f, scroll.y * 0.08f), Time.unscaledDeltaTime);
+                    if (!_editorActiveScreenMoveBar.Screen.IsBeingMoved)
+                    {
+                        _editorActiveScreenMoveBar.SetDragging(false);
+                        _editorActiveScreenMoveBar = null;
+                    }
                     return;
                 }
                 else
@@ -1336,9 +1348,9 @@ namespace Quest2DTo3D
                 var button = hit.collider.GetComponentInParent<Button>();
                 if (slider != null || button != null)
                 {
-                    if (slider != null && leftPressed)
+                    if (slider != null && slider.interactable && leftPressed)
                         _editorActiveSlider = slider;
-                    if (button != null && leftPressed)
+                    if (button != null && button.interactable && leftPressed)
                         button.onClick?.Invoke();
                 }
                 else if (movableHud != null && leftPressed)

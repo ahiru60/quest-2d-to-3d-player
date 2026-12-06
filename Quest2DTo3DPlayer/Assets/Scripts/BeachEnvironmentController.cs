@@ -1,7 +1,9 @@
 using System;
+using System.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
+using UnityEngine.SceneManagement;
 
 namespace Quest2DTo3D
 {
@@ -28,6 +30,15 @@ namespace Quest2DTo3D
         [SerializeField] private bool startInBeachEnvironment = true;
         [SerializeField] private BeachTimeOfDay initialTimeOfDay = BeachTimeOfDay.Day;
 
+        [Header("Additive Environment Scenes")]
+        [SerializeField] private bool useAdditiveEnvironmentScenes = true;
+        [SerializeField] private string beachSceneName = "BeachEnvironment";
+        [SerializeField] private string cinemaLoungeSceneName = "CinemaLounge";
+        [SerializeField, Range(0.05f, 1.5f)] private float sceneFadeOutDuration = 0.28f;
+        [SerializeField, Range(0.0f, 0.5f)] private float sceneFadeHoldDuration = 0.06f;
+        [SerializeField, Range(0.05f, 1.5f)] private float sceneFadeInDuration = 0.34f;
+        [SerializeField] private Shader vrScreenFadeShader;
+
         [Header("Environment Audio & Spatial Sound")]
         [SerializeField, Range(0f, 1f)] private float environmentVolume = 0.35f;
         [SerializeField] private bool spatialSoundEnabled = true;
@@ -35,8 +46,8 @@ namespace Quest2DTo3D
         [Header("Movable Sun & Moving Clouds")]
         [SerializeField, Range(-18f, 75f)] private float sunElevationDegrees = 24f;
         [SerializeField, Range(-180f, 180f)] private float sunAzimuthDegrees = 18f;
-        [SerializeField, Range(0f, 1f)] private float cloudCoverage = 0.48f;
-        [SerializeField, Range(0f, 0.15f)] private float cloudSpeed = 0.022f;
+        [SerializeField, Range(0f, 1f)] private float cloudCoverage = 0.214f;
+        [SerializeField, Range(0f, 0.15f)] private float cloudSpeed = 0.024f;
         [SerializeField, Range(0.2f, 8f)] private float timeTransitionDuration = 2.6f;
 
         [Header("Scene References")]
@@ -71,6 +82,7 @@ namespace Quest2DTo3D
         public event Action<float, float> OnSunAnglesChanged;
         public event Action<float> OnEnvironmentVolumeChanged;
         public event Action<bool> OnSpatialSoundChanged;
+        public event Action<bool> OnBeachActiveChanged;
 
         public bool IsBeachActive => _isBeachActive;
         public BeachTimeOfDay CurrentTimeOfDay => _timeOfDay;
@@ -91,6 +103,13 @@ namespace Quest2DTo3D
         private bool _isBeachActive;
         private BeachTimeOfDay _timeOfDay = BeachTimeOfDay.Day;
         private EnvironmentAudioController _envAudio;
+        private BeachSceneBindings _activeBeachBindings;
+        private CinemaLoungeSceneBindings _activeLoungeBindings;
+        private Coroutine _sceneSwitchCoroutine;
+        private bool _hasCompletedInitialSceneLoad;
+        private bool _beachOptimizedForQuest;
+        private CurvedCinemaScreen _cinemaScreen;
+        private VRScreenFader _screenFader;
         private bool _appPaused;
         private bool _appFocused = true;
         private float _activeCampfireIntensity = 3.6f;
@@ -177,11 +196,15 @@ namespace Quest2DTo3D
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
             {
                 urp.shadowCascadeCount = 1;
-                urp.shadowDistance = 18f;
+                urp.shadowDistance = 12f;
             }
 
             // Cut wasteful real-time shadow casters on Quest (227 -> ~25 hero casters within 18m shadow distance!)
-            OptimizeBeachRenderersForQuest();
+            if (beachRoot != null)
+            {
+                OptimizeBeachRenderersForQuest();
+                _beachOptimizedForQuest = true;
+            }
 #endif
 
             _mpb = new MaterialPropertyBlock();
@@ -249,9 +272,8 @@ namespace Quest2DTo3D
         private void Start()
         {
             // On Meta Quest OpenXR/Vulkan, Awake() runs before the XR session & skybox shaders finish initializing.
-            // Force a clean probe + SH GI refresh in Start() so ocean & sand reflections are never black/stale!
-            if (_isBeachActive)
-                RefreshEnvironmentLightingImmediate();
+            // Force a clean probe + SH GI refresh in Start() so reflections are never black/stale!
+            RefreshEnvironmentLightingImmediate();
         }
 
         private void OnApplicationPause(bool pauseStatus)
@@ -335,9 +357,6 @@ namespace Quest2DTo3D
         {
             UserPreferences.FlushIfDue(Time.unscaledTime);
 
-            if (!_isBeachActive)
-                return;
-
             // Smoothly interpolate sun angles & cloud coverage when transitioning between Time-of-Day presets
             if (_isTransitioningTime)
             {
@@ -379,6 +398,9 @@ namespace Quest2DTo3D
                 _nextEnvRefreshTime = Time.unscaledTime + MinEnvRefreshInterval;
                 RefreshEnvironmentLightingImmediate(timeSliced: true);
             }
+
+            if (!_isBeachActive)
+                return;
 
             // Throttle slow organic campfire/lantern flicker to 30 Hz (saves CPU + RenderThread MPB churn at 72-90 Hz)
             _flickerAccumTime += Time.unscaledDeltaTime;
@@ -495,17 +517,6 @@ namespace Quest2DTo3D
                     break;
             }
 
-            if (!_isBeachActive)
-            {
-                _isTransitioningTime = false;
-                sunElevationDegrees = targetElev;
-                sunAzimuthDegrees = targetAzim;
-                cloudCoverage = targetClouds;
-                SetBeachEnabled(true);
-                OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
-                return;
-            }
-
             if (!immediate && Application.isPlaying && timeTransitionDuration > 0.05f)
             {
                 _transStartElev = sunElevationDegrees;
@@ -583,10 +594,7 @@ namespace Quest2DTo3D
             _timeOfDay = ClassifyTimeOfDayFromSunAngles(sunElevationDegrees, sunAzimuthDegrees);
             _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
 
-            if (_isBeachActive)
-            {
-                ApplyDynamicSunLighting(immediateProbeRefresh: false);
-            }
+            ApplyDynamicSunLighting(immediateProbeRefresh: false);
             OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
         }
 
@@ -601,35 +609,220 @@ namespace Quest2DTo3D
         {
             _isBeachActive = enabled;
 
-            if (beachRoot != null)
-                beachRoot.SetActive(enabled);
-
-            if (darkCinemaFloor != null)
-                darkCinemaFloor.SetActive(!enabled);
-
-            if (sunLight != null)
-                sunLight.gameObject.SetActive(enabled);
-
-            if (enabled)
+            if (useAdditiveEnvironmentScenes && Application.isPlaying &&
+                !string.IsNullOrEmpty(beachSceneName) && !string.IsNullOrEmpty(cinemaLoungeSceneName))
             {
-                ApplyDynamicSunLighting(immediateProbeRefresh: true);
+                if (_sceneSwitchCoroutine != null)
+                    StopCoroutine(_sceneSwitchCoroutine);
+                _sceneSwitchCoroutine = StartCoroutine(SwitchAdditiveEnvironmentSceneRoutine(enabled));
             }
             else
             {
-                RenderSettings.skybox = null;
-                RenderSettings.ambientMode = AmbientMode.Flat;
-                RenderSettings.ambientLight = DarkAmbient;
-                RenderSettings.reflectionIntensity = 0.1f;
-                RenderSettings.fog = false;
-                RenderSettings.sun = null;
+                if (beachRoot != null)
+                    beachRoot.SetActive(enabled);
 
-                if (mainCamera != null)
+                if (darkCinemaFloor != null)
+                    darkCinemaFloor.SetActive(!enabled);
+
+                if (sunLight != null)
+                    sunLight.gameObject.SetActive(enabled);
+
+                if (enabled)
                 {
-                    mainCamera.clearFlags = CameraClearFlags.SolidColor;
-                    mainCamera.backgroundColor = DarkTheaterBg;
+                    ApplyDynamicSunLighting(immediateProbeRefresh: true);
+                }
+                else if (_activeLoungeBindings != null)
+                {
+                    ApplyDynamicSunLighting(immediateProbeRefresh: true);
+                }
+                else
+                {
+                    RenderSettings.skybox = null;
+                    RenderSettings.ambientMode = AmbientMode.Flat;
+                    RenderSettings.ambientLight = DarkAmbient;
+                    RenderSettings.reflectionIntensity = 0.1f;
+                    RenderSettings.fog = false;
+                    RenderSettings.sun = null;
+
+                    if (mainCamera != null)
+                    {
+                        mainCamera.clearFlags = CameraClearFlags.SolidColor;
+                        mainCamera.backgroundColor = DarkTheaterBg;
+                    }
                 }
             }
+
             _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
+            OnBeachActiveChanged?.Invoke(_isBeachActive);
+        }
+
+        private IEnumerator SwitchAdditiveEnvironmentSceneRoutine(bool loadBeach)
+        {
+            string targetSceneName = loadBeach ? beachSceneName : cinemaLoungeSceneName;
+            string otherSceneName = loadBeach ? cinemaLoungeSceneName : beachSceneName;
+
+            bool useFade = _hasCompletedInitialSceneLoad;
+            if (useFade)
+            {
+                if (mainCamera == null)
+                    mainCamera = Camera.main;
+                if (_screenFader == null)
+                    _screenFader = VRScreenFader.GetOrCreate(mainCamera, vrScreenFadeShader);
+                if (_screenFader != null)
+                    yield return _screenFader.FadeOut(sceneFadeOutDuration);
+            }
+
+            Scene targetScene = SceneManager.GetSceneByName(targetSceneName);
+            if (!targetScene.isLoaded)
+            {
+                AsyncOperation loadOp = SceneManager.LoadSceneAsync(targetSceneName, LoadSceneMode.Additive);
+                if (loadOp != null)
+                {
+                    while (!loadOp.isDone)
+                        yield return null;
+                }
+                targetScene = SceneManager.GetSceneByName(targetSceneName);
+            }
+
+            if (targetScene.IsValid() && targetScene.isLoaded)
+            {
+                SceneManager.SetActiveScene(targetScene);
+                BindLoadedEnvironmentScene(targetScene, loadBeach);
+            }
+
+            Scene otherScene = SceneManager.GetSceneByName(otherSceneName);
+            if (otherScene.IsValid() && otherScene.isLoaded)
+            {
+                AsyncOperation unloadOp = SceneManager.UnloadSceneAsync(otherScene);
+                if (unloadOp != null)
+                {
+                    while (!unloadOp.isDone)
+                        yield return null;
+                }
+            }
+
+            if (loadBeach)
+                _activeLoungeBindings = null;
+            else
+                _activeBeachBindings = null;
+
+            ApplyDynamicSunLighting(immediateProbeRefresh: true);
+            _envAudio?.Initialize(
+                campfireLight != null ? campfireLight.transform : null,
+                _isBeachActive,
+                _timeOfDay,
+                environmentVolume,
+                spatialSoundEnabled);
+
+            // Resolve any screen & HUD clipping against the newly loaded scene's colliders while faded to black
+            Physics.SyncTransforms();
+            Transform head = mainCamera != null ? mainCamera.transform : (Camera.main != null ? Camera.main.transform : null);
+            if (_cinemaScreen == null)
+                _cinemaScreen = FindAnyObjectByType<CurvedCinemaScreen>();
+            if (_cinemaScreen != null)
+            {
+                _cinemaScreen.ResolveSceneCollisionAfterTransition(head);
+            }
+            var hudPanels = FindObjectsByType<MovableHudPanel>();
+            for (int i = 0; i < hudPanels.Length; i++)
+            {
+                hudPanels[i]?.ResolveCollisions(head, isSceneTransition: true);
+            }
+
+            _hasCompletedInitialSceneLoad = true;
+
+            if (useFade && _screenFader != null)
+            {
+                if (sceneFadeHoldDuration > 0.005f)
+                    yield return new WaitForSecondsRealtime(sceneFadeHoldDuration);
+                yield return _screenFader.FadeIn(sceneFadeInDuration);
+            }
+
+            _sceneSwitchCoroutine = null;
+        }
+
+        private void BindLoadedEnvironmentScene(Scene scene, bool isBeach)
+        {
+            var roots = scene.GetRootGameObjects();
+            if (isBeach)
+            {
+                _activeBeachBindings = null;
+                for (int i = 0; i < roots.Length; i++)
+                {
+                    var b = roots[i].GetComponentInChildren<BeachSceneBindings>(true);
+                    if (b != null)
+                    {
+                        _activeBeachBindings = b;
+                        break;
+                    }
+                }
+
+                if (_activeBeachBindings != null)
+                {
+                    beachRoot = _activeBeachBindings.beachRoot;
+                    sunLight = _activeBeachBindings.sunLight;
+                    skyboxReflectionProbe = _activeBeachBindings.skyboxReflectionProbe;
+                    postProcessVolume = _activeBeachBindings.postProcessVolume;
+                    campfireLight = _activeBeachBindings.campfireLight;
+                    lanternLights = _activeBeachBindings.lanternLights;
+                    campfireEmberRenderer = _activeBeachBindings.campfireEmberRenderer;
+                    lanternCandleRenderers = _activeBeachBindings.lanternCandleRenderers;
+                    oceanMaterial = _activeBeachBindings.oceanMaterial;
+                    sandMaterial = _activeBeachBindings.sandMaterial;
+                    mountainMaterial = _activeBeachBindings.mountainMaterial;
+                    foliageMaterials = _activeBeachBindings.foliageMaterials;
+
+                    if (beachRoot != null)
+                        beachRoot.SetActive(true);
+                    if (sunLight != null)
+                        sunLight.gameObject.SetActive(true);
+
+                    if (campfireLight != null)
+                    {
+                        _baseCampfireIntensity = campfireLight.intensity;
+                        _activeCampfireIntensity = _baseCampfireIntensity;
+                    }
+
+                    if (lanternLights != null && lanternLights.Length > 0)
+                    {
+                        _baseLanternIntensities = new float[lanternLights.Length];
+                        for (int i = 0; i < lanternLights.Length; i++)
+                            _baseLanternIntensities[i] = lanternLights[i] != null ? lanternLights[i].intensity : 1.9f;
+                    }
+
+                    CaptureAuthoredOceanMaterialDefaults();
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    if (postProcessVolume != null)
+                        postProcessVolume.enabled = false;
+                    if (!_beachOptimizedForQuest && beachRoot != null)
+                    {
+                        OptimizeBeachRenderersForQuest();
+                        _beachOptimizedForQuest = true;
+                    }
+#endif
+                }
+            }
+            else
+            {
+                _activeLoungeBindings = null;
+                for (int i = 0; i < roots.Length; i++)
+                {
+                    var l = roots[i].GetComponentInChildren<CinemaLoungeSceneBindings>(true);
+                    if (l != null)
+                    {
+                        _activeLoungeBindings = l;
+                        break;
+                    }
+                }
+
+                if (_activeLoungeBindings != null)
+                {
+                    if (_activeLoungeBindings.loungeRoot != null)
+                        _activeLoungeBindings.loungeRoot.SetActive(true);
+                    _activeLoungeBindings.InitializeForRuntime();
+                }
+            }
         }
 
         public void ApplyTimeOfDayVisuals(BeachTimeOfDay mode)
@@ -673,13 +866,54 @@ namespace Quest2DTo3D
                 dynamicSkyboxMaterial.SetVector(MoonDirId, new Vector4(moonDir.x, moonDir.y, moonDir.z, 0f));
                 dynamicSkyboxMaterial.SetFloat(CloudCoverageId, cloudCoverage);
                 dynamicSkyboxMaterial.SetFloat(CloudSpeedId, cloudSpeed);
-                float skyExp = Mathf.Lerp(Mathf.Lerp(1.05f, 1.12f, sunsetBell), 0.48f, midnightWeight);
+                float skyExp = Mathf.Lerp(Mathf.Lerp(1.05f, 1.12f, sunsetBell), 0.28f, midnightWeight);
                 dynamicSkyboxMaterial.SetFloat(ExposureId, skyExp);
                 dynamicSkyboxMaterial.SetFloat(StarDensityId, Mathf.Lerp(1.15f, 1.55f, SmoothStep(-8f, -16f, sunElevationDegrees)));
                 dynamicSkyboxMaterial.SetFloat(MilkyWayIntensityId, Mathf.Lerp(0.60f, 0.95f, SmoothStep(-8f, -16f, sunElevationDegrees)));
             }
 
-            // 2. Drive Directional Light (tracks Sun by day/sunset, softly switches to Moon by night)
+            // 2. If CinemaLounge is active, delegate to its distinct architectural lighting profile
+            if (!_isBeachActive)
+            {
+                if (_activeLoungeBindings != null)
+                {
+                    _activeLoungeBindings.ApplyDynamicLighting(
+                        sunDir,
+                        moonDir,
+                        sunElevationDegrees,
+                        dayWeight,
+                        sunsetBell,
+                        nightWeight,
+                        midnightWeight,
+                        activeSky,
+                        mainCamera);
+                }
+                else
+                {
+                    RenderSettings.skybox = activeSky;
+                    RenderSettings.ambientMode = AmbientMode.Skybox;
+                    RenderSettings.ambientIntensity = Mathf.Lerp(0.18f, 0.78f, dayWeight);
+                    RenderSettings.reflectionIntensity = Mathf.Lerp(0.32f, 0.85f, dayWeight);
+                    if (mainCamera != null)
+                    {
+                        mainCamera.clearFlags = activeSky != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor;
+                        mainCamera.backgroundColor = DarkTheaterBg;
+                    }
+                }
+
+                if (immediateProbeRefresh || !Application.isPlaying)
+                {
+                    _envRefreshDirty = false;
+                    RefreshEnvironmentLightingImmediate();
+                }
+                else
+                {
+                    _envRefreshDirty = true;
+                }
+                return;
+            }
+
+            // 2b. Drive Beach Directional Light (tracks Sun by day/sunset, softly switches to Moon by night)
             bool useMoonLight = sunElev < -0.045f;
             Vector3 activeLightDir = useMoonLight ? moonDir : sunDir;
 
@@ -744,6 +978,11 @@ namespace Quest2DTo3D
                 {
                     if (lanternLights[i] == null) continue;
                     lanternLights[i].enabled = enableLanterns;
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    // Never cast 6-face cubemap shadows from point lights on Quest mobile
+                    if (lanternLights[i].shadows != LightShadows.None)
+                        lanternLights[i].shadows = LightShadows.None;
+#endif
                     if (!enableLanterns) continue;
                     float baseInt = (_baseLanternIntensities != null && i < _baseLanternIntensities.Length)
                         ? _baseLanternIntensities[i] : 1.9f;
@@ -841,6 +1080,11 @@ namespace Quest2DTo3D
         {
             QualitySettings.realtimeReflectionProbes = true;
             DynamicGI.UpdateEnvironment();
+            if (!_isBeachActive && _activeLoungeBindings != null)
+            {
+                _activeLoungeBindings.RefreshReflectionProbe(sunElevationDegrees, timeSliced);
+                return;
+            }
             if (skyboxReflectionProbe != null)
             {
                 skyboxReflectionProbe.mode = ReflectionProbeMode.Realtime;
@@ -878,6 +1122,8 @@ namespace Quest2DTo3D
 
             var renderers = beachRoot.GetComponentsInChildren<Renderer>(true);
             int disabledShadows = 0;
+            int thinnedFoliage = 0;
+            int fernCounter = 0;
             for (int i = 0; i < renderers.Length; i++)
             {
                 var r = renderers[i];
@@ -886,14 +1132,30 @@ namespace Quest2DTo3D
                 string n = r.name.ToLowerInvariant();
                 float distFromOrigin = r.bounds.center.magnitude;
 
+                bool isDenseGroundFoliage = n.Contains("fern") || n.Contains("grass");
+                if (isDenseGroundFoliage)
+                {
+                    fernCounter++;
+                    // Thin redundant overlapping alpha-clipped ferns/grass on Quest (cuts ~100+ overdraw draw calls)
+                    if (distFromOrigin > 22f || (fernCounter % 2 == 0))
+                    {
+                        r.enabled = false;
+                        thinnedFoliage++;
+                        continue;
+                    }
+                }
+
+                bool isAnyFoliage =
+                    isDenseGroundFoliage || n.Contains("monstera") || n.Contains("banana") ||
+                    n.Contains("bush") || n.Contains("palm") || n.Contains("tree");
+
                 bool neverCastShadow =
                     n.Contains("ocean") || n.Contains("water") || n.Contains("sand") ||
                     n.Contains("mountain") || n.Contains("cliff") || n.Contains("island") ||
-                    n.Contains("horizon") || n.Contains("fern") || n.Contains("grass") ||
-                    n.Contains("monstera") || n.Contains("banana") || n.Contains("bush") ||
+                    n.Contains("horizon") || isAnyFoliage ||
                     n.Contains("flame") || n.Contains("ember") || n.Contains("glow") ||
                     n.Contains("candle") || n.Contains("pebble") || n.Contains("rock") ||
-                    n.Contains("boulder") || distFromOrigin > 19f;
+                    n.Contains("boulder") || distFromOrigin > 13f;
 
                 if (neverCastShadow && r.shadowCastingMode != ShadowCastingMode.Off)
                 {
@@ -901,15 +1163,15 @@ namespace Quest2DTo3D
                     disabledShadows++;
                 }
 
-                // Distant scenery outside the 18m shadow frustum doesn't need shadow receiving either
-                if (distFromOrigin > 24f && (n.Contains("mountain") || n.Contains("island") || n.Contains("horizon") || n.Contains("ocean")))
+                // Skip real-time shadow receiving on foliage & distant scenery to save per-pixel shadow fetches
+                if (isAnyFoliage || distFromOrigin > 15f || n.Contains("mountain") || n.Contains("island") || n.Contains("horizon") || n.Contains("ocean"))
                 {
                     r.receiveShadows = false;
                 }
             }
 
-            if (disabledShadows > 0)
-                Debug.Log($"[BeachEnvironment] Quest shadow optimization disabled {disabledShadows} non-hero shadow casters.");
+            if (disabledShadows > 0 || thinnedFoliage > 0)
+                Debug.Log($"[BeachEnvironment] Quest optimization: disabled {disabledShadows} shadow casters, thinned {thinnedFoliage} redundant foliage renderers.");
         }
 
         private static float SmoothStep(float edge0, float edge1, float x)

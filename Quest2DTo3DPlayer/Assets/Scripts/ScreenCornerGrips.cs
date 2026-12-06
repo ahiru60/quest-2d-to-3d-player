@@ -37,6 +37,12 @@ namespace Quest2DTo3D
             ApplyVisualState();
         }
 
+        public void SetBaseScale(Vector3 newBaseScale)
+        {
+            _baseScale = newBaseScale;
+            ApplyVisualState();
+        }
+
         public void SetVisibilityAlpha(float alpha)
         {
             float clamped = Mathf.Clamp01(alpha);
@@ -117,6 +123,12 @@ namespace Quest2DTo3D
             _renderer = renderer;
             _baseScale = transform.localScale;
             _mpb = new MaterialPropertyBlock();
+            ApplyVisualState();
+        }
+
+        public void SetBaseScale(Vector3 newBaseScale)
+        {
+            _baseScale = newBaseScale;
             ApplyVisualState();
         }
 
@@ -268,8 +280,18 @@ namespace Quest2DTo3D
 
         private void ApplyVisibilityToHandles(float alpha)
         {
+            bool wallSnapped = _screen != null && _screen.IsWallSnapped;
             for (int i = 0; i < _handles.Length; i++)
-                _handles[i]?.SetVisibilityAlpha(alpha);
+            {
+                if (_handles[i] == null) continue;
+                bool shouldBeActive = !wallSnapped;
+                if (_handles[i].gameObject.activeSelf != shouldBeActive)
+                    _handles[i].gameObject.SetActive(shouldBeActive);
+                if (shouldBeActive)
+                    _handles[i].SetVisibilityAlpha(alpha);
+                else
+                    _handles[i].SetVisibilityAlpha(0f);
+            }
             _moveBarHandle?.SetVisibilityAlpha(alpha);
         }
 
@@ -277,14 +299,26 @@ namespace Quest2DTo3D
         {
             if (_screen == null) _screen = GetComponent<CurvedCinemaScreen>();
             if (_screen != null)
+            {
                 _screen.OnMeshRebuilt += UpdateGripTransforms;
+                _screen.OnWallSnapChanged += HandleWallSnapChanged;
+            }
             UpdateGripTransforms();
         }
 
         private void OnDisable()
         {
             if (_screen != null)
+            {
                 _screen.OnMeshRebuilt -= UpdateGripTransforms;
+                _screen.OnWallSnapChanged -= HandleWallSnapChanged;
+            }
+        }
+
+        private void HandleWallSnapChanged(bool isSnapped, bool triggeredManually)
+        {
+            UpdateGripTransforms();
+            ApplyVisibilityToHandles(_currentVisibilityAlpha);
         }
 
         private void OnDestroy()
@@ -383,12 +417,24 @@ namespace Quest2DTo3D
                 return;
             EnsureGripsCreated();
 
+            bool wallSnapped = _screen.IsWallSnapped;
             float h = _screen.BaseHeight;
             float cornerInset = Mathf.Clamp(_screen.CornerRadius, 0.01f, 0.20f) * h;
 
             for (int i = 0; i < 4; i++)
             {
                 if (_handles[i] == null) continue;
+
+                // Disable and hide all 4 corner resize grips while snapped to the theater wall
+                bool shouldBeActive = !wallSnapped;
+                if (_handles[i].gameObject.activeSelf != shouldBeActive)
+                    _handles[i].gameObject.SetActive(shouldBeActive);
+                if (!shouldBeActive)
+                {
+                    _handles[i].SetHovered(false);
+                    _handles[i].SetDragging(false);
+                    continue;
+                }
 
                 var spec = CornerSpecs[i];
                 _screen.EvaluateSurfacePointLocal(spec.u, spec.v, out Vector3 cornerPos, out Vector3 rightDir, out Vector3 towardViewer);
@@ -410,10 +456,15 @@ namespace Quest2DTo3D
 
             if (_moveBarHandle != null)
             {
+                // Keep the external Move Bar active & ergonomically scaled on huge theater walls so the user can always pull the screen out
+                float barScale = wallSnapped ? Mathf.Clamp(_screen.BaseWidth / 5.34f, 1.0f, 3.0f) : 1.0f;
+                _moveBarHandle.SetBaseScale(Vector3.one * barScale);
+
                 _screen.EvaluateSurfacePointLocal(0.5f, 0f, out Vector3 bottomCenter, out _, out Vector3 towardViewer);
+                float vertOffset = wallSnapped ? Mathf.Max(moveBarVerticalOffset, moveBarVerticalOffset * barScale * 0.65f) : moveBarVerticalOffset;
                 Vector3 barPos = bottomCenter
-                    - Vector3.up * moveBarVerticalOffset
-                    + towardViewer * 0.025f;
+                    - Vector3.up * vertOffset
+                    + towardViewer * (wallSnapped ? 0.06f : 0.025f);
                 Quaternion barRot = Quaternion.LookRotation(-towardViewer, Vector3.up);
                 _moveBarHandle.transform.localPosition = barPos;
                 _moveBarHandle.transform.localRotation = barRot;

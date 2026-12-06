@@ -32,16 +32,20 @@ namespace Quest2DTo3D
         public event Action<float> OnScaleChanged;
         public event Action<float, float> OnScreenLayoutCommitted;
         public event Action OnMeshRebuilt;
+        /// <summary>Fired when snapping to or unsnapping from a scene Theater Wall: (isSnapped, triggeredManually).</summary>
+        public event Action<bool, bool> OnWallSnapChanged;
 
         public bool AllowRepositioning => allowRepositioning;
         public bool IsBeingMoved => _isGrabbed || _isCornerResizing;
-        public float Curvature => curvature;
-        public float CornerRadius => cornerRadius;
+        public bool IsWallSnapped => _isWallSnapped;
+        public Vector3 SnappedWallNormal => _snappedWallNormal;
+        public float Curvature => _isWallSnapped ? 0f : curvature;
+        public float CornerRadius => _isWallSnapped ? 0f : cornerRadius;
         public float AspectRatio => aspectRatio;
         public float BaseRadius => radius;
-        public float BaseWidth => radius * (horizontalArcDegrees * Mathf.Deg2Rad);
-        public float BaseHeight => BaseWidth / Mathf.Max(0.1f, aspectRatio);
-        public bool IsFlat => curvature <= 0.01f;
+        public float BaseWidth => _isWallSnapped ? _snappedWidth : radius * (horizontalArcDegrees * Mathf.Deg2Rad);
+        public float BaseHeight => _isWallSnapped ? _snappedHeight : BaseWidth / Mathf.Max(0.1f, aspectRatio);
+        public bool IsFlat => _isWallSnapped || curvature <= 0.01f;
         public float MinDistance => minDistance;
         public float MaxDistance => maxDistance;
         public float MinScale => minScale;
@@ -56,6 +60,7 @@ namespace Quest2DTo3D
         private Mesh _runtimeMesh;
         private MeshCollider _meshCollider;
         private MeshRenderer _meshRenderer;
+        private ScreenCollisionResolver _collisionResolver;
 
         // Smooth VR grab state
         private bool _isGrabbed;
@@ -73,6 +78,22 @@ namespace Quest2DTo3D
         private bool _isCornerResizing;
         private float _cornerGrabInitialRadius;
         private float _cornerGrabInitialScale;
+
+        // Theater Wall snap state
+        private bool _isWallSnapped;
+        private float _snappedWallMaxWidth = 12.1f;
+        private float _snappedWallMaxHeight = 4.29f;
+        private float _snappedWidth = 7.63f;
+        private float _snappedHeight = 4.29f;
+        private Vector3 _snappedWallCenter;
+        private Vector3 _snappedWallNormal = Vector3.forward;
+        private float _preSnapScale = 1.0f;
+        private float _preSnapCurvature = 0.0f;
+        private float _preSnapCornerRadius = 0.052f;
+        private float _unsnapCooldownUntil;
+        private bool _grabStartedWhileSnapped;
+        private Vector3 _unsnapGrabStartDir;
+        private float _unsnapGrabStartHandDepth;
 
         // Scene-authored defaults captured once at startup for clean app-start resets
         private Vector3 _defaultPosition;
@@ -100,11 +121,14 @@ namespace Quest2DTo3D
             if (Camera.main != null)
                 EnsurePoseInitialized(Camera.main.transform);
 
-            // Ensure interactive corner grips & dynamic cinema screen light emitter exist at runtime
+            // Ensure interactive corner grips, dynamic screen light emitter & scene collision resolver exist at runtime
             if (GetComponent<ScreenCornerGrips>() == null)
                 gameObject.AddComponent<ScreenCornerGrips>();
             if (GetComponent<CinemaScreenLightEmitter>() == null)
                 gameObject.AddComponent<CinemaScreenLightEmitter>();
+            _collisionResolver = GetComponent<ScreenCollisionResolver>();
+            if (_collisionResolver == null)
+                _collisionResolver = gameObject.AddComponent<ScreenCollisionResolver>();
         }
 
         private void CaptureDefaultsIfNeeded()
@@ -131,6 +155,9 @@ namespace Quest2DTo3D
 
             _isGrabbed = false;
             _isCornerResizing = false;
+            bool wasSnapped = _isWallSnapped;
+            _isWallSnapped = false;
+            _grabStartedWhileSnapped = false;
 
             transform.position = _defaultPosition;
             transform.rotation = _defaultRotation;
@@ -160,6 +187,8 @@ namespace Quest2DTo3D
             }
 
             OnScaleChanged?.Invoke(_currentScale);
+            if (wasSnapped)
+                OnWallSnapChanged?.Invoke(false, false);
         }
 
         private void Start()
@@ -179,6 +208,14 @@ namespace Quest2DTo3D
         /// </summary>
         public void EvaluateSurfacePointLocal(float u, float v, out Vector3 localPos, out Vector3 localTangentRight, out Vector3 localNormalTowardViewer)
         {
+            if (_isWallSnapped)
+            {
+                localPos = new Vector3((u - 0.5f) * _snappedWidth, (v - 0.5f) * _snappedHeight, radius);
+                localTangentRight = Vector3.right;
+                localNormalTowardViewer = Vector3.back;
+                return;
+            }
+
             float baseArcRad = horizontalArcDegrees * Mathf.Deg2Rad;
             float arcLength = radius * baseArcRad;
             float height = arcLength / Mathf.Max(0.1f, aspectRatio);
@@ -215,9 +252,9 @@ namespace Quest2DTo3D
             if (mat != null)
             {
                 if (mat.HasProperty(ScreenAspectId))
-                    mat.SetFloat(ScreenAspectId, Mathf.Max(0.25f, aspectRatio));
+                    mat.SetFloat(ScreenAspectId, Mathf.Max(0.25f, AspectRatio));
                 if (mat.HasProperty(CornerRadiusId))
-                    mat.SetFloat(CornerRadiusId, Mathf.Clamp(cornerRadius, 0f, 0.25f));
+                    mat.SetFloat(CornerRadiusId, Mathf.Clamp(CornerRadius, 0f, 0.25f));
             }
         }
 
@@ -246,7 +283,7 @@ namespace Quest2DTo3D
 
         public void SetDistance(float newDistance, Transform headTransform)
         {
-            if (headTransform == null)
+            if (_isWallSnapped || headTransform == null)
                 return;
 
             EnsurePoseInitialized(headTransform);
@@ -261,13 +298,16 @@ namespace Quest2DTo3D
         /// </summary>
         public void SetScale(float newScale, Transform headTransform)
         {
+            if (_isWallSnapped)
+                return;
+
             float clamped = Mathf.Clamp(newScale, minScale, maxScale);
             if (headTransform != null)
             {
                 EnsurePoseInitialized(headTransform);
                 _targetScale = clamped;
                 _currentScale = clamped;
-                ApplyTransformImmediate(headTransform);
+                ApplyTransformImmediate(headTransform, resolveCollisions: true, allowScaleShrink: true);
             }
             else
             {
@@ -294,7 +334,7 @@ namespace Quest2DTo3D
         /// </summary>
         public void AdjustDistanceAndScale(Transform headTransform, Vector2 thumbstick, float dt)
         {
-            if (!allowRepositioning || headTransform == null)
+            if (_isWallSnapped || !allowRepositioning || headTransform == null)
                 return;
 
             EnsurePoseInitialized(headTransform);
@@ -328,6 +368,9 @@ namespace Quest2DTo3D
 
         public void BeginCornerResize(Ray pointerRay, Transform headTransform)
         {
+            if (_isWallSnapped)
+                return;
+
             if (headTransform != null)
                 EnsurePoseInitialized(headTransform);
 
@@ -362,7 +405,7 @@ namespace Quest2DTo3D
             _currentScale = Mathf.Lerp(_currentScale, _targetScale, factor);
 
             if (headTransform != null && _hasPoseInitialized)
-                ApplyTransformImmediate(headTransform);
+                ApplyTransformImmediate(headTransform, resolveCollisions: true, allowScaleShrink: true);
             else
             {
                 Vector3 prevCenter = GetScreenCenterWorld();
@@ -389,6 +432,16 @@ namespace Quest2DTo3D
             if (!allowRepositioning || headTransform == null)
                 return;
 
+            if (_isWallSnapped)
+            {
+                _grabStartedWhileSnapped = true;
+                _unsnapGrabStartDir = controllerRay.direction.normalized;
+                _unsnapGrabStartHandDepth = Vector3.Dot(controllerRay.origin - headTransform.position, -_snappedWallNormal);
+                _isGrabbed = true;
+                return;
+            }
+
+            _grabStartedWhileSnapped = false;
             Vector3 headPos = headTransform.position;
             Vector3 headToScreen = GetScreenCenterWorld() - headPos;
             float dist = headToScreen.magnitude;
@@ -415,11 +468,26 @@ namespace Quest2DTo3D
             if (!_isGrabbed || !allowRepositioning || headTransform == null)
                 return;
 
+            if (_isWallSnapped && _grabStartedWhileSnapped)
+            {
+                Vector3 rayDir = controllerRay.direction.normalized;
+                float angleMoved = Vector3.Angle(_unsnapGrabStartDir, rayDir);
+                float curHandDepth = Vector3.Dot(controllerRay.origin - headTransform.position, -_snappedWallNormal);
+                float pullDelta = curHandDepth - _unsnapGrabStartHandDepth;
+
+                // Unsnap cleanly when user pulls the move bar away from the theater wall or drags off-center
+                if (angleMoved >= 7.5f || pullDelta <= -0.045f || thumbstick.y <= -0.20f)
+                {
+                    UnsnapFromWall(headTransform, keepGrabbing: true, pointerRay: controllerRay);
+                }
+                return;
+            }
+
             _targetAim = (_grabAimOffset * controllerRay.direction.normalized).normalized;
 
-            float curHandDepth = Vector3.Dot(controllerRay.origin - headTransform.position, _currentAim);
-            float handDelta = curHandDepth - _grabLastHandDepth;
-            _grabLastHandDepth = curHandDepth;
+            float curHandDepthNormal = Vector3.Dot(controllerRay.origin - headTransform.position, _currentAim);
+            float handDelta = curHandDepthNormal - _grabLastHandDepth;
+            _grabLastHandDepth = curHandDepthNormal;
             if (Mathf.Abs(handDelta) > 0.0005f)
             {
                 float pushGain = Mathf.Lerp(4.5f, 18.0f, Mathf.InverseLerp(minDistance, maxDistance, _currentDistance));
@@ -443,6 +511,9 @@ namespace Quest2DTo3D
             ApplySmoothedTransform(headTransform, dt);
             if (scaleChanged)
                 OnScaleChanged?.Invoke(_currentScale);
+
+            if (Time.unscaledTime >= _unsnapCooldownUntil)
+                TryCheckManualSnapToWall(headTransform, controllerRay);
         }
 
         public void EndGrab()
@@ -450,14 +521,228 @@ namespace Quest2DTo3D
             if (_isGrabbed)
             {
                 _isGrabbed = false;
-                OnScreenLayoutCommitted?.Invoke(_currentDistance, _currentScale);
+                _grabStartedWhileSnapped = false;
+                if (!_isWallSnapped)
+                    OnScreenLayoutCommitted?.Invoke(_currentDistance, _currentScale);
             }
+        }
+
+        // ==================== Theater Wall Snapping ====================
+
+        /// <summary>
+        /// Snaps the screen flush to the active scene's Theater Wall (CinemaLounge Cutout_BackWall
+        /// or BeachEnvironment Screen wall), filling the full wall, flattening curvature to 0,
+        /// removing rounded corner edges, and locking resize controls while keeping the Move Bar active.
+        /// </summary>
+        public bool SnapToActiveTheaterWall(Transform headTransform = null, bool triggeredManually = false)
+        {
+            if (!TheaterWallTarget.TryFindActiveTheaterWall(out TheaterWallInfo wall))
+                return false;
+
+            if (headTransform == null && Camera.main != null)
+                headTransform = Camera.main.transform;
+
+            if (!_isWallSnapped)
+            {
+                _preSnapScale = Mathf.Clamp(_currentScale, minScale, maxScale);
+                _preSnapCurvature = Mathf.Clamp01(curvature);
+                _preSnapCornerRadius = Mathf.Clamp(cornerRadius, 0f, 0.25f);
+            }
+
+            _isWallSnapped = true;
+            _snappedWallMaxWidth = wall.Width;
+            _snappedWallMaxHeight = wall.Height;
+            ComputeFittedWallDimensions();
+            _snappedWallCenter = wall.SurfaceCenter;
+            _snappedWallNormal = wall.FacingNormal.sqrMagnitude > 0.001f ? wall.FacingNormal.normalized : Vector3.forward;
+
+            _isGrabbed = false;
+            _isCornerResizing = false;
+            _grabStartedWhileSnapped = false;
+
+            // Place flat screen flush against the theater wall facing toward the user (+wallNormal)
+            transform.localScale = Vector3.one;
+            transform.rotation = Quaternion.LookRotation(-_snappedWallNormal, Vector3.up);
+            transform.position = _snappedWallCenter + _snappedWallNormal * radius;
+
+            _currentScale = 1.0f;
+            _targetScale = 1.0f;
+
+            if (headTransform != null)
+            {
+                Vector3 toCenter = _snappedWallCenter - headTransform.position;
+                float dist = toCenter.magnitude;
+                if (dist > 0.1f)
+                {
+                    _currentAim = toCenter / dist;
+                    _targetAim = _currentAim;
+                    _currentDistance = dist;
+                    _targetDistance = dist;
+                    _hasPoseInitialized = true;
+                }
+            }
+
+            RebuildMesh();
+            OnScaleChanged?.Invoke(_currentScale);
+            OnWallSnapChanged?.Invoke(true, triggeredManually);
+            Debug.Log($"[CurvedCinemaScreen] Snapped to Theater Wall '{wall.SceneWallName}' (fitted {_snappedWidth:F2}m x {_snappedHeight:F2}m inside {wall.Width:F2}m x {wall.Height:F2}m, aspect {aspectRatio:F2}).");
+            return true;
+        }
+
+        /// <summary>
+        /// Fits the screen as large as possible inside the snapped Theater Wall area
+        /// while strictly preserving the current video aspect ratio (never stretching).
+        /// </summary>
+        private void ComputeFittedWallDimensions()
+        {
+            float safeAspect = Mathf.Max(0.25f, aspectRatio);
+            float wallW = Mathf.Max(0.5f, _snappedWallMaxWidth);
+            float wallH = Mathf.Max(0.5f, _snappedWallMaxHeight);
+            float wallAspect = wallW / wallH;
+
+            if (safeAspect >= wallAspect)
+            {
+                _snappedWidth = wallW;
+                _snappedHeight = wallW / safeAspect;
+            }
+            else
+            {
+                _snappedHeight = wallH;
+                _snappedWidth = wallH * safeAspect;
+            }
+        }
+
+        /// <summary>
+        /// Releases the screen from the Theater Wall, restoring saved curvature, rounded corner radius,
+        /// normal aspect ratio, scale, and corner resize grips.
+        /// </summary>
+        public void UnsnapFromWall(
+            Transform headTransform = null,
+            bool keepGrabbing = false,
+            Ray? pointerRay = null,
+            Vector3? targetForwardDirection = null)
+        {
+            if (!_isWallSnapped)
+                return;
+
+            if (headTransform == null && Camera.main != null)
+                headTransform = Camera.main.transform;
+
+            float distToWall = headTransform != null
+                ? Vector3.Distance(headTransform.position, _snappedWallCenter)
+                : radius;
+
+            _isWallSnapped = false;
+            _grabStartedWhileSnapped = false;
+            _unsnapCooldownUntil = Time.unscaledTime + 1.15f;
+
+            curvature = _preSnapCurvature;
+            cornerRadius = _preSnapCornerRadius;
+            _currentScale = Mathf.Clamp(_preSnapScale, minScale, maxScale);
+            _targetScale = _currentScale;
+
+            RebuildMesh();
+
+            if (keepGrabbing && headTransform != null && pointerRay.HasValue)
+            {
+                Ray ray = pointerRay.Value;
+                Vector3 aimDir = ray.direction.sqrMagnitude > 0.001f ? ray.direction.normalized : -_snappedWallNormal;
+                float pullOutDist = Mathf.Clamp(Mathf.Min(distToWall - 1.35f, 5.2f), minDistance, maxDistance);
+
+                _currentAim = aimDir;
+                _targetAim = aimDir;
+                _currentDistance = pullOutDist;
+                _targetDistance = pullOutDist;
+                _hasPoseInitialized = true;
+                _grabAimOffset = Quaternion.identity;
+                _grabLastHandDepth = Vector3.Dot(ray.origin - headTransform.position, _currentAim);
+                _isGrabbed = true;
+
+                ApplyTransformImmediate(headTransform, resolveCollisions: true, allowScaleShrink: true);
+            }
+            else if (headTransform != null)
+            {
+                _isGrabbed = false;
+                Vector3 fwd = targetForwardDirection.HasValue && targetForwardDirection.Value.sqrMagnitude > 0.001f
+                    ? targetForwardDirection.Value.normalized
+                    : (headTransform.forward.sqrMagnitude > 0.001f ? headTransform.forward.normalized : Vector3.forward);
+
+                _currentAim = fwd;
+                _targetAim = fwd;
+                _currentDistance = radius;
+                _targetDistance = radius;
+                _hasPoseInitialized = true;
+
+                ApplyTransformImmediate(headTransform, resolveCollisions: true, allowScaleShrink: true);
+            }
+            else
+            {
+                _isGrabbed = false;
+            }
+
+            OnScaleChanged?.Invoke(_currentScale);
+            OnWallSnapChanged?.Invoke(false, keepGrabbing);
+        }
+
+        private bool TryCheckManualSnapToWall(Transform headTransform, Ray controllerRay)
+        {
+            if (_isWallSnapped || headTransform == null)
+                return false;
+
+            if (!TheaterWallTarget.TryFindActiveTheaterWall(out TheaterWallInfo wall))
+                return false;
+
+            Vector3 screenCenter = GetScreenCenterWorld();
+            Vector3 toScreen = screenCenter - wall.SurfaceCenter;
+            float normalDist = Vector3.Dot(toScreen, wall.FacingNormal);
+            Vector3 planar = toScreen - wall.FacingNormal * normalDist;
+
+            bool withinWallFootprint =
+                Mathf.Abs(planar.x) <= wall.Width * 0.5f + wall.EdgeMargin &&
+                Mathf.Abs(planar.y) <= wall.Height * 0.5f + wall.EdgeMargin;
+
+            // Check if user pushed screen close to the theater wall OR aimed directly at the theater wall while pushing toward it
+            bool closeToWall = withinWallFootprint && normalDist >= -1.2f && normalDist <= wall.SnapTriggerDistance;
+
+            bool pushingIntoWall = false;
+            if (!closeToWall && Vector3.Dot(_currentAim, -wall.FacingNormal) > 0.35f)
+            {
+                Plane wallPlane = new Plane(wall.FacingNormal, wall.SurfaceCenter);
+                if (wallPlane.Raycast(new Ray(headTransform.position, _currentAim), out float planeEnter) && planeEnter > 0.5f)
+                {
+                    Vector3 projectedHit = headTransform.position + _currentAim * planeEnter;
+                    Vector3 hitOffset = projectedHit - wall.SurfaceCenter;
+                    if (Mathf.Abs(hitOffset.x) <= wall.Width * 0.5f + wall.EdgeMargin * 0.6f &&
+                        Mathf.Abs(hitOffset.y) <= wall.Height * 0.5f + wall.EdgeMargin * 0.6f &&
+                        _targetDistance >= planeEnter - wall.SnapTriggerDistance * 0.85f)
+                    {
+                        pushingIntoWall = true;
+                    }
+                }
+            }
+
+            if (closeToWall || pushingIntoWall)
+            {
+                return SnapToActiveTheaterWall(headTransform, triggeredManually: true);
+            }
+
+            return false;
         }
 
         public void RecenterInFrontOfHead(Transform headTransform)
         {
             if (headTransform == null)
                 return;
+
+            bool wasSnapped = _isWallSnapped;
+            if (_isWallSnapped)
+            {
+                _isWallSnapped = false;
+                _grabStartedWhileSnapped = false;
+                curvature = _preSnapCurvature;
+                cornerRadius = _preSnapCornerRadius;
+                RebuildMesh();
+            }
 
             Vector3 fwd = headTransform.forward;
             if (fwd.sqrMagnitude < 0.001f)
@@ -473,6 +758,8 @@ namespace Quest2DTo3D
 
             ApplyTransformImmediate(headTransform);
             OnScaleChanged?.Invoke(_currentScale);
+            if (wasSnapped)
+                OnWallSnapChanged?.Invoke(false, false);
         }
 
         private void ApplySmoothedTransform(Transform headTransform, float dt)
@@ -488,8 +775,85 @@ namespace Quest2DTo3D
             ApplyTransformImmediate(headTransform);
         }
 
-        private void ApplyTransformImmediate(Transform headTransform)
+        /// <summary>
+        /// Checks and resolves any screen clipping against the newly loaded scene's colliders
+        /// (called during scene transitions while faded to black).
+        /// </summary>
+        public bool ResolveSceneCollisionAfterTransition(Transform headTransform = null)
         {
+            if (headTransform == null && Camera.main != null)
+                headTransform = Camera.main.transform;
+            if (headTransform == null)
+                return false;
+
+            // If snapped to a theater wall when switching environments, re-snap to the new scene's theater wall!
+            if (_isWallSnapped)
+            {
+                Physics.SyncTransforms();
+                if (SnapToActiveTheaterWall(headTransform, triggeredManually: false))
+                    return true;
+                UnsnapFromWall(headTransform, keepGrabbing: false);
+            }
+
+            EnsurePoseInitialized(headTransform);
+            if (_collisionResolver == null)
+                _collisionResolver = GetComponent<ScreenCollisionResolver>();
+            if (_collisionResolver == null)
+                return false;
+
+            float prevScale = _currentScale;
+            bool adjusted = _collisionResolver.ResolvePose(
+                headTransform,
+                ref _currentAim,
+                ref _currentDistance,
+                ref _currentScale,
+                allowScaleShrink: true,
+                isSceneTransition: true);
+
+            if (adjusted)
+            {
+                _targetAim = _currentAim;
+                _targetDistance = _currentDistance;
+                _targetScale = _currentScale;
+                ApplyTransformImmediate(headTransform, resolveCollisions: false);
+
+                if (Mathf.Abs(_currentScale - prevScale) > 0.002f)
+                    OnScaleChanged?.Invoke(_currentScale);
+                OnScreenLayoutCommitted?.Invoke(_currentDistance, _currentScale);
+                Debug.Log($"[CurvedCinemaScreen] Auto-adjusted screen after scene switch to avoid clipping (dist={_currentDistance:F2}m, scale={_currentScale:F2}x).");
+            }
+
+            return adjusted;
+        }
+
+        private void ApplyTransformImmediate(
+            Transform headTransform,
+            bool resolveCollisions = true,
+            bool allowScaleShrink = true,
+            bool isSceneTransition = false)
+        {
+            if (resolveCollisions && Application.isPlaying && _collisionResolver != null && headTransform != null)
+            {
+                float prevScale = _currentScale;
+                bool adjusted = _collisionResolver.ResolvePose(
+                    headTransform,
+                    ref _currentAim,
+                    ref _currentDistance,
+                    ref _currentScale,
+                    allowScaleShrink: allowScaleShrink,
+                    isSceneTransition: isSceneTransition);
+
+                if (adjusted)
+                {
+                    _targetDistance = Mathf.Min(_targetDistance, _currentDistance);
+                    if (allowScaleShrink && _currentScale < prevScale - 0.002f)
+                    {
+                        _targetScale = Mathf.Min(_targetScale, _currentScale);
+                        OnScaleChanged?.Invoke(_currentScale);
+                    }
+                }
+            }
+
             Vector3 upRef = Mathf.Abs(Vector3.Dot(_currentAim, Vector3.up)) > 0.92f
                 ? headTransform.up
                 : Vector3.up;
@@ -514,11 +878,16 @@ namespace Quest2DTo3D
             if (Mathf.Abs(clamped - aspectRatio) < 0.01f)
                 return;
             aspectRatio = clamped;
+            if (_isWallSnapped)
+                ComputeFittedWallDimensions();
             RebuildMesh();
         }
 
         public void SetCurvature(float newCurvature)
         {
+            if (_isWallSnapped)
+                return;
+
             float clamped = Mathf.Clamp01(newCurvature);
             if (Mathf.Abs(clamped - curvature) < 0.002f)
                 return;
@@ -528,6 +897,9 @@ namespace Quest2DTo3D
 
         public void ToggleFlatCurved()
         {
+            if (_isWallSnapped)
+                return;
+
             SetCurvature(IsFlat ? 1.0f : 0.0f);
         }
 
@@ -548,10 +920,10 @@ namespace Quest2DTo3D
             _runtimeMesh = mesh;
 
             float baseArcRad = horizontalArcDegrees * Mathf.Deg2Rad;
-            float arcLength = radius * baseArcRad;
-            float height = arcLength / Mathf.Max(0.1f, aspectRatio);
-            float effectiveArcRad = baseArcRad * Mathf.Clamp01(curvature);
-            bool isFlat = effectiveArcRad < 0.001f;
+            float arcLength = _isWallSnapped ? _snappedWidth : (radius * baseArcRad);
+            float height = _isWallSnapped ? _snappedHeight : (arcLength / Mathf.Max(0.1f, aspectRatio));
+            float effectiveArcRad = _isWallSnapped ? 0f : (baseArcRad * Mathf.Clamp01(curvature));
+            bool isFlat = _isWallSnapped || effectiveArcRad < 0.001f;
             float curveRadius = isFlat ? 0f : (arcLength / effectiveArcRad);
 
             var vertices = new Vector3[vertexCount];

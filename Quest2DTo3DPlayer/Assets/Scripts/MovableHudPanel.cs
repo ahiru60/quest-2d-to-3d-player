@@ -73,6 +73,7 @@ namespace Quest2DTo3D
         public HudDragHandle GrabHandle => _grabHandle;
 
         private HudDragHandle _grabHandle;
+        private HudCollisionResolver _collisionResolver;
         private bool _isGrabbed;
         private Quaternion _grabAimOffset = Quaternion.identity;
         private Vector3 _currentAim = Vector3.forward;
@@ -86,6 +87,27 @@ namespace Quest2DTo3D
             EnsurePanelBackgroundCollider();
             if (createBottomGrabBar)
                 EnsureGrabBarCreated();
+            _collisionResolver = GetComponent<HudCollisionResolver>();
+            if (_collisionResolver == null)
+                _collisionResolver = gameObject.AddComponent<HudCollisionResolver>();
+        }
+
+        public bool ResolveCollisions(Transform headTransform, bool isSceneTransition = false)
+        {
+            if (headTransform == null && Camera.main != null)
+                headTransform = Camera.main.transform;
+            if (headTransform == null)
+                return false;
+
+            if (_collisionResolver == null)
+                _collisionResolver = GetComponent<HudCollisionResolver>() ?? gameObject.AddComponent<HudCollisionResolver>();
+
+            return _collisionResolver.ResolveCurrentTransform(
+                headTransform,
+                minDistance,
+                maxDistance,
+                pitchTiltDegrees,
+                isSceneTransition);
         }
 
         private void EnsurePanelBackgroundCollider()
@@ -212,15 +234,33 @@ namespace Quest2DTo3D
             _currentAim = Vector3.Slerp(_currentAim, _targetAim, factor).normalized;
             _currentDistance = Mathf.Lerp(_currentDistance, _targetDistance, factor);
 
-            transform.position = headTransform.position + _currentAim * _currentDistance;
+            if (_collisionResolver == null)
+                _collisionResolver = GetComponent<HudCollisionResolver>();
 
-            // Face user cleanly with horizon-level roll and ergonomic viewing tilt
-            Vector3 flatAim = new Vector3(_currentAim.x, 0f, _currentAim.z);
-            if (flatAim.sqrMagnitude < 0.001f)
-                flatAim = Vector3.forward;
-            Quaternion lookRot = Quaternion.LookRotation(_currentAim, Vector3.up);
-            float dynamicTilt = _currentAim.y < -0.10f ? pitchTiltDegrees : pitchTiltDegrees * 0.35f;
-            transform.rotation = lookRot * Quaternion.Euler(dynamicTilt, 0f, 0f);
+            if (_collisionResolver != null && Application.isPlaying)
+            {
+                bool adjusted = _collisionResolver.ResolvePose(
+                    headTransform,
+                    ref _currentAim,
+                    ref _currentDistance,
+                    minDistance,
+                    maxDistance,
+                    pitchTiltDegrees,
+                    isSceneTransition: false);
+                if (adjusted)
+                {
+                    _targetDistance = Mathf.Min(_targetDistance, _currentDistance);
+                }
+            }
+            else
+            {
+                transform.position = headTransform.position + _currentAim * _currentDistance;
+
+                // Face user cleanly with horizon-level roll and ergonomic viewing tilt
+                Quaternion lookRot = Quaternion.LookRotation(_currentAim, Vector3.up);
+                float dynamicTilt = _currentAim.y < -0.10f ? pitchTiltDegrees : pitchTiltDegrees * 0.35f;
+                transform.rotation = lookRot * Quaternion.Euler(dynamicTilt, 0f, 0f);
+            }
         }
 
         public void EndGrab()

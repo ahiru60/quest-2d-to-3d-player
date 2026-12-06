@@ -129,6 +129,32 @@ namespace Quest2DTo3D
             PositionPanelsInFrontOfHead(head, includeKeyboard: true);
         }
 
+        public void PositionPanelsInDirection(Transform head, Vector3 facingDir, bool includeKeyboard = true)
+        {
+            if (head == null)
+                return;
+
+            Vector3 flatFwd = Vector3.ProjectOnPlane(facingDir, Vector3.up);
+            if (flatFwd.sqrMagnitude < 0.001f)
+                flatFwd = Vector3.forward;
+            flatFwd.Normalize();
+
+            Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
+            if (!_isAttachedToDock && _toolbarCanvasGo != null)
+            {
+                _toolbarCanvasGo.transform.position = head.position + flatFwd * 1.05f + Vector3.up * -0.14f;
+                _toolbarCanvasGo.transform.rotation = yawRot * Quaternion.Euler(10f, 0f, 0f);
+                _toolbarCanvasGo.GetComponent<MovableHudPanel>()?.ResolveCollisions(head);
+            }
+            if (includeKeyboard && _keyboardCanvasGo != null)
+            {
+                // Float keyboard comfortably within close arm's reach, clear of the Cinema Dock & attached Browser Bar
+                _keyboardCanvasGo.transform.position = head.position + flatFwd * 0.92f + Vector3.up * -0.16f;
+                _keyboardCanvasGo.transform.rotation = yawRot * Quaternion.Euler(16f, 0f, 0f);
+                _keyboardCanvasGo.GetComponent<MovableHudPanel>()?.ResolveCollisions(head);
+            }
+        }
+
         private void PositionPanelsInFrontOfHead(Transform head, bool includeKeyboard)
         {
             if (head == null)
@@ -139,20 +165,8 @@ namespace Quest2DTo3D
                 flatFwd = Vector3.ProjectOnPlane(head.up, Vector3.up);
             if (flatFwd.sqrMagnitude < 0.001f)
                 flatFwd = Vector3.forward;
-            flatFwd.Normalize();
 
-            Quaternion yawRot = Quaternion.LookRotation(flatFwd, Vector3.up);
-            if (!_isAttachedToDock && _toolbarCanvasGo != null)
-            {
-                _toolbarCanvasGo.transform.position = head.position + flatFwd * 1.05f + Vector3.up * -0.14f;
-                _toolbarCanvasGo.transform.rotation = yawRot * Quaternion.Euler(10f, 0f, 0f);
-            }
-            if (includeKeyboard && _keyboardCanvasGo != null)
-            {
-                // Float keyboard comfortably within close arm's reach, clear of the Cinema Dock & attached Browser Bar
-                _keyboardCanvasGo.transform.position = head.position + flatFwd * 0.92f + Vector3.up * -0.16f;
-                _keyboardCanvasGo.transform.rotation = yawRot * Quaternion.Euler(16f, 0f, 0f);
-            }
+            PositionPanelsInDirection(head, flatFwd, includeKeyboard);
         }
 
         private void Start()

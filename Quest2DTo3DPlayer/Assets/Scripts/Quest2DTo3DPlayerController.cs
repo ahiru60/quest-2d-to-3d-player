@@ -6,6 +6,8 @@ using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.Video;
 using UnityEngine.XR;
+using UnityEngine.XR.OpenXR;
+using UnityEngine.XR.OpenXR.Features;
 #if UNITY_ANDROID
 using UnityEngine.Android;
 #endif
@@ -85,9 +87,12 @@ namespace Quest2DTo3D
         [Header("Handheld Camera Motion Smoothing")]
         [SerializeField] private bool enableHandheldMotionSmoothing = true;
 
-        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS 1.40x SSAA + 4x MSAA)")]
+        [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS)")]
         [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.40f;
+        [SerializeField, Range(0.85f, 1.4f)] private float beachEyeResolutionScale = 1.40f;
         [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.0f;
+        [SerializeField, Range(0.0f, 1.0f)] private float beachFoveatedRenderingLevel = 1.00f;
+        [SerializeField] private bool enableSpaceWarpInBeach = true;
         [SerializeField, Range(0.0f, 1.0f)] private float screenSharpness = 0.15f;
 
         [Header("In-App Browser")]
@@ -100,6 +105,7 @@ namespace Quest2DTo3D
         public event Action<bool> OnBrowserModeChanged;
         public event Action<Transform> OnRecenterRequested;
         public event Action<float> OnScreenScaleChanged;
+        public event Action<bool, bool> OnScreenWallSnapChanged;
         public event Action OnMediaLibraryUpdated;
         public event Action OnPlaybackStateChanged;
 
@@ -204,6 +210,8 @@ namespace Quest2DTo3D
         public float EffectiveDepthStrength => ((enableAutoDepthStrength || enableAutoConvergence) && _hasAutoConvergenceSample) ? _effectiveDepthStrength : depthStrength;
         public float ScreenCurvature => _curvedScreen != null ? _curvedScreen.Curvature : 0.0f;
         public bool IsScreenFlat => _curvedScreen == null || _curvedScreen.IsFlat;
+        public bool IsScreenWallSnapped => _curvedScreen != null && _curvedScreen.IsWallSnapped;
+        public Vector3 SnappedWallNormal => _curvedScreen != null ? _curvedScreen.SnappedWallNormal : Vector3.forward;
         public float ScreenDistance => _curvedScreen != null ? _curvedScreen.CurrentDistance : 4.5f;
         public float ScreenMinDistance => _curvedScreen != null ? _curvedScreen.MinDistance : 1.5f;
         public float ScreenMaxDistance => _curvedScreen != null ? _curvedScreen.MaxDistance : 40.0f;
@@ -392,7 +400,9 @@ namespace Quest2DTo3D
             {
                 _curvedScreen.OnScaleChanged += HandleScreenScaleChanged;
                 _curvedScreen.OnScreenLayoutCommitted += HandleScreenLayoutCommitted;
+                _curvedScreen.OnWallSnapChanged += HandleScreenWallSnapChanged;
             }
+            LoungeChairController.EnsureOnLoungeChair();
             _depthEstimator = GetComponent<DepthEstimator>();
             _temporalFilter = GetComponent<TemporalDepthFilter>();
 
@@ -448,12 +458,68 @@ namespace Quest2DTo3D
             ApplyShaderParameters();
         }
 
+        private bool IsBeachEnvironmentActive()
+        {
+            if (_beachEnvironment == null)
+                _beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+            return _beachEnvironment != null && _beachEnvironment.IsBeachActive;
+        }
+
+        private float GetEffectiveVrEyeResolutionScale()
+        {
+            float raw = IsBeachEnvironmentActive() ? beachEyeResolutionScale : vrEyeResolutionScale;
+            return Mathf.Clamp(raw, 0.85f, 1.50f);
+        }
+
+        private float GetEffectiveVrFoveatedRenderingLevel()
+        {
+            float raw = IsBeachEnvironmentActive() ? beachFoveatedRenderingLevel : vrFoveatedRenderingLevel;
+            return Mathf.Clamp01(raw);
+        }
+
+        private bool _spaceWarpActive;
+
+        private void HandleBeachActiveChanged(bool isBeachActive)
+        {
+            ApplyFoveatedRenderingLevel();
+            UpdateSpaceWarpState(isBeachActive);
+        }
+
+        private void UpdateSpaceWarpState(bool isBeachActive)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            var openXr = OpenXRSettings.Instance;
+            var swFeature = openXr != null ? openXr.GetFeature<SpaceWarpFeature>() : null;
+            bool shouldEnable = enableSpaceWarpInBeach && isBeachActive && swFeature != null && swFeature.enabled;
+            if (_spaceWarpActive != shouldEnable)
+            {
+                bool ok = SpaceWarpFeature.SetSpaceWarp(shouldEnable);
+                _spaceWarpActive = shouldEnable && ok;
+                Debug.Log($"[Quest2DTo3D] Application SpaceWarp {(shouldEnable ? "ENABLED" : "DISABLED")} (ok={ok}, beach={isBeachActive}).");
+            }
+#else
+            _spaceWarpActive = false;
+#endif
+        }
+
+        private void LateUpdate()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (_spaceWarpActive)
+            {
+                Camera cam = Camera.main;
+                Transform appSpace = cam != null && cam.transform.parent != null ? cam.transform.parent : (cam != null ? cam.transform : transform);
+                SpaceWarpFeature.SetAppSpacePosition(appSpace.position);
+                SpaceWarpFeature.SetAppSpaceRotation(appSpace.rotation);
+            }
+#endif
+        }
+
         private void ApplyProductionVrDisplaySettings()
         {
             bool isXrRunning = XRSettings.isDeviceActive;
-            // Single-pass 1.40x XR Supersampling + 4x Hardware MSAA on 32-bit RGBA8 swapchain (no double-scaling,
-            // no 64-bit HDR GMEM overflow, no foveation aliasing!): matches original crispness at much higher FPS!
-            float targetScale = isXrRunning ? Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f) : 1.0f;
+            // Adaptive XR Supersampling + 4x Hardware MSAA on 32-bit RGBA8 swapchain (paired with SpaceWarp + FFR in Beach)
+            float targetScale = isXrRunning ? GetEffectiveVrEyeResolutionScale() : 1.0f;
             const int targetMsaa = 4;
 
             if (isXrRunning)
@@ -463,7 +529,7 @@ namespace Quest2DTo3D
             }
 
             QualitySettings.antiAliasing = targetMsaa;
-            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
             QualitySettings.realtimeReflectionProbes = true;
 
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
@@ -479,7 +545,7 @@ namespace Quest2DTo3D
                 urp.supportsCameraOpaqueTexture = false;
                 urp.supportsCameraDepthTexture = false;
                 urp.shadowCascadeCount = 1;
-                urp.shadowDistance = 28f;
+                urp.shadowDistance = 12f;
 #else
                 urp.supportsHDR = true;
 #endif
@@ -518,8 +584,8 @@ namespace Quest2DTo3D
                 var display = _xrDisplays[i];
                 if (display != null && display.running)
                 {
-                    float targetScale = Mathf.Clamp(vrEyeResolutionScale, 1.0f, 1.50f);
-                    float targetFoveation = Mathf.Clamp01(vrFoveatedRenderingLevel);
+                    float targetScale = GetEffectiveVrEyeResolutionScale();
+                    float targetFoveation = GetEffectiveVrFoveatedRenderingLevel();
                     XRSettings.eyeTextureResolutionScale = targetScale;
                     XRSettings.useOcclusionMesh = true;
 
@@ -539,7 +605,7 @@ namespace Quest2DTo3D
 #if UNITY_ANDROID && !UNITY_EDITOR
                         urp.supportsHDR = false;
                         urp.shadowCascadeCount = 1;
-                        urp.shadowDistance = 28f;
+                        urp.shadowDistance = 12f;
 #endif
                     }
 
@@ -652,8 +718,16 @@ namespace Quest2DTo3D
 
         private void Start()
         {
-            if (!_appliedFoveation)
-                ApplyFoveatedRenderingLevel();
+            if (_beachEnvironment == null)
+                _beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+            if (_beachEnvironment != null)
+            {
+                _beachEnvironment.OnBeachActiveChanged -= HandleBeachActiveChanged;
+                _beachEnvironment.OnBeachActiveChanged += HandleBeachActiveChanged;
+            }
+
+            ApplyFoveatedRenderingLevel();
+            UpdateSpaceWarpState(IsBeachEnvironmentActive());
 
             // Always reset the screen to its clean default position, scale, distance, and curvature on app start
             ResetScreenOnAppStart();
@@ -803,6 +877,15 @@ namespace Quest2DTo3D
             }
             if (_depthEstimator != null)
                 _depthEstimator.OnDepthFrameReady -= HandleDepthReady;
+            if (_beachEnvironment != null)
+                _beachEnvironment.OnBeachActiveChanged -= HandleBeachActiveChanged;
+            if (_spaceWarpActive)
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                SpaceWarpFeature.SetSpaceWarp(false);
+#endif
+                _spaceWarpActive = false;
+            }
 
             ShutdownAllMediaBackends();
 
@@ -3657,6 +3740,27 @@ namespace Quest2DTo3D
         private void HandleScreenLayoutCommitted(float newDistance, float newScale)
         {
             // Intentionally not persisted: screen always resets to default on app start.
+        }
+
+        private void HandleScreenWallSnapChanged(bool isSnapped, bool triggeredManually)
+        {
+            OnScreenWallSnapChanged?.Invoke(isSnapped, triggeredManually);
+        }
+
+        public bool SnapScreenToTheaterWall()
+        {
+            if (_curvedScreen == null)
+                return false;
+            Transform head = Camera.main != null ? Camera.main.transform : null;
+            return _curvedScreen.SnapToActiveTheaterWall(head, triggeredManually: false);
+        }
+
+        public void UnsnapScreenFromTheaterWall(Vector3? targetForwardDirection = null)
+        {
+            if (_curvedScreen == null)
+                return;
+            Transform head = Camera.main != null ? Camera.main.transform : null;
+            _curvedScreen.UnsnapFromWall(head, keepGrabbing: false, pointerRay: null, targetForwardDirection: targetForwardDirection);
         }
 
         public void RecenterScreen()
