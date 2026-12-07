@@ -35,19 +35,20 @@ Material:
     m_Floats:
     - _AtmosphereDensity: 0.915
     - _CoveCurvature: 0.01
-    - _NormalStrength: 1.43
-    - _ReflectionStrength: 0.45
-    - _ShoreBaseZ: 12.02
-    - _WaveScale: 1.95
+    - _NormalStrength: 1.58
+    - _ReflectionStrength: 0.43
+    - _ShoreBaseZ: 11.83
+    - _WaveScale: 1.9
+    - _XRMotionVectorsPass: 1
     m_Colors:
-    - _DeepColor: {r: 0.10588235, g: 0.3055945, b: 0.44313726, a: 1}
+    - _DeepColor: {r: 0.105880655, g: 0.3055928, b: 0.44313556, a: 1}
     - _FoamColor: {r: 0.95, g: 0.9, b: 0.87, a: 1}
-    - _HorizonFogColor: {r: 0.3990299, g: 0.50239986, b: 0.5754717, a: 1}
-    - _MoonDir: {r: -0.36, g: 0.32, b: 0.87, a: 0}
+    - _HorizonFogColor: {r: 0.40522572, g: 0.50181067, b: 0.5719187, a: 1}
+    - _MoonDir: {r: 0.80441165, g: 0.24192192, b: 0.5425825, a: 0}
     - _MoonGlowColor: {r: 0.76, g: 0.88, b: 1, a: 1}
-    - _SSSColor: {r: 0.22347811, g: 0.509434, b: 0.4718082, a: 1}
-    - _ShallowColor: {r: 0.56514776, g: 0.9433962, b: 0.8924192, a: 1}
+    - _SSSColor: {r: 0.22347641, g: 0.509434, b: 0.47180796, a: 1}
+    - _ShallowColor: {r: 0.56514776, g: 0.9433962, b: 0.89241916, a: 1}
     - _SunDir: {r: 0.28230107, g: 0.40673664, b: 0.86883336, a: 0}
-    - _SunGlowColor: {r: 0.990566, g: 0.8333018, b: 0.5653702, a: 1}
+    - _SunGlowColor: {r: 0.70384973, g: 0.6715586, b: 0.6280302, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

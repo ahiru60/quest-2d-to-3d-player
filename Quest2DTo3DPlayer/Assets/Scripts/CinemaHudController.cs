@@ -216,6 +216,8 @@ namespace Quest2DTo3D
         private TMP_Text _uiTimeLabel;
         private Button _uiSpatialSoundBtn;
         private TMP_Text _uiSpatialSoundLabel;
+        private Button _uiLoungeMusicBtn;
+        private TMP_Text _uiLoungeMusicLabel;
         private Button _uiTheaterWallBtn;
         private Image _uiTheaterWallBg;
         private TMP_Text _uiTheaterWallLabel;
@@ -1706,10 +1708,10 @@ namespace Quest2DTo3D
                 RefreshSettingsTabState();
             });
 
-            // Quick Environment, Audio & Screen Action Pills
+            // Quick Environment, Audio & Screen Action Pills (6 evenly spaced 120px pills with 8px gaps)
             float pillY = -218f;
             _uiFlatCurvedBtn = CreateStyledPillButton("FlatCurvedBtn", _settingsTabRoot.transform, "Flat Screen",
-                new Vector2(-308f, pillY), new Vector2(146f, 44f), 14f,
+                new Vector2(-320f, pillY), new Vector2(120f, 44f), 13f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _uiFlatCurvedLabel);
             _uiFlatCurvedBtn.onClick.AddListener(() =>
@@ -1721,7 +1723,7 @@ namespace Quest2DTo3D
             });
 
             _uiEnvBtn = CreateStyledPillButton("EnvToggleBtn", _settingsTabRoot.transform, "Beach",
-                new Vector2(-154f, pillY), new Vector2(146f, 44f), 14f,
+                new Vector2(-192f, pillY), new Vector2(120f, 44f), 13f,
                 VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
                 VisionOsGlassStyle.PrimaryContainerCyan, 1.25f, out _, out _uiEnvLabel);
             _uiEnvBtn.onClick.AddListener(() =>
@@ -1732,7 +1734,7 @@ namespace Quest2DTo3D
             });
 
             _uiTimeBtn = CreateStyledPillButton("TimeOfDayBtn", _settingsTabRoot.transform, "Day",
-                new Vector2(0f, pillY), new Vector2(146f, 44f), 14f,
+                new Vector2(-64f, pillY), new Vector2(120f, 44f), 13f,
                 VisionOsGlassStyle.SecondaryContainerGold, VisionOsGlassStyle.SecondaryGold,
                 VisionOsGlassStyle.SecondaryGold, 1.25f, out _, out _uiTimeLabel);
             _uiTimeBtn.onClick.AddListener(() =>
@@ -1743,7 +1745,7 @@ namespace Quest2DTo3D
             });
 
             _uiSpatialSoundBtn = CreateStyledPillButton("SpatialSoundBtn", _settingsTabRoot.transform, "Spatial Sound",
-                new Vector2(154f, pillY), new Vector2(146f, 44f), 14f,
+                new Vector2(64f, pillY), new Vector2(120f, 44f), 13f,
                 VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
                 VisionOsGlassStyle.PrimaryContainerCyan, 1.25f, out _, out _uiSpatialSoundLabel);
             _uiSpatialSoundBtn.onClick.AddListener(() =>
@@ -1753,8 +1755,19 @@ namespace Quest2DTo3D
                 RefreshSettingsTabState();
             });
 
+            _uiLoungeMusicBtn = CreateStyledPillButton("LoungeMusicBtn", _settingsTabRoot.transform, "Lounge Music",
+                new Vector2(192f, pillY), new Vector2(120f, 44f), 13f,
+                VisionOsGlassStyle.SecondaryContainerGold, VisionOsGlassStyle.SecondaryGold,
+                VisionOsGlassStyle.SecondaryGold, 1.25f, out _, out _uiLoungeMusicLabel);
+            _uiLoungeMusicBtn.onClick.AddListener(() =>
+            {
+                if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+                beachEnvironment?.ToggleLoungeMusic();
+                RefreshSettingsTabState();
+            });
+
             var recenterBtn = CreateStyledPillButton("RecenterBtn", _settingsTabRoot.transform, "Recenter",
-                new Vector2(308f, pillY), new Vector2(146f, 44f), 14f,
+                new Vector2(320f, pillY), new Vector2(120f, 44f), 13f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
             recenterBtn.onClick.AddListener(() =>
@@ -2590,6 +2603,22 @@ namespace Quest2DTo3D
                     _uiSpatialSoundBtn.targetGraphic.color = spatialEnabled
                         ? VisionOsGlassStyle.PrimaryTintBg
                         : VisionOsGlassStyle.SurfaceContainerHighBg;
+
+                bool loungeMusicEnabled = beachEnvironment.IsLoungeMusicEnabled;
+                if (_uiLoungeMusicLabel != null)
+                    _uiLoungeMusicLabel.text = loungeMusicEnabled ? "Lounge Music" : "Music Off";
+                if (_uiLoungeMusicBtn != null)
+                {
+                    _uiLoungeMusicBtn.interactable = spatialEnabled;
+                    if (_uiLoungeMusicBtn.targetGraphic != null)
+                    {
+                        _uiLoungeMusicBtn.targetGraphic.color = (spatialEnabled && loungeMusicEnabled && !isBeach)
+                            ? VisionOsGlassStyle.SecondaryContainerGold
+                            : (spatialEnabled && loungeMusicEnabled)
+                                ? VisionOsGlassStyle.PrimaryTintBg
+                                : VisionOsGlassStyle.SurfaceContainerHighBg;
+                    }
+                }
 
                 float envVol = beachEnvironment.EnvironmentVolume;
                 if (_uiEnvSoundSlider != null)

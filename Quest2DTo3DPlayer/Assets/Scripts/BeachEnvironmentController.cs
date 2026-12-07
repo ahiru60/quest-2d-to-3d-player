@@ -42,6 +42,7 @@ namespace Quest2DTo3D
         [Header("Environment Audio & Spatial Sound")]
         [SerializeField, Range(0f, 1f)] private float environmentVolume = 0.35f;
         [SerializeField] private bool spatialSoundEnabled = true;
+        [SerializeField] private bool loungeMusicEnabled = true;
 
         [Header("Movable Sun & Moving Clouds")]
         [SerializeField, Range(-18f, 75f)] private float sunElevationDegrees = 24f;
@@ -82,15 +83,18 @@ namespace Quest2DTo3D
         public event Action<float, float> OnSunAnglesChanged;
         public event Action<float> OnEnvironmentVolumeChanged;
         public event Action<bool> OnSpatialSoundChanged;
+        public event Action<bool> OnLoungeMusicChanged;
         public event Action<bool> OnBeachActiveChanged;
 
         public bool IsBeachActive => _isBeachActive;
+        public bool IsLoungeActive => !_isBeachActive && (useAdditiveEnvironmentScenes || _activeLoungeBindings != null);
         public BeachTimeOfDay CurrentTimeOfDay => _timeOfDay;
         public float SunElevationDegrees => sunElevationDegrees;
         public float SunAzimuthDegrees => sunAzimuthDegrees;
         public float CloudCoverage => cloudCoverage;
         public float EnvironmentVolume => environmentVolume;
         public bool IsSpatialSoundEnabled => spatialSoundEnabled;
+        public bool IsLoungeMusicEnabled => loungeMusicEnabled;
         public string TimeOfDayLabel => _timeOfDay switch
         {
             BeachTimeOfDay.Dawn => "Dawn",
@@ -234,6 +238,8 @@ namespace Quest2DTo3D
                 environmentVolume = savedEnvVol;
             if (UserPreferences.TryGetSpatialSoundEnabled(out bool savedSpatial))
                 spatialSoundEnabled = savedSpatial;
+            if (UserPreferences.TryGetLoungeMusicEnabled(out bool savedLoungeMusic))
+                loungeMusicEnabled = savedLoungeMusic;
 
             _timeOfDay = ClassifyTimeOfDayFromSunAngles(sunElevationDegrees, sunAzimuthDegrees);
             SetBeachEnabled(startInBeachEnvironment);
@@ -246,7 +252,9 @@ namespace Quest2DTo3D
                 _isBeachActive,
                 _timeOfDay,
                 environmentVolume,
-                spatialSoundEnabled);
+                spatialSoundEnabled,
+                IsLoungeActive,
+                loungeMusicEnabled);
 
             _startupProbeRefreshesRemaining = 2;
             _nextStartupProbeRefreshTime = Time.unscaledTime + 0.15f;
@@ -280,28 +288,18 @@ namespace Quest2DTo3D
         {
             _appPaused = pauseStatus;
             if (pauseStatus)
-            {
                 UserPreferences.SaveNow();
-                _envAudio?.SetAppSuspended(true);
-            }
             else if (_appFocused)
-            {
                 _envAudio?.SetAppSuspended(false);
-            }
         }
 
         private void OnApplicationFocus(bool hasFocus)
         {
             _appFocused = hasFocus;
             if (!hasFocus)
-            {
                 UserPreferences.SaveNow();
-                _envAudio?.SetAppSuspended(true);
-            }
             else if (!_appPaused)
-            {
                 _envAudio?.SetAppSuspended(false);
-            }
         }
 
         private void OnApplicationQuit()
@@ -480,12 +478,17 @@ namespace Quest2DTo3D
             SetTimeOfDay(next, immediate: false);
         }
 
-        public void SetTimeOfDay(BeachTimeOfDay mode, bool immediate = false)
+        private void GetTimeOfDayPreset(BeachTimeOfDay mode, out float targetElev, out float targetAzim, out float targetClouds)
         {
-            _timeOfDay = mode;
-            float targetElev = _authoredSunElevation;
-            float targetAzim = _authoredSunAzimuth;
-            float targetClouds = _authoredCloudCoverage;
+            if (!_isBeachActive && _activeLoungeBindings != null)
+            {
+                _activeLoungeBindings.GetTimeOfDayPreset(mode, out targetElev, out targetAzim, out targetClouds);
+                return;
+            }
+
+            targetElev = _authoredSunElevation;
+            targetAzim = _authoredSunAzimuth;
+            targetClouds = _authoredCloudCoverage;
 
             switch (mode)
             {
@@ -516,6 +519,12 @@ namespace Quest2DTo3D
                     targetClouds = 0.22f;
                     break;
             }
+        }
+
+        public void SetTimeOfDay(BeachTimeOfDay mode, bool immediate = false)
+        {
+            _timeOfDay = mode;
+            GetTimeOfDayPreset(mode, out float targetElev, out float targetAzim, out float targetClouds);
 
             if (!immediate && Application.isPlaying && timeTransitionDuration > 0.05f)
             {
@@ -527,7 +536,7 @@ namespace Quest2DTo3D
                 _transTargetClouds = targetClouds;
                 _timeTransitionElapsed = 0f;
                 _isTransitioningTime = true;
-                _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
+                _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay, IsLoungeActive);
                 return;
             }
 
@@ -536,7 +545,7 @@ namespace Quest2DTo3D
             sunAzimuthDegrees = targetAzim;
             cloudCoverage = targetClouds;
             ApplyDynamicSunLighting(immediateProbeRefresh: true);
-            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
+            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay, IsLoungeActive);
             OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
         }
 
@@ -568,6 +577,22 @@ namespace Quest2DTo3D
             SetSpatialSoundEnabled(!spatialSoundEnabled);
         }
 
+        public void SetLoungeMusicEnabled(bool enabled)
+        {
+            if (loungeMusicEnabled == enabled)
+                return;
+
+            loungeMusicEnabled = enabled;
+            UserPreferences.SetLoungeMusicEnabled(loungeMusicEnabled);
+            _envAudio?.SetLoungeMusicEnabled(loungeMusicEnabled);
+            OnLoungeMusicChanged?.Invoke(loungeMusicEnabled);
+        }
+
+        public void ToggleLoungeMusic()
+        {
+            SetLoungeMusicEnabled(!loungeMusicEnabled);
+        }
+
         public void SetSunElevation(float elevationDegrees)
         {
             SetSunAngles(elevationDegrees, sunAzimuthDegrees);
@@ -592,7 +617,7 @@ namespace Quest2DTo3D
 
             // Classify nearest TimeOfDay label from live sun height
             _timeOfDay = ClassifyTimeOfDayFromSunAngles(sunElevationDegrees, sunAzimuthDegrees);
-            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
+            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay, IsLoungeActive);
 
             ApplyDynamicSunLighting(immediateProbeRefresh: false);
             OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
@@ -652,7 +677,7 @@ namespace Quest2DTo3D
                 }
             }
 
-            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay);
+            _envAudio?.SetEnvironmentState(_isBeachActive, _timeOfDay, IsLoungeActive);
             OnBeachActiveChanged?.Invoke(_isBeachActive);
         }
 
@@ -706,13 +731,22 @@ namespace Quest2DTo3D
             else
                 _activeBeachBindings = null;
 
+            // Snap to the newly loaded location's tailored sun angle & cloud preset for the current time of day
+            _isTransitioningTime = false;
+            GetTimeOfDayPreset(_timeOfDay, out sunElevationDegrees, out sunAzimuthDegrees, out cloudCoverage);
             ApplyDynamicSunLighting(immediateProbeRefresh: true);
+            OnSunAnglesChanged?.Invoke(sunElevationDegrees, sunAzimuthDegrees);
             _envAudio?.Initialize(
                 campfireLight != null ? campfireLight.transform : null,
                 _isBeachActive,
                 _timeOfDay,
                 environmentVolume,
-                spatialSoundEnabled);
+                spatialSoundEnabled,
+                IsLoungeActive,
+                loungeMusicEnabled,
+                _activeLoungeBindings != null && _activeLoungeBindings.frontRailingRoot != null
+                    ? _activeLoungeBindings.frontRailingRoot.transform
+                    : null);
 
             // Resolve any screen & HUD clipping against the newly loaded scene's colliders while faded to black
             Physics.SyncTransforms();

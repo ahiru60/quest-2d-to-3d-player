@@ -33,6 +33,7 @@ Shader "Quest2DTo3D/BeachMountainPBR"
 
         _HorizonFogColor ("Horizon Atmospheric Tint", Color) = (0.56, 0.65, 0.74, 1)
         _AtmosphereDensity ("Atmosphere Perspective Density", Range(0.0, 1.0)) = 0.12
+        [HideInInspector] _XRMotionVectorsPass("_XRMotionVectorsPass", Float) = 1.0
     }
 
     SubShader
@@ -175,20 +176,25 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 float macroNoise = FastFbm2(posWS.xz * 0.018 + posWS.y * 0.025);
                 float strata = sin(posWS.y * 0.38 + macroNoise * 6.2) * 0.5 + 0.5;
 
-                // 1. Fast Biplanar Seamless Cliff Rock (2 albedo + 1 lichen + 1 normal = 4 fetches vs 18!)
+                // 1. Fast Cliff Rock (1 dominant-axis tap on Quest mobile, biplanar + lichen on PC)
                 float2 rockUvSide, rockUvTop;
                 float topWeight;
                 ComputeBiplanarUVs(posWS, geomN, _RockScale, rockUvSide, rockUvTop, topWeight);
 
-                half3 rockSide = SAMPLE_TEXTURE2D(_RockAlbedo, sampler_RockAlbedo, rockUvSide).rgb;
-                half3 rockTop = SAMPLE_TEXTURE2D(_RockAlbedo, sampler_RockAlbedo, rockUvTop).rgb;
-                half3 baseStone = lerp(rockSide, rockTop, (half)topWeight) * (half3)_RockTint.rgb;
+                #if defined(SHADER_API_MOBILE)
+                    float2 domRockUvMobile = topWeight > 0.5 ? rockUvTop : rockUvSide;
+                    half3 rockAlbedo = SAMPLE_TEXTURE2D(_RockAlbedo, sampler_RockAlbedo, domRockUvMobile).rgb * (half3)_RockTint.rgb;
+                #else
+                    half3 rockSide = SAMPLE_TEXTURE2D(_RockAlbedo, sampler_RockAlbedo, rockUvSide).rgb;
+                    half3 rockTop = SAMPLE_TEXTURE2D(_RockAlbedo, sampler_RockAlbedo, rockUvTop).rgb;
+                    half3 baseStone = lerp(rockSide, rockTop, (half)topWeight) * (half3)_RockTint.rgb;
 
-                // Subtle macro breakup + weathered lichen patches
-                float2 rotLichenUv = float2(rockUvSide.x * 0.55 - rockUvSide.y * 0.41, rockUvSide.x * 0.41 + rockUvSide.y * 0.55) + 0.37;
-                half3 lichenCol = SAMPLE_TEXTURE2D(_LichenAlbedo, sampler_LichenAlbedo, rotLichenUv).rgb * (half3)_LichenTint.rgb;
-                half lichenMask = (half)(smoothstep(0.36, 0.74, macroNoise) * smoothstep(-0.5, 4.0, posWS.y));
-                half3 rockAlbedo = lerp(baseStone, lichenCol, lichenMask * 0.55h);
+                    // Subtle macro breakup + weathered lichen patches
+                    float2 rotLichenUv = float2(rockUvSide.x * 0.55 - rockUvSide.y * 0.41, rockUvSide.x * 0.41 + rockUvSide.y * 0.55) + 0.37;
+                    half3 lichenCol = SAMPLE_TEXTURE2D(_LichenAlbedo, sampler_LichenAlbedo, rotLichenUv).rgb * (half3)_LichenTint.rgb;
+                    half lichenMask = (half)(smoothstep(0.36, 0.74, macroNoise) * smoothstep(-0.5, 4.0, posWS.y));
+                    half3 rockAlbedo = lerp(baseStone, lichenCol, lichenMask * 0.55h);
+                #endif
 
                 // Geological sandstone/basalt color strata
                 half3 warmBand = half3(1.10h, 1.02h, 0.92h);
@@ -238,6 +244,7 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                     half3 mossAlbedo = mossTex * lerp((half3)_DeepMossTint.rgb, (half3)_MossTint.rgb, (half)macroNoise);
                     albedo = lerp(rockAlbedo, mossAlbedo, mossMask);
 
+                    #if !defined(SHADER_API_MOBILE)
                     if (camDist < mossNormMaxDist)
                     {
                         half3 mn = UnpackNormal(SAMPLE_TEXTURE2D(_MossNormal, sampler_MossNormal, mossUv));
@@ -245,6 +252,7 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                         half3 mossN = normalize((half3)geomN + half3(mn.x, 0.0h, mn.y));
                         normalWS = normalize(lerp(rockN, mossN, mossMask));
                     }
+                    #endif
 
                     roughness = lerp(rockRough, 0.90h, mossMask);
                     ao = lerp(rockAO, 0.86h, mossMask);
@@ -380,6 +388,31 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
                 return half4(NormalizeNormalPerPixel(IN.normalWS), 0.0);
             }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "XRMotionVectors"
+            Tags { "LightMode" = "XRMotionVectors" }
+            ColorMask RGBA
+
+            Stencil
+            {
+                WriteMask 1
+                Ref 1
+                Comp Always
+                Pass Replace
+            }
+
+            HLSLPROGRAM
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
+            #pragma shader_feature_local_vertex _ADD_PRECOMPUTED_VELOCITY
+            #define APPLICATION_SPACE_WARP_MOTION 1
+
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/BakedLitInput.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
             ENDHLSL
         }
     }

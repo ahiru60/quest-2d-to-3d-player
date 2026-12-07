@@ -741,7 +741,7 @@ namespace Quest2DTo3D.Editor
             if (mainCamera != null)
             {
                 mainCamera.clearFlags = CameraClearFlags.Skybox;
-                mainCamera.farClipPlane = 240f;
+                mainCamera.farClipPlane = 709.68f;
             }
             if (darkCinemaFloor != null)
                 darkCinemaFloor.SetActive(false);
@@ -896,7 +896,7 @@ namespace Quest2DTo3D.Editor
             cam.clearFlags = CameraClearFlags.Skybox;
             cam.fieldOfView = 72f;
             cam.nearClipPlane = 0.05f;
-            cam.farClipPlane = 240f;
+            cam.farClipPlane = 709.68f;
             cam.allowMSAA = true;
             cam.allowHDR = false;
 

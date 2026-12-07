@@ -86,7 +86,7 @@ namespace Quest2DTo3D.Editor
         public static void ConfigureAndroidQuestSettings()
         {
             PlayerSettings.companyName = "Quest2DTo3D";
-            PlayerSettings.productName = "Quest 2D-to-3D Player";
+            PlayerSettings.productName = "Stage3D";
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.quest2dto3d.player");
 
             PlayerSettings.colorSpace = ColorSpace.Linear;
@@ -97,7 +97,8 @@ namespace Quest2DTo3D.Editor
             PlayerSettings.graphicsJobs = true;
             PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
             PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel29;
-            PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
+            PlayerSettings.Android.targetSdkVersion = (AndroidSdkVersions)34;
+            PlayerSettings.Android.preferredInstallLocation = AndroidPreferredInstallLocation.Auto;
 
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLES3 });
@@ -194,14 +195,31 @@ namespace Quest2DTo3D.Editor
                 if (questFeature != null)
                 {
                     questFeature.enabled = true;
+                    // Quest 1 is no longer supported on Meta Horizon Store
+                    var questSo = new SerializedObject(questFeature);
+                    var devicesProp = questSo.FindProperty("targetDevices");
+                    if (devicesProp != null && devicesProp.isArray)
+                    {
+                        for (int i = 0; i < devicesProp.arraySize; i++)
+                        {
+                            var devProp = devicesProp.GetArrayElementAtIndex(i);
+                            var manifestNameProp = devProp.FindPropertyRelative("manifestName");
+                            var enabledProp = devProp.FindPropertyRelative("enabled");
+                            if (manifestNameProp != null && enabledProp != null && manifestNameProp.stringValue == "quest")
+                            {
+                                enabledProp.boolValue = false;
+                            }
+                        }
+                        questSo.ApplyModifiedPropertiesWithoutUndo();
+                    }
                     EditorUtility.SetDirty(questFeature);
                 }
 
-                // Keep Subsampled Foveated Rendering disabled so 4x MSAA stays crisp edge-to-edge on Quest
+                // Enable Foveated Rendering so Beach mode can use Fixed Foveated Rendering (Dark Theater sets level=0)
                 var foveatedFeature = openXrAndroid.GetFeature<FoveatedRenderingFeature>();
                 if (foveatedFeature != null)
                 {
-                    foveatedFeature.enabled = false;
+                    foveatedFeature.enabled = true;
                     var fovSo = new SerializedObject(foveatedFeature);
                     var subsampledProp = fovSo.FindProperty("enableSubsampledLayout");
                     if (subsampledProp != null) subsampledProp.boolValue = false;
@@ -211,6 +229,18 @@ namespace Quest2DTo3D.Editor
                     if (dynProp != null) dynProp.boolValue = false;
                     fovSo.ApplyModifiedPropertiesWithoutUndo();
                     EditorUtility.SetDirty(foveatedFeature);
+                }
+
+                // Enable Meta Quest Application SpaceWarp (XR_FB_space_warp, left-handed NDC)
+                var spaceWarpFeature = openXrAndroid.GetFeature<SpaceWarpFeature>();
+                if (spaceWarpFeature != null)
+                {
+                    spaceWarpFeature.enabled = true;
+                    var swSo = new SerializedObject(spaceWarpFeature);
+                    var rhNdcProp = swSo.FindProperty("m_UseRightHandedNDC");
+                    if (rhNdcProp != null) rhNdcProp.boolValue = false;
+                    swSo.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(spaceWarpFeature);
                 }
 
                 // Enable 90 Hz display refresh rate request via XR_FB_display_refresh_rate
@@ -325,7 +355,7 @@ namespace Quest2DTo3D.Editor
             cam.clearFlags = CameraClearFlags.Skybox;
             cam.backgroundColor = new Color(0.02f, 0.025f, 0.04f, 1f);
             cam.nearClipPlane = 0.05f;
-            cam.farClipPlane = 380f;
+            cam.farClipPlane = 709.68f;
             cam.allowMSAA = true;
             cam.allowHDR = true;
             camGo.AddComponent<AudioListener>();

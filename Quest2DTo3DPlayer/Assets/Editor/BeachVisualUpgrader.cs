@@ -895,7 +895,7 @@ namespace Quest2DTo3D.Editor
             {
                 cam.allowHDR = true;
                 cam.allowMSAA = true;
-                cam.farClipPlane = 380f;
+                cam.farClipPlane = 709.68f;
                 var camData = cam.GetComponent<UniversalAdditionalCameraData>();
                 if (camData == null)
                     camData = cam.gameObject.AddComponent<UniversalAdditionalCameraData>();

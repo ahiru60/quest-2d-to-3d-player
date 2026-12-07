@@ -383,6 +383,7 @@ namespace Quest2DTo3D
 
         private void Awake()
         {
+            Application.runInBackground = true;
             AudioListener.pause = false;
             AudioListener.volume = 1f;
             Application.quitting += HandleApplicationQuitting;
@@ -743,11 +744,13 @@ namespace Quest2DTo3D
             if (pauseStatus)
             {
                 UserPreferences.SaveNow();
-                SuspendMediaForLifecycle();
             }
-            else if (_appFocused)
+            else
             {
-                ResumeMediaAfterLifecycle();
+                // Seamless multitasking: ensure playback continues cleanly if returning from background
+                AudioListener.pause = false;
+                if (_suspendedByLifecycle)
+                    ResumeMediaAfterLifecycle();
             }
         }
 
@@ -756,12 +759,14 @@ namespace Quest2DTo3D
             _appFocused = hasFocus;
             if (!hasFocus)
             {
+                // Do NOT pause video or browser playback when Horizon OS menu opens or user interacts with another app
                 UserPreferences.SaveNow();
-                SuspendMediaForLifecycle();
             }
-            else if (!_appPaused)
+            else
             {
-                ResumeMediaAfterLifecycle();
+                AudioListener.pause = false;
+                if (_suspendedByLifecycle)
+                    ResumeMediaAfterLifecycle();
             }
         }
 

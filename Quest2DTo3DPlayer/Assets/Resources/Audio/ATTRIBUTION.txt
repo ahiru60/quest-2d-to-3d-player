@@ -16,3 +16,12 @@ Ambient Environment Audio Attributions (Wikimedia Commons)
 4. NightCrickets.ogg
    Source: https://commons.wikimedia.org/wiki/File:Country_night_noise.ogg
    License: Public Domain
+
+
+5. LoungeTerraceBreeze.mp3 (Wind Blowing Ambience)
+   Source: https://mixkit.co/free-sound-effects/wind/
+   License: Mixkit Free License (Royalty-Free)
+
+6. LoungeAmbientMusic.mp3 (Valley Sunset)
+   Source: https://mixkit.co/free-stock-music/ambient/
+   License: Mixkit Free License (Royalty-Free)

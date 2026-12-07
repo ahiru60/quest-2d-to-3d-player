@@ -41,6 +41,7 @@ Shader "Quest2DTo3D/BeachSand"
         _CoveCurvature ("Cove Bay Curvature", Float) = 0.01
         _HorizonFogColor ("Horizon Atmospheric Blend", Color) = (0.56, 0.64, 0.72, 1)
         _AtmosphereDensity ("Atmosphere Haze Density", Range(0.0, 1.0)) = 0.16
+        [HideInInspector] _XRMotionVectorsPass("_XRMotionVectorsPass", Float) = 1.0
     }
 
     SubShader
@@ -266,27 +267,22 @@ Shader "Quest2DTo3D/BeachSand"
                 // 1. DRY SAND PBR MAPS (Albedo + Packed ORH + Multi-scale Normals)
                 // -----------------------------------------------------------------
                 half3 dryA = SAMPLE_TEXTURE2D(_DryAlbedo, sampler_DryAlbedo, uvPrimary).rgb;
-                half3 dryMacro = SAMPLE_TEXTURE2D(_DryAlbedo, sampler_DryAlbedo, uvMacro).rgb;
-                half3 dryCol = lerp(dryA, dryA * (dryMacro * 1.38h + 0.30h), 0.45h) * (half3)_DryTint.rgb;
-
                 #if defined(SHADER_API_MOBILE)
+                    half3 dryCol = dryA * (half3)_DryTint.rgb;
                     half dryRough = lerp((half)_DryRoughnessMin, (half)_DryRoughnessMax, dryRoughMap);
                 #else
+                    half3 dryMacro = SAMPLE_TEXTURE2D(_DryAlbedo, sampler_DryAlbedo, uvMacro).rgb;
+                    half3 dryCol = lerp(dryA, dryA * (dryMacro * 1.38h + 0.30h), 0.45h) * (half3)_DryTint.rgb;
                     half dryMacroRough = SAMPLE_TEXTURE2D(_DryORH, sampler_DryORH, uvMacro).g;
                     half dryRough = lerp((half)_DryRoughnessMin, (half)_DryRoughnessMax, lerp(dryRoughMap, dryMacroRough, 0.25h));
                 #endif
 
                 half3 nDry = UnpackNormalScale(SAMPLE_TEXTURE2D(_DryNormal, sampler_DryNormal, uvPrimary), (half)_NormalStrength);
 
-                // Close-up tactile individual sand grain normal (tightened on Quest to save bandwidth at distance!)
-                #if defined(SHADER_API_MOBILE)
-                    const float grainMaxDist = 10.0;
-                    const float grainFadeStart = 3.0;
-                #else
-                    const float grainMaxDist = 22.0;
-                    const float grainFadeStart = 4.5;
-                #endif
-
+                // Close-up tactile individual sand grain normal (PC only; saves 1 texture tap + RNM blend per close sand pixel on Quest!)
+                #if !defined(SHADER_API_MOBILE)
+                const float grainMaxDist = 22.0;
+                const float grainFadeStart = 4.5;
                 UNITY_BRANCH
                 if (camDist < grainMaxDist)
                 {
@@ -295,6 +291,7 @@ Shader "Quest2DTo3D/BeachSand"
                     half3 nGrain = UnpackNormalScale(SAMPLE_TEXTURE2D(_GrainNormal, sampler_GrainNormal, uvGrain), (half)_GrainStrength * grainFade);
                     nDry = BlendNormalsRNM(nDry, nGrain);
                 }
+                #endif
 
                 // -----------------------------------------------------------------
                 // 2. WET TIDAL SAND PBR BLEND (Skipped on ~85% dry beach!)
@@ -441,15 +438,26 @@ Shader "Quest2DTo3D/BeachSand"
                 half sharedReflRough = lerp(aaRoughness, grazingRough, saturate(grazingFresnel * 1.35h));
                 sharedReflRough = lerp(sharedReflRough, wetFilmRough, clearCoatMask);
 
-                half3 probeEnv = GlossyEnvironmentReflection((half3)reflDir, sharedReflRough, aoFactor.indirectAmbientOcclusion);
-
-                // Live analytical coastal sky gradient fallback reusing bakedGI (saves an extra SampleSH per pixel!)
+                // Live analytical coastal sky gradient (reused directly on dry sand on Quest to save a cubemap fetch!)
                 half invRY = 1.0h - saturate((half)reflDir.y);
                 half reflHoriz = invRY * invRY * invRY;
                 half3 analyticalSky = lerp(bakedGI * 1.15h, (half3)_HorizonFogColor.rgb * 1.15h, reflHoriz) * aoFactor.indirectAmbientOcclusion;
-                half probeLum = dot(probeEnv, half3(0.3h, 0.6h, 0.1h));
-                half probeValid = saturate(probeLum * 6.0h);
-                half3 envIrradiance = lerp(analyticalSky, probeEnv, probeValid);
+                #if defined(SHADER_API_MOBILE)
+                    half3 envIrradiance = analyticalSky;
+                    UNITY_BRANCH
+                    if (clearCoatMask > 0.01h)
+                    {
+                        half3 probeEnv = GlossyEnvironmentReflection((half3)reflDir, sharedReflRough, aoFactor.indirectAmbientOcclusion);
+                        half probeLum = dot(probeEnv, half3(0.3h, 0.6h, 0.1h));
+                        half probeValid = saturate(probeLum * 6.0h);
+                        envIrradiance = lerp(analyticalSky, probeEnv, probeValid);
+                    }
+                #else
+                    half3 probeEnv = GlossyEnvironmentReflection((half3)reflDir, sharedReflRough, aoFactor.indirectAmbientOcclusion);
+                    half probeLum = dot(probeEnv, half3(0.3h, 0.6h, 0.1h));
+                    half probeValid = saturate(probeLum * 6.0h);
+                    half3 envIrradiance = lerp(analyticalSky, probeEnv, probeValid);
+                #endif
 
                 // Standard URP PBR Indirect Lighting (Diffuse GI + GGX IBL Specular)
                 half3 indirectColor = bakedGI * brdfData.diffuse * aoFactor.indirectAmbientOcclusion
@@ -632,6 +640,31 @@ Shader "Quest2DTo3D/BeachSand"
                 float3 normalWS = normalize(tWS * tsN.x + bWS * tsN.y + geomN * tsN.z);
                 return half4(NormalizeNormalPerPixel(normalWS), 0.0);
             }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "XRMotionVectors"
+            Tags { "LightMode" = "XRMotionVectors" }
+            ColorMask RGBA
+
+            Stencil
+            {
+                WriteMask 1
+                Ref 1
+                Comp Always
+                Pass Replace
+            }
+
+            HLSLPROGRAM
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
+            #pragma shader_feature_local_vertex _ADD_PRECOMPUTED_VELOCITY
+            #define APPLICATION_SPACE_WARP_MOTION 1
+
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/BakedLitInput.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
             ENDHLSL
         }
     }

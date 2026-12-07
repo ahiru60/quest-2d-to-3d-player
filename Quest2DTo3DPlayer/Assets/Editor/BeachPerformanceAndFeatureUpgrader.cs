@@ -339,7 +339,7 @@ namespace Quest2DTo3D.Editor
                 cam.allowMSAA = true;
                 cam.allowHDR = true;
                 cam.useOcclusionCulling = true;
-                cam.farClipPlane = 340f;
+                cam.farClipPlane = 709.68f;
 
                 var camData = cam.GetComponent<UniversalAdditionalCameraData>();
                 if (camData == null)

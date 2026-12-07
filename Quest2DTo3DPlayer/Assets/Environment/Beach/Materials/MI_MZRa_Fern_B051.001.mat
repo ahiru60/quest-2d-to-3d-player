@@ -112,7 +112,7 @@ Material:
     - _SSSStrength: 0.57
     - _Smoothness: 0
     - _SmoothnessTextureChannel: 0
-    - _SpecStrength: 0.196
+    - _SpecStrength: 0.358
     - _SpecularHighlights: 1
     - _SrcBlend: 1
     - _SrcBlendAlpha: 1

@@ -1,4 +1,4 @@
-Shader "Quest2DTo3D/BeachDynamicSky"
+Shader "Quest2DTo3D/BeachDynamicSkyy"
 {
     Properties
     {
@@ -148,7 +148,9 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 horizonCol = lerp(horizonCol, goldenHorizon, sunsetBell * 0.92);
                 horizonCol = lerp(horizonCol, twilightHorizon, twilightBell * 0.68);
 
-                float3 groundDeep = lerp(float3(0.006, 0.012, 0.026), float3(0.10, 0.16, 0.24), dayWeight);
+                // Shaded lower hemisphere (coastal/ocean & deep nadir tone)
+                float3 groundDeep = lerp(float3(0.005, 0.012, 0.024), float3(0.14, 0.28, 0.42), dayWeight);
+                groundDeep = lerp(groundDeep, float3(0.18, 0.11, 0.14), sunsetBell * 0.65);
 
                 float3 sunScatterTint = lerp(float3(1.0, 0.38, 0.12), _SunColor.rgb, smoothstep(-0.02, 0.32, sunElev));
                 float3 discCol = lerp(float3(1.0, 0.54, 0.22), float3(1.0, 0.98, 0.93), smoothstep(0.0, 0.25, sunElev));
@@ -266,6 +268,19 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 return tint * (core * twinkle * mag);
             }
 
+            // Continuous shaded lower-hemisphere helper (ocean/ground falloff + directional sun/moon shading)
+            inline half3 ShadeLowerHemisphere(half up, half3 horizonCol, half3 groundDeep, half3 sunScatterTint, half sunCos, half sunVis)
+            {
+                half depthT = saturate(-up / 0.55h);
+                half smoothDepth = depthT * depthT * (3.0h - 2.0h * depthT);
+                half3 shadedLower = lerp(horizonCol * 0.94h, groundDeep, smoothDepth);
+
+                // Subtle directional rim/glint toward the sun direction so the lower hemisphere has natural shading
+                half sunGlint = pow(saturate(sunCos), 6.0h) * sunVis * (1.0h - smoothDepth * 0.7h);
+                shadedLower += sunScatterTint * (sunGlint * 0.22h);
+                return shadedLower;
+            }
+
             half4 Frag(Varyings IN) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
@@ -275,14 +290,8 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 half up = dir.y;
 
                 half3 horizonCol = IN.horizonDiscG.xyz;
-
-                // Fast early-out for below-horizon pixels (zero sun/mie/cloud/star ALU!)
-                UNITY_BRANCH
-                if (up < -0.05h)
-                {
-                    half3 groundCol = lerp(horizonCol * 0.72h, IN.groundOvc.xyz, saturate(-up * 4.5h));
-                    return half4(groundCol * (half)_Exposure, 1.0h);
-                }
+                half3 groundDeep = IN.groundOvc.xyz;
+                half3 sunScatterTint = IN.scatterDiscB.xyz;
 
                 float3 sunDirF  = IN.sunDirVis.xyz;
                 half   sunVis   = (half)IN.sunDirVis.w;
@@ -300,6 +309,14 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 half  sunCos   = (half)sunCosF;
                 half  moonCos  = (half)moonCosF;
 
+                // Fast early-out deep below horizon with smooth shading
+                UNITY_BRANCH
+                if (up < -0.22h)
+                {
+                    half3 deepCol = ShadeLowerHemisphere(up, horizonCol, groundDeep, sunScatterTint, sunCos, sunVis);
+                    return half4(deepCol * (half)_Exposure, 1.0h);
+                }
+
                 // =========================================================================
                 // 1. RAYLEIGH + OZONE ATMOSPHERIC GRADIENT (FP16, ZERO POW, ZERO SQRT!)
                 // =========================================================================
@@ -309,8 +326,7 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 half horizonCurve = lerp(invUp2 * invUp, invUp2, sunsetBell * 0.55h);
                 half midCurve = skyUp * (2.0h - skyUp);
 
-                half3 zenithCol      = IN.zenithDiscR.xyz;
-                half3 sunScatterTint = IN.scatterDiscB.xyz;
+                half3 zenithCol = IN.zenithDiscR.xyz;
 
                 half3 skyCol = lerp(zenithCol, horizonCol, saturate(horizonCurve * (half)_AtmosphereThickness));
                 skyCol = lerp(skyCol, zenithCol * 0.88h, midCurve * 0.25h);
@@ -321,12 +337,6 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                     half antiSolar = saturate(-sunCos * 0.5h + 0.5h);
                     skyCol += half3(0.52h, 0.34h, 0.46h)
                         * (sunsetBell * smoothstep(0.0h, 0.14h, skyUp) * (1.0h - smoothstep(0.14h, 0.42h, skyUp)) * antiSolar * 0.32h);
-                }
-
-                // Narrow horizon transition band [-0.05..0]
-                if (up < 0.0h)
-                {
-                    skyCol = lerp(horizonCol * 0.72h, IN.groundOvc.xyz, saturate(-up * 4.5h));
                 }
 
                 // =========================================================================
@@ -367,12 +377,10 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 half cirrusMask = 0.0h;
                 half4 cloudRGBA = half4(0.0h, 0.0h, 0.0h, 0.0h);
 
-                bool hasClouds = (up > 0.010h) && (_CloudCoverage > 0.01 || _CirrusCoverage > 0.01 || (nightWeight > 0.01h && _MilkyWayIntensity > 0.01));
+                bool hasClouds = (up > -0.03h) && (_CloudCoverage > 0.01 || _CirrusCoverage > 0.01 || (nightWeight > 0.01h && _MilkyWayIntensity > 0.01));
                 UNITY_BRANCH
                 if (hasClouds)
                 {
-                    // Seamless 360-degree upper-hemisphere UV using fast polynomial azimuth + seam-free explicit LOD
-                    // (Eliminates slow atan2 + ddx/ddy + SAMPLE_TEXTURE2D_GRAD stalls on Quest Adreno GPUs!)
                     float azimU = FastAzimuth01(dirF.x, dirF.z);
                     half elevV = FastASin01(skyUp) * 0.63661977h;
                     float2 cloudUV = float2(azimU + windYaw, lerp(0.032, 0.992, (float)elevV));
@@ -383,8 +391,9 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                     if (_CirrusCoverage > 0.01)
                     {
                         half cirrusThresh = IN.cirrusLitThr.w;
+                        half cirrusFade = smoothstep(-0.03h, 0.10h, up);
                         cirrusMask = smoothstep(cirrusThresh, cirrusThresh + 0.42h, cloudRGBA.b)
-                                   * smoothstep(0.018h, 0.18h, up) * 0.46h;
+                            * smoothstep(0.0h, 0.16h, up) * 0.46h * cirrusFade;
                     }
 
                     // Cumulus & stratocumulus density from R (puffy cumulus), G (soft body), A (fine detail/overcast)
@@ -399,7 +408,7 @@ Shader "Quest2DTo3D/BeachDynamicSky"
 
                         half tCov = saturate((combined - IN.cloudSunCovMin.w) * IN.cloudAmbInvSpn.w);
                         half smoothCov = tCov * tCov * (3.0h - 2.0h * tCov);
-                        half horizFade = smoothstep(0.012h, 0.095h, up);
+                        half horizFade = smoothstep(-0.025h, 0.09h, up);
                         cumulusDensity = saturate(smoothCov * (half)_CloudDensity * horizFade);
                     }
                 }
@@ -490,12 +499,9 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                 {
                     half activeCos = useSun ? sunCos : moonCos;
 
-                    // Single-tap volumetric shading: derive sunlit crowns vs cool shadowed bases directly from RGBA
-                    // (Saves 50% cloud texture bandwidth + 3x exp() calls per cloud pixel on Quest!)
                     half crownMask = saturate(cloudRGBA.r * 0.85h + cloudRGBA.a * 0.30h - cloudRGBA.g * 0.38h + 0.25h);
                     half shadowOpt = (cloudRGBA.g * 1.15h + cloudRGBA.r * 0.30h) * (half)_CloudDensity;
 
-                    // Fast rational Beer-Powder approximation (zero exp()!) + Schlick silver-lining phase
                     half beer = max(rcp(1.0h + shadowOpt * 2.2h), rcp(1.0h + shadowOpt * 0.55h) * 0.55h);
                     half powder = 1.0h - rcp(1.0h + cumulusDensity * 3.8h);
                     half phase = SchlickPhase(activeCos, 0.68h) * 1.45h + 0.34h;
@@ -504,11 +510,22 @@ Shader "Quest2DTo3D/BeachDynamicSky"
                     half3 cloudCol = IN.cloudAmbInvSpn.xyz * lerp(0.50h, 1.08h, crownMask) + IN.cloudSunCovMin.xyz * directLit;
 
                     // Distance aerial perspective mist toward the horizon
-                    half aerialFade = saturate((1.0h - smoothstep(0.02h, 0.32h, up)) * 0.58h);
+                    half aerialFade = saturate((1.0h - smoothstep(0.01h, 0.32h, up)) * 0.58h);
                     cloudCol = lerp(cloudCol, horizonCol, aerialFade);
 
                     half cloudAlpha = saturate(cumulusDensity * 1.28h);
                     skyCol = lerp(skyCol, cloudCol, cloudAlpha);
+                }
+
+                // =========================================================================
+                // 6. SHADED LOWER-HEMISPHERE BLEND (NO HARD LINE OR STEP)
+                // =========================================================================
+                if (up < 0.0h)
+                {
+                    half3 lowerCol = ShadeLowerHemisphere(up, horizonCol, groundDeep, sunScatterTint, sunCos, sunVis);
+                    half blendT = saturate(-up / 0.22h);
+                    half smoothBlend = blendT * blendT * (3.0h - 2.0h * blendT);
+                    skyCol = lerp(skyCol, lowerCol, smoothBlend);
                 }
 
                 return half4(skyCol * (half)_Exposure, 1.0h);

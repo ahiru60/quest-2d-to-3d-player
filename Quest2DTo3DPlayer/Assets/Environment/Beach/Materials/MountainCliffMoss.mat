@@ -75,6 +75,7 @@ Material:
     - _MossSlopeSharpness: 0.2
     - _RockNormalStrength: 1.22
     - _RockScale: 0.055
+    - _XRMotionVectorsPass: 1
     m_Colors:
     - _DeepMossTint: {r: 0.28, g: 0.44, b: 0.24, a: 1}
     - _HorizonFogColor: {r: 0.5632717, g: 0.67618304, b: 0.7923661, a: 1}

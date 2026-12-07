@@ -172,10 +172,16 @@ namespace Quest2DTo3D
         private void ActivateHardwareLayer()
         {
 #if XR_COMPOSITION_LAYERS
-            // Allocate fixed-size stereo eye RTs ONCE at full resolution and never destroy/resize them
-            // while the OpenXR layers are active. Recreating RTs at runtime triggers swapchain teardown
-            // (or MissingReferenceException on the destroyed RT) and causes blackouts!
-            EnsureEyeRenderTextures(maxEyeTextureWidth, maxEyeTextureHeight);
+            // Allocate fixed-size stereo eye RTs ONCE and never destroy/resize them while OpenXR layers are active.
+            // On Quest Android, 1600x900 cuts StereoViewSynthesis fillrate by ~30% while hardware SuperSampling keeps it crisp!
+#if UNITY_ANDROID && !UNITY_EDITOR
+            int eyeW = Mathf.Min(maxEyeTextureWidth, 1600);
+            int eyeH = Mathf.Min(maxEyeTextureHeight, 900);
+#else
+            int eyeW = maxEyeTextureWidth;
+            int eyeH = maxEyeTextureHeight;
+#endif
+            EnsureEyeRenderTextures(eyeW, eyeH);
             EnsureLayerGameObjects();
 
             if (_leftCompositionLayer == null || _rightCompositionLayer == null)

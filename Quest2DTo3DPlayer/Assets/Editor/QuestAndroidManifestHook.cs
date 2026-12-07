@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using System.Xml;
 using UnityEditor.Android;
 using UnityEngine;
@@ -13,6 +14,7 @@ namespace Quest2DTo3D.Editor
     {
         public int callbackOrder => 99;
 
+        private const int RequiredCompileSdk = 36;
         private const string Media3Version = "1.11.1";
         private const string NextLibVersion = "1.11.1-0.19.0";
         private const string WebKitVersion = "1.12.1";
@@ -21,8 +23,10 @@ namespace Quest2DTo3D.Editor
         public void OnPostGenerateGradleAndroidProject(string path)
         {
             PatchAndroidManifest(path);
+            PatchLauncherManifest(path);
             PatchUnityLibraryBuildGradle(path);
             PatchLauncherNoCompress(path);
+            PatchCompileSdk(path);
         }
 
         private static void PatchAndroidManifest(string unityLibraryPath)
@@ -63,6 +67,27 @@ namespace Quest2DTo3D.Editor
 
             doc.Save(manifestPath);
             Debug.Log("[QuestAndroidManifestHook] Injected controller-required VR manifest (hand tracking disabled) + storage/network/WebView attributes.");
+        }
+
+        private static void PatchLauncherManifest(string unityLibraryPath)
+        {
+            string launcherManifest = Path.Combine(Path.GetDirectoryName(unityLibraryPath) ?? "", "launcher", "src", "main", "AndroidManifest.xml");
+            if (!File.Exists(launcherManifest))
+                return;
+
+            var doc = new XmlDocument();
+            doc.Load(launcherManifest);
+
+            if (doc.SelectSingleNode("/manifest") is not XmlElement manifestElem)
+                return;
+
+            const string androidNs = "http://schemas.android.com/apk/res/android";
+            if (manifestElem.GetAttribute("installLocation", androidNs) != "auto")
+            {
+                manifestElem.SetAttribute("installLocation", androidNs, "auto");
+                doc.Save(launcherManifest);
+                Debug.Log("[QuestAndroidManifestHook] Enforced android:installLocation=\"auto\" in launcher/src/main/AndroidManifest.xml.");
+            }
         }
 
         private static void PatchUnityLibraryBuildGradle(string unityLibraryPath)
@@ -152,6 +177,43 @@ namespace Quest2DTo3D.Editor
                     File.WriteAllText(launcherGradle, gradle);
                     Debug.Log("[QuestAndroidManifestHook] Enabled uncompressed .tflite packaging in launcher/build.gradle.");
                 }
+            }
+        }
+
+        private static void PatchCompileSdk(string unityLibraryPath)
+        {
+            string gradleRoot = Path.GetDirectoryName(unityLibraryPath) ?? "";
+            EnsureCompileSdk(Path.Combine(unityLibraryPath, "build.gradle"), RequiredCompileSdk);
+            EnsureCompileSdk(Path.Combine(gradleRoot, "launcher", "build.gradle"), RequiredCompileSdk);
+            EnsureCompileSdk(Path.Combine(unityLibraryPath, "xrmanifest.androidlib", "build.gradle"), RequiredCompileSdk);
+        }
+
+        private static void EnsureCompileSdk(string gradlePath, int minCompileSdk)
+        {
+            if (!File.Exists(gradlePath))
+                return;
+
+            string gradle = File.ReadAllText(gradlePath);
+            bool modified = false;
+
+            string updated = Regex.Replace(
+                gradle,
+                @"^(\s*compileSdk(?:Version)?(?:\s*=\s*|\s+))(\d+)\b",
+                m =>
+                {
+                    if (int.TryParse(m.Groups[2].Value, out int current) && current < minCompileSdk)
+                    {
+                        modified = true;
+                        return m.Groups[1].Value + minCompileSdk;
+                    }
+                    return m.Value;
+                },
+                RegexOptions.Multiline);
+
+            if (modified)
+            {
+                File.WriteAllText(gradlePath, updated);
+                Debug.Log($"[QuestAndroidManifestHook] Set compileSdk {minCompileSdk} (preserving targetSdk) in {gradlePath}.");
             }
         }
 

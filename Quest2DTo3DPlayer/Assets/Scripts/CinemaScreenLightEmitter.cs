@@ -190,12 +190,16 @@ namespace Quest2DTo3D
             EnsureLightCreated();
             UpdateLightPlacement();
 
-            // 1. Sample live video/browser/demo screen color asynchronously at ~18 Hz (128 bytes, zero stall)
-            _sampleTimer += Time.unscaledDeltaTime;
-            if (_sampleTimer >= sampleIntervalSeconds && !_readbackInFlight)
+            // 1. Sample live video/browser/demo screen color asynchronously (skip in bright Beach daytime when bounce light is off)
+            bool isBrightBeachDaytime = _beachController != null && _beachController.IsBeachActive && _beachController.SunElevationDegrees >= 10f;
+            if (!isBrightBeachDaytime)
             {
-                _sampleTimer = 0f;
-                RequestScreenColorSample();
+                _sampleTimer += Time.unscaledDeltaTime;
+                if (_sampleTimer >= sampleIntervalSeconds && !_readbackInFlight)
+                {
+                    _sampleTimer = 0f;
+                    RequestScreenColorSample();
+                }
             }
 
             // 2. Smoothly blend screen color & brightness so cuts/flashes cast silky cinema bounce
@@ -280,7 +284,10 @@ namespace Quest2DTo3D
             if (Mathf.Abs(_screenLight.innerSpotAngle - innerAngle) > 0.05f)
                 _screenLight.innerSpotAngle = innerAngle;
 
-            bool shouldEnable = finalIntensity > 0.02f;
+            // In bright Beach daytime, skip the real-time pixel Spot Light so URP avoids running
+            // _ADDITIONAL_LIGHTS across 200+ Beach renderers when sunlight dominates.
+            bool isBrightBeachDaytime = _beachController != null && _beachController.IsBeachActive && _beachController.SunElevationDegrees >= 10f;
+            bool shouldEnable = finalIntensity > 0.02f && !isBrightBeachDaytime;
             if (_screenLight.enabled != shouldEnable)
                 _screenLight.enabled = shouldEnable;
             _screenLight.color = _smoothedColor;
@@ -319,10 +326,17 @@ namespace Quest2DTo3D
             if (_beachController == null)
                 return 1.0f;
 
-            if (!_beachController.IsBeachActive)
-                return darkTheaterMultiplier;
-
             float elev = _beachController.SunElevationDegrees;
+            if (!_beachController.IsBeachActive)
+            {
+                // Covered Cinema Lounge pavilion: subtle screen bounce by day, rich cinema glow at dusk/night
+                if (elev >= 16f)
+                    return Mathf.Max(daytimeMultiplier, 0.35f);
+                if (elev >= 1.5f)
+                    return Mathf.Lerp(sunsetMultiplier * 1.15f, Mathf.Max(daytimeMultiplier, 0.35f), (elev - 1.5f) / 14.5f);
+                return Mathf.Lerp(darkTheaterMultiplier, sunsetMultiplier * 1.15f, Mathf.Clamp01((elev + 10f) / 11.5f));
+            }
+
             if (elev >= 16f)
                 return daytimeMultiplier;
             if (elev >= 2f)

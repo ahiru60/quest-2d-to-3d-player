@@ -41,6 +41,7 @@ Material:
     - _SpecStrength: 0.24
     - _WindSpeed: 1.55
     - _WindStrength: 0.14
+    - _XRMotionVectorsPass: 1
     m_Colors:
     - _BaseColor: {r: 0.95, g: 1, b: 0.88, a: 1}
     - _HorizonFogColor: {r: 0.5632717, g: 0.67618304, b: 0.7923661, a: 1}

@@ -11,8 +11,7 @@ Material:
   m_Shader: {fileID: 4800000, guid: ef22abe63c7fd534d80a038ce9c227a6, type: 3}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
-  m_ValidKeywords:
-  - _VIEWMODE_VR_STEREO
+  m_ValidKeywords: []
   m_InvalidKeywords: []
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 0
@@ -35,15 +34,16 @@ Material:
     m_Ints: []
     m_Floats:
     - _BezelWidth: 0
-    - _Convergence: 0.65632445
-    - _CornerRadius: 0.052
-    - _DepthStrength: 0.011510941
+    - _Convergence: 0.5
+    - _CornerRadius: 0.063
+    - _DepthStrength: 0.06
     - _InvertDepth: 0
+    - _OffscreenEyeSign: -1
     - _RaymarchSteps: 6
     - _ScreenAspect: 1.7777778
     - _ScreenGlow: 0.24
     - _Sharpness: 0.15
-    - _ViewMode: 0
+    - _ViewMode: 6
     m_Colors:
     - _BezelColor: {r: 0.76, g: 0.84, b: 0.96, a: 0.36}
   m_BuildTextureStacks: []

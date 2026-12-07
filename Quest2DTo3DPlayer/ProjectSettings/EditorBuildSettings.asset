@@ -8,6 +8,12 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/QuestCinema.unity
     guid: bdfb1ac9f0d2b524e81486b79fa9534d
+  - enabled: 1
+    path: Assets/Scenes/BeachEnvironment.unity
+    guid: 7ebe1a96451a3d64daa7e56a9a5c7b72
+  - enabled: 1
+    path: Assets/Scenes/CinemaLounge.unity
+    guid: e6025ff22385c6544a9a0b9f7cf39ce3
   m_configObjects:
     com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

@@ -16,9 +16,11 @@ namespace Quest2DTo3D.Editor
                 return;
 
             var importer = (AudioImporter)assetImporter;
-            bool isCampfire = assetPath.IndexOf("Campfire", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isPointSpatialSource =
+                assetPath.IndexOf("Campfire", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                assetPath.IndexOf("LoungeTerraceBreeze", System.StringComparison.OrdinalIgnoreCase) >= 0;
 
-            importer.forceToMono = isCampfire;
+            importer.forceToMono = isPointSpatialSource;
             importer.ambisonic = false;
 
             var settings = importer.defaultSampleSettings;

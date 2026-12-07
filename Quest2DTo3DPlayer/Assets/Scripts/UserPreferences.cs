@@ -29,6 +29,7 @@ namespace Quest2DTo3D
 
         private const string KeyEnvironmentVolume = Prefix + "EnvironmentVolume";
         private const string KeySpatialSoundEnabled = Prefix + "SpatialSoundEnabled";
+        private const string KeyLoungeMusicEnabled = Prefix + "LoungeMusicEnabled";
 
         private const float FlushDelaySeconds = 0.45f;
 
@@ -98,6 +99,9 @@ namespace Quest2DTo3D
 
         public static bool TryGetSpatialSoundEnabled(out bool value) => TryGetBool(KeySpatialSoundEnabled, out value);
         public static void SetSpatialSoundEnabled(bool value) => SetBool(KeySpatialSoundEnabled, value);
+
+        public static bool TryGetLoungeMusicEnabled(out bool value) => TryGetBool(KeyLoungeMusicEnabled, out value);
+        public static void SetLoungeMusicEnabled(bool value) => SetBool(KeyLoungeMusicEnabled, value);
 
         public static void ClearScreenGeometry()
         {

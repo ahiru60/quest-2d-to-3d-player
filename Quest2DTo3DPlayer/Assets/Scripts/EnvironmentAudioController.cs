@@ -3,25 +3,32 @@ using UnityEngine;
 namespace Quest2DTo3D
 {
     /// <summary>
-    /// Procedural, zero-asset tropical beach ambient soundscape for Meta Quest & Editor:
-    /// - Stereo Ocean Waves (layered incoming swells + surf wash + gentle undertow)
-    /// - 3D-Spatialized Campfire Crackle (positioned at the beach campfire, warm low rumble + crisp pops)
-    /// - Coastal Breeze & Time-of-Day layer (airy daytime sea breeze crossfading into warm tropical night crickets)
-    /// Automatically fades out in Dark Theater mode and pauses/stops cleanly on app pause, focus loss, or quit.
+    /// Spatial ambient soundscape controller for Meta Quest & Editor:
+    /// - Beach Environment: Stereo Ocean Waves, 3D-Spatialized Campfire Crackle, Coastal Breeze & Night Crickets
+    /// - Cinema Lounge Environment: 3D-Spatialized Open-Air Terrace Breeze (positioned at the front glass railing)
+    ///   plus optional, subtle Luxury Lounge Ambient Music (toggleable on/off)
+    /// Automatically crossfades cleanly between environments, time-of-day, and toggles, and pauses/stops cleanly on quit.
     /// </summary>
     public class EnvironmentAudioController : MonoBehaviour
     {
         private const int SampleRate = 24000;
 
-        private AudioSource _oceanSource;
-        private AudioSource _campfireSource;
-        private AudioSource _dayBreezeSource;
-        private AudioSource _nightCricketsSource;
+        // Beach seamless dual-voice loopers (zero-click, zero-gap equal-power crossfade)
+        private SeamlessLoopVoice _oceanVoice;
+        private SeamlessLoopVoice _campfireVoice;
+        private SeamlessLoopVoice _dayBreezeVoice;
+        private SeamlessLoopVoice _nightCricketsVoice;
+
+        // Cinema Lounge seamless dual-voice loopers
+        private SeamlessLoopVoice _loungeBreezeVoice;
+        private SeamlessLoopVoice _loungeMusicVoice;
 
         private AudioClip _oceanClip;
         private AudioClip _campfireClip;
         private AudioClip _dayBreezeClip;
         private AudioClip _nightCricketsClip;
+        private AudioClip _loungeBreezeClip;
+        private AudioClip _loungeMusicClip;
         private bool _oceanClipOwned;
         private bool _campfireClipOwned;
         private bool _dayBreezeClipOwned;
@@ -33,11 +40,16 @@ namespace Quest2DTo3D
         private float _campfireNormGain = 1f;
         private float _dayBreezeNormGain = 1f;
         private float _nightCricketsNormGain = 1f;
+        private float _loungeBreezeNormGain = 1f;
+        private float _loungeMusicNormGain = 1f;
 
         private Transform _campfireAnchor;
+        private Transform _loungeTerraceAnchor;
         private float _masterVolume = 0.35f;
         private bool _beachActive = true;
+        private bool _loungeActive = false;
         private bool _spatialSoundEnabled = true;
+        private bool _loungeMusicEnabled = true;
         private BeachTimeOfDay _timeOfDay = BeachTimeOfDay.Day;
         private bool _appSuspended;
         private bool _isShuttingDown;
@@ -45,20 +57,34 @@ namespace Quest2DTo3D
 
         // Smooth crossfade envelopes so switching environments, time-of-day, or dragging the slider never clicks
         private float _currentEnvFade = 0f;
+        private float _currentLoungeFade = 0f;
+        private float _currentLoungeMusicWeight = 1f;
         private float _currentDayWeight = 1f;
         private float _currentNightWeight = 0f;
         private float _currentCampfireWeight = 0.45f;
 
         public float Volume => _masterVolume;
         public bool IsSpatialSoundEnabled => _spatialSoundEnabled;
+        public bool IsLoungeMusicEnabled => _loungeMusicEnabled;
 
-        public void Initialize(Transform campfireAnchor, bool beachActive, BeachTimeOfDay timeOfDay, float initialVolume, bool spatialSoundEnabled = true)
+        public void Initialize(
+            Transform campfireAnchor,
+            bool beachActive,
+            BeachTimeOfDay timeOfDay,
+            float initialVolume,
+            bool spatialSoundEnabled = true,
+            bool loungeActive = false,
+            bool loungeMusicEnabled = true,
+            Transform loungeTerraceAnchor = null)
         {
             _campfireAnchor = campfireAnchor;
+            _loungeTerraceAnchor = loungeTerraceAnchor;
             _beachActive = beachActive;
+            _loungeActive = !beachActive && loungeActive;
             _timeOfDay = timeOfDay;
             _masterVolume = Mathf.Clamp01(initialVolume);
             _spatialSoundEnabled = spatialSoundEnabled;
+            _loungeMusicEnabled = loungeMusicEnabled;
 
             if (!_initialized)
             {
@@ -80,13 +106,23 @@ namespace Quest2DTo3D
         {
             _spatialSoundEnabled = enabled;
             if (!enabled)
+            {
                 _currentEnvFade = 0f;
+                _currentLoungeFade = 0f;
+            }
             ApplyVolumesAndPlayback();
         }
 
-        public void SetEnvironmentState(bool beachActive, BeachTimeOfDay timeOfDay)
+        public void SetLoungeMusicEnabled(bool enabled)
+        {
+            _loungeMusicEnabled = enabled;
+            ApplyVolumesAndPlayback();
+        }
+
+        public void SetEnvironmentState(bool beachActive, BeachTimeOfDay timeOfDay, bool loungeActive = false)
         {
             _beachActive = beachActive;
+            _loungeActive = !beachActive && loungeActive;
             _timeOfDay = timeOfDay;
             ApplyVolumesAndPlayback();
         }
@@ -120,6 +156,8 @@ namespace Quest2DTo3D
             float rate = dt * 3.5f;
 
             float targetEnvFade = (_spatialSoundEnabled && _beachActive && _masterVolume > 0.001f) ? 1f : 0f;
+            float targetLoungeFade = (_spatialSoundEnabled && _loungeActive && _masterVolume > 0.001f) ? 1f : 0f;
+            float targetLoungeMusic = _loungeMusicEnabled ? 1f : 0f;
             float targetDay = _timeOfDay switch
             {
                 BeachTimeOfDay.Day => 1.0f,
@@ -144,12 +182,16 @@ namespace Quest2DTo3D
             };
 
             _currentEnvFade = Mathf.MoveTowards(_currentEnvFade, targetEnvFade, rate);
+            _currentLoungeFade = Mathf.MoveTowards(_currentLoungeFade, targetLoungeFade, rate);
+            _currentLoungeMusicWeight = Mathf.MoveTowards(_currentLoungeMusicWeight, targetLoungeMusic, rate * 0.7f);
             _currentDayWeight = Mathf.MoveTowards(_currentDayWeight, targetDay, rate * 0.6f);
             _currentNightWeight = Mathf.MoveTowards(_currentNightWeight, targetNight, rate * 0.6f);
             _currentCampfireWeight = Mathf.MoveTowards(_currentCampfireWeight, targetCampfire, rate * 0.6f);
 
-            if (_campfireAnchor != null && _campfireSource != null)
-                _campfireSource.transform.position = _campfireAnchor.position;
+            if (_campfireAnchor != null && _campfireVoice != null)
+                _campfireVoice.Root.position = _campfireAnchor.position;
+            if (_loungeTerraceAnchor != null && _loungeBreezeVoice != null)
+                _loungeBreezeVoice.Root.position = _loungeTerraceAnchor.position;
 
             ApplyVolumesAndPlayback();
         }
@@ -161,8 +203,10 @@ namespace Quest2DTo3D
 
         private void OnApplicationPause(bool pauseStatus)
         {
-            if (pauseStatus)
-                SetAppSuspended(true);
+            // Keep ambient audio seamless when opening Horizon OS menu or switching between apps;
+            // Shutdown() handles full audio cleanup on app exit/destroy.
+            if (!pauseStatus && !_isShuttingDown)
+                SetAppSuspended(false);
         }
 
         private void OnApplicationQuit()
@@ -183,6 +227,8 @@ namespace Quest2DTo3D
         private void UpdateTargetWeightsImmediate()
         {
             _currentEnvFade = (_spatialSoundEnabled && _beachActive && _masterVolume > 0.001f) ? 1f : 0f;
+            _currentLoungeFade = (_spatialSoundEnabled && _loungeActive && _masterVolume > 0.001f) ? 1f : 0f;
+            _currentLoungeMusicWeight = _loungeMusicEnabled ? 1f : 0f;
             _currentDayWeight = _timeOfDay switch
             {
                 BeachTimeOfDay.Day => 1.0f,
@@ -212,44 +258,42 @@ namespace Quest2DTo3D
             if (!_initialized)
                 return;
 
-            bool shouldPlay = _spatialSoundEnabled && !_appSuspended && !_isShuttingDown && _currentEnvFade > 0.001f && _masterVolume > 0.001f;
-            float baseGain = _masterVolume * _currentEnvFade;
+            bool audioAllowed = _spatialSoundEnabled && !_appSuspended && !_isShuttingDown && _masterVolume > 0.001f;
 
-            UpdateSource(_oceanSource, shouldPlay ? Mathf.Clamp01(baseGain * 0.72f * _oceanNormGain) : 0f);
-            UpdateSource(_campfireSource, shouldPlay ? Mathf.Clamp01(baseGain * 0.58f * _currentCampfireWeight * _campfireNormGain) : 0f);
-            UpdateSource(_dayBreezeSource, shouldPlay ? Mathf.Clamp01(baseGain * 0.36f * _currentDayWeight * _dayBreezeNormGain) : 0f);
-            UpdateSource(_nightCricketsSource, shouldPlay ? Mathf.Clamp01(baseGain * 0.34f * _currentNightWeight * _nightCricketsNormGain) : 0f);
-        }
+            bool shouldPlayBeach = audioAllowed && _currentEnvFade > 0.001f;
+            float beachGain = _masterVolume * _currentEnvFade;
 
-        private static void UpdateSource(AudioSource src, float volume)
-        {
-            if (src == null) return;
-            src.volume = volume;
-            if (volume > 0.001f)
-            {
-                if (!src.isPlaying)
-                    src.Play();
-            }
-            else if (src.isPlaying)
-            {
-                src.Pause();
-            }
+            _oceanVoice?.Update(shouldPlayBeach ? Mathf.Clamp01(beachGain * 0.72f * _oceanNormGain) : 0f);
+            _campfireVoice?.Update(shouldPlayBeach ? Mathf.Clamp01(beachGain * 0.58f * _currentCampfireWeight * _campfireNormGain) : 0f);
+            _dayBreezeVoice?.Update(shouldPlayBeach ? Mathf.Clamp01(beachGain * 0.36f * _currentDayWeight * _dayBreezeNormGain) : 0f);
+            _nightCricketsVoice?.Update(shouldPlayBeach ? Mathf.Clamp01(beachGain * 0.26f * _currentNightWeight * _nightCricketsNormGain) : 0f);
+
+            bool shouldPlayLounge = audioAllowed && _currentLoungeFade > 0.001f;
+            float loungeGain = _masterVolume * _currentLoungeFade;
+
+            // Gentle open-air terrace breeze + soft, non-intrusive luxury lounge background music
+            _loungeBreezeVoice?.Update(shouldPlayLounge ? Mathf.Clamp01(loungeGain * 0.32f * _loungeBreezeNormGain) : 0f);
+            _loungeMusicVoice?.Update(shouldPlayLounge ? Mathf.Clamp01(loungeGain * 0.22f * _currentLoungeMusicWeight * _loungeMusicNormGain) : 0f);
         }
 
         private void PauseAllSources()
         {
-            if (_oceanSource != null && _oceanSource.isPlaying) _oceanSource.Pause();
-            if (_campfireSource != null && _campfireSource.isPlaying) _campfireSource.Pause();
-            if (_dayBreezeSource != null && _dayBreezeSource.isPlaying) _dayBreezeSource.Pause();
-            if (_nightCricketsSource != null && _nightCricketsSource.isPlaying) _nightCricketsSource.Pause();
+            _oceanVoice?.Pause();
+            _campfireVoice?.Pause();
+            _dayBreezeVoice?.Pause();
+            _nightCricketsVoice?.Pause();
+            _loungeBreezeVoice?.Pause();
+            _loungeMusicVoice?.Pause();
         }
 
         private void StopAllSources()
         {
-            if (_oceanSource != null) { _oceanSource.volume = 0f; _oceanSource.Stop(); }
-            if (_campfireSource != null) { _campfireSource.volume = 0f; _campfireSource.Stop(); }
-            if (_dayBreezeSource != null) { _dayBreezeSource.volume = 0f; _dayBreezeSource.Stop(); }
-            if (_nightCricketsSource != null) { _nightCricketsSource.volume = 0f; _nightCricketsSource.Stop(); }
+            _oceanVoice?.Stop();
+            _campfireVoice?.Stop();
+            _dayBreezeVoice?.Stop();
+            _nightCricketsVoice?.Stop();
+            _loungeBreezeVoice?.Stop();
+            _loungeMusicVoice?.Stop();
         }
 
         private void BuildClipsAndSources()
@@ -266,31 +310,50 @@ namespace Quest2DTo3D
             _nightCricketsClip = Resources.Load<AudioClip>("Audio/NightCrickets");
             if (_nightCricketsClip == null) { _nightCricketsClip = GenerateNightCricketsClip(10.0f); _nightCricketsClipOwned = true; }
 
+            _loungeBreezeClip = Resources.Load<AudioClip>("Audio/LoungeTerraceBreeze");
+            _loungeMusicClip = Resources.Load<AudioClip>("Audio/LoungeAmbientMusic");
+
             _oceanNormGain = ComputeRmsNormalizationGain(_oceanClip, TargetNormalizedRms);
             _campfireNormGain = ComputeRmsNormalizationGain(_campfireClip, TargetNormalizedRms);
             _dayBreezeNormGain = ComputeRmsNormalizationGain(_dayBreezeClip, TargetNormalizedRms);
             _nightCricketsNormGain = ComputeRmsNormalizationGain(_nightCricketsClip, TargetNormalizedRms);
+            _loungeBreezeNormGain = ComputeRmsNormalizationGain(_loungeBreezeClip, TargetNormalizedRms);
+            _loungeMusicNormGain = ComputeRmsNormalizationGain(_loungeMusicClip, TargetNormalizedRms);
 
-            _oceanSource = CreateLoopSource("EnvAudio_OceanWaves", transform, _oceanClip, spatial3D: false, minDist: 2f, maxDist: 40f);
-            _dayBreezeSource = CreateLoopSource("EnvAudio_CoastalBreeze", transform, _dayBreezeClip, spatial3D: false, minDist: 2f, maxDist: 40f);
-            _nightCricketsSource = CreateLoopSource("EnvAudio_NightCrickets", transform, _nightCricketsClip, spatial3D: false, minDist: 2f, maxDist: 40f);
+            _oceanVoice = CreateSeamlessVoice("EnvAudio_OceanWaves", transform, Vector3.zero, _oceanClip,
+                spatialBlend: 0f, spatialize: false, spread: 0f, minDist: 2f, maxDist: 40f,
+                crossfadeSec: 2.2f, silenceRmsThreshold: 0.005f, maxTrimStartSec: 1.5f, maxTrimEndSec: 2.0f);
+            _dayBreezeVoice = CreateSeamlessVoice("EnvAudio_CoastalBreeze", transform, Vector3.zero, _dayBreezeClip,
+                spatialBlend: 0f, spatialize: false, spread: 0f, minDist: 2f, maxDist: 40f,
+                crossfadeSec: 2.2f, silenceRmsThreshold: 0.005f, maxTrimStartSec: 1.5f, maxTrimEndSec: 2.0f);
+            _nightCricketsVoice = CreateSeamlessVoice("EnvAudio_NightCrickets", transform, Vector3.zero, _nightCricketsClip,
+                spatialBlend: 0f, spatialize: false, spread: 0f, minDist: 2f, maxDist: 40f,
+                crossfadeSec: 2.0f, silenceRmsThreshold: 0.004f, maxTrimStartSec: 1.5f, maxTrimEndSec: 2.0f);
 
             // Campfire crackle is 3D spatialized right at the campfire so turning your head shifts it naturally!
-            var fireGo = new GameObject("EnvAudio_Campfire");
-            fireGo.transform.SetParent(transform, false);
-            fireGo.transform.position = _campfireAnchor != null ? _campfireAnchor.position : new Vector3(2.2f, 0.3f, 2.8f);
-            _campfireSource = fireGo.AddComponent<AudioSource>();
-            _campfireSource.clip = _campfireClip;
-            _campfireSource.loop = true;
-            _campfireSource.playOnAwake = false;
-            _campfireSource.spatialBlend = 0.88f;
-            _campfireSource.spatialize = true; // Automatically uses Meta XR Audio SDK spatializer when enabled in AudioManager
-            _campfireSource.spread = 45f;
-            _campfireSource.dopplerLevel = 0f;
-            _campfireSource.rolloffMode = AudioRolloffMode.Logarithmic;
-            _campfireSource.minDistance = 1.6f;
-            _campfireSource.maxDistance = 24f;
-            _campfireSource.volume = 0f;
+            Vector3 firePos = _campfireAnchor != null ? _campfireAnchor.position : new Vector3(2.2f, 0.3f, 2.8f);
+            _campfireVoice = CreateSeamlessVoice("EnvAudio_Campfire", transform, firePos, _campfireClip,
+                spatialBlend: 0.88f, spatialize: true, spread: 45f, minDist: 1.6f, maxDist: 24f,
+                crossfadeSec: 1.8f, silenceRmsThreshold: 0.005f, maxTrimStartSec: 1.0f, maxTrimEndSec: 1.5f);
+
+            // Cinema Lounge: 3D-spatialized open-air terrace breeze anchored at the front glass railing opening
+            if (_loungeBreezeClip != null)
+            {
+                Vector3 breezePos = _loungeTerraceAnchor != null
+                    ? _loungeTerraceAnchor.position
+                    : new Vector3(0f, 2.8f, -2.0f);
+                _loungeBreezeVoice = CreateSeamlessVoice("EnvAudio_LoungeTerraceBreeze", transform, breezePos, _loungeBreezeClip,
+                    spatialBlend: 0.82f, spatialize: true, spread: 65f, minDist: 5.0f, maxDist: 36f,
+                    crossfadeSec: 2.5f, silenceRmsThreshold: 0.005f, maxTrimStartSec: 2.0f, maxTrimEndSec: 2.5f);
+            }
+
+            // Cinema Lounge: subtle warm stereo background music (Valley Sunset) — equal-power 4s seamless loop
+            if (_loungeMusicClip != null)
+            {
+                _loungeMusicVoice = CreateSeamlessVoice("EnvAudio_LoungeAmbientMusic", transform, Vector3.zero, _loungeMusicClip,
+                    spatialBlend: 0f, spatialize: false, spread: 0f, minDist: 2f, maxDist: 40f,
+                    crossfadeSec: 4.0f, silenceRmsThreshold: 0.012f, maxTrimStartSec: 3.5f, maxTrimEndSec: 6.0f);
+            }
         }
 
         private static float ComputeRmsNormalizationGain(AudioClip clip, float targetRms)
@@ -347,20 +410,259 @@ namespace Quest2DTo3D
             }
         }
 
-        private static AudioSource CreateLoopSource(string goName, Transform parent, AudioClip clip, bool spatial3D, float minDist, float maxDist)
+        private static SeamlessLoopVoice CreateSeamlessVoice(
+            string goName,
+            Transform parent,
+            Vector3 worldPos,
+            AudioClip clip,
+            float spatialBlend,
+            bool spatialize,
+            float spread,
+            float minDist,
+            float maxDist,
+            float crossfadeSec,
+            float silenceRmsThreshold,
+            float maxTrimStartSec,
+            float maxTrimEndSec)
         {
+            if (clip == null)
+                return null;
+
             var go = new GameObject(goName);
             go.transform.SetParent(parent, false);
-            var src = go.AddComponent<AudioSource>();
-            src.clip = clip;
-            src.loop = true;
-            src.playOnAwake = false;
-            src.spatialBlend = spatial3D ? 1f : 0f;
-            src.dopplerLevel = 0f;
-            src.minDistance = minDist;
-            src.maxDistance = maxDist;
-            src.volume = 0f;
-            return src;
+            if (worldPos != Vector3.zero)
+                go.transform.position = worldPos;
+
+            AudioSource ConfigureVoice(AudioSource src)
+            {
+                src.clip = clip;
+                src.loop = false; // Driven by dual-voice equal-power crossfader for zero-gap looping
+                src.playOnAwake = false;
+                src.spatialBlend = spatialBlend;
+                src.spatialize = spatialize; // Automatically uses Meta XR Audio SDK spatializer when enabled in AudioManager
+                src.spread = spread;
+                src.dopplerLevel = 0f;
+                src.rolloffMode = AudioRolloffMode.Logarithmic;
+                src.minDistance = minDist;
+                src.maxDistance = maxDist;
+                src.volume = 0f;
+                return src;
+            }
+
+            var voiceA = ConfigureVoice(go.AddComponent<AudioSource>());
+            var voiceB = ConfigureVoice(go.AddComponent<AudioSource>());
+
+            DetectActiveLoopBounds(clip, silenceRmsThreshold, maxTrimStartSec, maxTrimEndSec, out float trimStart, out float trimEnd);
+            float usableLen = Mathf.Max(0.5f, trimEnd - trimStart);
+            float effectiveXfade = Mathf.Clamp(crossfadeSec, 0.25f, usableLen * 0.28f);
+
+            Debug.Log($"[EnvironmentAudio] Seamless loop '{clip.name}': active=[{trimStart:F2}s..{trimEnd:F2}s] / {clip.length:F2}s, xfade={effectiveXfade:F2}s");
+            return new SeamlessLoopVoice(go.transform, voiceA, voiceB, trimStart, trimEnd, effectiveXfade);
+        }
+
+        /// <summary>
+        /// Scans small edge windows at the start and end of an AudioClip to strip MP3 encoder padding
+        /// and quiet fade-in/fade-out tails so dual-voice equal-power crossfading has zero silence gaps.
+        /// </summary>
+        private static void DetectActiveLoopBounds(
+            AudioClip clip,
+            float rmsThreshold,
+            float maxTrimStartSec,
+            float maxTrimEndSec,
+            out float trimStartSec,
+            out float trimEndSec)
+        {
+            trimStartSec = 0f;
+            trimEndSec = clip != null ? clip.length : 0f;
+            if (clip == null || clip.samples <= 0 || clip.channels <= 0 || clip.frequency <= 0)
+                return;
+
+            try
+            {
+                if (clip.loadState == AudioDataLoadState.Unloaded)
+                    clip.LoadAudioData();
+                if (clip.loadState != AudioDataLoadState.Loaded)
+                    return;
+
+                int channels = clip.channels;
+                int freq = clip.frequency;
+                int totalFrames = clip.samples;
+                int winFrames = Mathf.Clamp(freq / 20, 256, 2048); // ~50ms window
+                if (totalFrames <= winFrames * 4)
+                    return;
+
+                float[] buf = new float[winFrames * channels];
+
+                float MeasureWindowRms(int offsetFrames)
+                {
+                    int clamped = Mathf.Clamp(offsetFrames, 0, totalFrames - winFrames);
+                    if (!clip.GetData(buf, clamped))
+                        return 1f;
+                    double sumSq = 0.0;
+                    for (int i = 0; i < buf.Length; i++)
+                        sumSq += buf[i] * buf[i];
+                    return Mathf.Sqrt((float)(sumSq / buf.Length));
+                }
+
+                int maxStartFrames = Mathf.Min(Mathf.RoundToInt(maxTrimStartSec * freq), totalFrames / 4);
+                int foundStart = 0;
+                for (int f = 0; f < maxStartFrames; f += winFrames)
+                {
+                    if (MeasureWindowRms(f) >= rmsThreshold)
+                    {
+                        foundStart = f;
+                        break;
+                    }
+                    foundStart = f;
+                }
+
+                int minEndFrames = Mathf.Max(foundStart + winFrames * 4, totalFrames - Mathf.Min(Mathf.RoundToInt(maxTrimEndSec * freq), totalFrames / 3));
+                int foundEnd = totalFrames;
+                for (int f = totalFrames - winFrames; f >= minEndFrames; f -= winFrames)
+                {
+                    if (MeasureWindowRms(f) >= rmsThreshold)
+                    {
+                        foundEnd = Mathf.Min(totalFrames, f + winFrames);
+                        break;
+                    }
+                    foundEnd = f;
+                }
+
+                float s = (float)foundStart / freq;
+                float e = (float)foundEnd / freq;
+                if (e - s >= Mathf.Min(2.0f, clip.length * 0.5f))
+                {
+                    trimStartSec = s;
+                    trimEndSec = e;
+                }
+            }
+            catch
+            {
+                trimStartSec = 0f;
+                trimEndSec = clip.length;
+            }
+        }
+
+        /// <summary>
+        /// Zero-extra-RAM dual-voice equal-power crossfade looper.
+        /// Shares a single AudioClip across two AudioSources on the same Transform and overlaps
+        /// the outgoing tail with the incoming head using a constant-power cosine/sine curve.
+        /// </summary>
+        private sealed class SeamlessLoopVoice
+        {
+            public readonly Transform Root;
+
+            private AudioSource _active;
+            private AudioSource _next;
+            private readonly float _trimStartSec;
+            private readonly float _trimEndSec;
+            private readonly float _crossfadeSec;
+            private bool _isCrossfading;
+            private bool _isPaused;
+            private bool _hasStarted;
+
+            public SeamlessLoopVoice(
+                Transform root,
+                AudioSource voiceA,
+                AudioSource voiceB,
+                float trimStartSec,
+                float trimEndSec,
+                float crossfadeSec)
+            {
+                Root = root;
+                _active = voiceA;
+                _next = voiceB;
+                _trimStartSec = trimStartSec;
+                _trimEndSec = trimEndSec;
+                _crossfadeSec = crossfadeSec;
+            }
+
+            public void Update(float targetVolume)
+            {
+                if (_active == null || _next == null)
+                    return;
+
+                if (targetVolume <= 0.001f)
+                {
+                    if (!_isPaused)
+                        Pause();
+                    return;
+                }
+
+                if (_isPaused)
+                {
+                    _isPaused = false;
+                    if (_hasStarted)
+                    {
+                        _active.UnPause();
+                        if (_isCrossfading)
+                            _next.UnPause();
+                    }
+                }
+
+                if (!_hasStarted || (!_active.isPlaying && !_isCrossfading))
+                {
+                    _hasStarted = true;
+                    _isCrossfading = false;
+                    _next.Stop();
+                    _next.volume = 0f;
+                    _active.time = _trimStartSec;
+                    _active.volume = targetVolume;
+                    _active.Play();
+                    return;
+                }
+
+                float fadeStart = _trimEndSec - _crossfadeSec;
+                if (!_isCrossfading && _crossfadeSec > 0.05f && _active.time >= fadeStart)
+                {
+                    _isCrossfading = true;
+                    _next.time = _trimStartSec;
+                    _next.volume = 0f;
+                    _next.Play();
+                }
+
+                if (_isCrossfading)
+                {
+                    float t = (_active.isPlaying && _crossfadeSec > 0.001f)
+                        ? Mathf.Clamp01((_active.time - fadeStart) / _crossfadeSec)
+                        : 1f;
+
+                    // Equal-power crossfade keeps perceived loudness completely flat across the loop seam
+                    float angle = t * (Mathf.PI * 0.5f);
+                    _active.volume = targetVolume * Mathf.Cos(angle);
+                    _next.volume = targetVolume * Mathf.Sin(angle);
+
+                    if (t >= 0.995f || !_active.isPlaying || _active.time >= _trimEndSec)
+                    {
+                        _active.Stop();
+                        _active.volume = 0f;
+                        (_active, _next) = (_next, _active);
+                        _active.volume = targetVolume;
+                        _isCrossfading = false;
+                    }
+                }
+                else
+                {
+                    _active.volume = targetVolume;
+                    _next.volume = 0f;
+                }
+            }
+
+            public void Pause()
+            {
+                _isPaused = true;
+                if (_active != null) { _active.volume = 0f; if (_active.isPlaying) _active.Pause(); }
+                if (_next != null) { _next.volume = 0f; if (_next.isPlaying) _next.Pause(); }
+            }
+
+            public void Stop()
+            {
+                _hasStarted = false;
+                _isCrossfading = false;
+                _isPaused = false;
+                if (_active != null) { _active.volume = 0f; _active.Stop(); }
+                if (_next != null) { _next.volume = 0f; _next.Stop(); }
+            }
         }
 
         // ==================== Procedural Audio Generators ====================

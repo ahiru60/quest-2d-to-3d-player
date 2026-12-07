@@ -19,6 +19,7 @@ Shader "Quest2DTo3D/BeachOceanWater"
         _ReflectionStrength ("HDRI Reflection Strength", Range(0.2, 2.0)) = 1.10
         _WaveScale ("Wave Swell Amplitude", Range(0.0, 2.0)) = 1.0
         _AtmosphereDensity ("Atmosphere Haze Density", Range(0.0, 1.0)) = 0.28
+        [HideInInspector] _XRMotionVectorsPass("_XRMotionVectorsPass", Float) = 1.0
     }
 
     SubShader
@@ -137,7 +138,9 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 {
                     AddGerstnerWave(posWS.xz, float2(0.08, -1.0), 18.0, 0.095 * amp, 2.2, t, disp, slope);
                     AddGerstnerWave(posWS.xz, float2(-0.34, -0.94), 11.5, 0.075 * amp, 1.8, t, disp, slope);
+                    #if !defined(SHADER_API_MOBILE)
                     AddGerstnerWave(posWS.xz, float2(0.45, -0.89), 6.8, 0.055 * amp, 1.45, t, disp, slope);
+                    #endif
                 }
 
                 posWS += disp;
@@ -369,10 +372,14 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 if (distFromShore < 7.2)
                 {
                     float2 foamUvA = posWS.xz * 0.24 + float2(t * 0.015, -t * 0.055);
-                    float2 foamUvB = posWS.xz * 0.52 + float2(-t * 0.020, -t * 0.035);
                     half foamPatternA = SAMPLE_TEXTURE2D(_FoamTex, sampler_FoamTex, foamUvA).r;
-                    half foamPatternB = SAMPLE_TEXTURE2D(_FoamTex, sampler_FoamTex, foamUvB).r;
-                    half lacyFoam = saturate(foamPatternA * 0.65h + foamPatternB * 0.55h);
+                    #if defined(SHADER_API_MOBILE)
+                        half lacyFoam = saturate(foamPatternA * 1.15h);
+                    #else
+                        float2 foamUvB = posWS.xz * 0.52 + float2(-t * 0.020, -t * 0.035);
+                        half foamPatternB = SAMPLE_TEXTURE2D(_FoamTex, sampler_FoamTex, foamUvB).r;
+                        half lacyFoam = saturate(foamPatternA * 0.65h + foamPatternB * 0.55h);
+                    #endif
 
                     float wavePhase = distFromShore * 1.35 - t * 1.25 + sin(posWS.x * 0.22) * 1.45;
                     half surfLine1 = (half)(smoothstep(0.55, 0.92, sin(wavePhase)) * (1.0 - smoothstep(0.0, 6.2, distFromShore)));
@@ -384,7 +391,11 @@ Shader "Quest2DTo3D/BeachOceanWater"
                         (surfLine1 * 0.58h + surfLine2 * 0.42h) * smoothstep(0.36h, 0.84h, lacyFoam));
 
                     Light mainLight = GetMainLight();
-                    half3 shCol = (half3)SampleSH((float3)normalWS);
+                    #if defined(SHADER_API_MOBILE)
+                        half3 shCol = IN.horizonUseSun.xyz * 0.55h;
+                    #else
+                        half3 shCol = (half3)SampleSH((float3)normalWS);
+                    #endif
                     half3 rawFoamLit = (half3)_FoamColor.rgb * lerp(shCol * 0.78h, (half3)mainLight.color * 0.74h + shCol * 0.34h, saturate(dot(normalWS, activeCelestialDir) * 0.5h + 0.55h));
                     half3 foamLit = rawFoamLit * rcp(1.0h + rawFoamLit * 0.38h);
                     col = lerp(col, foamLit, foamMask * 0.72h);
@@ -425,6 +436,31 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
                 return half4(0.0, 1.0, 0.0, 0.0);
             }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "XRMotionVectors"
+            Tags { "LightMode" = "XRMotionVectors" }
+            ColorMask RGBA
+
+            Stencil
+            {
+                WriteMask 1
+                Ref 1
+                Comp Always
+                Pass Replace
+            }
+
+            HLSLPROGRAM
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
+            #pragma shader_feature_local_vertex _ADD_PRECOMPUTED_VELOCITY
+            #define APPLICATION_SPACE_WARP_MOTION 1
+
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/BakedLitInput.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
             ENDHLSL
         }
     }

@@ -22,11 +22,11 @@ MonoBehaviour:
   m_RequireDepthTexture: 0
   m_RequireOpaqueTexture: 0
   m_OpaqueDownsampling: 2
-  m_SupportsTerrainHoles: 1
-  m_SupportsHDR: 0
+  m_SupportsTerrainHoles: 0
+  m_SupportsHDR: 1
   m_HDRColorBufferPrecision: 1
   m_MSAA: 4
-  m_RenderScale: 1.4
+  m_RenderScale: 1
   m_UpscalingFilter: 0
   m_FsrOverrideSharpness: 0
   m_FsrSharpness: 0.92
@@ -36,17 +36,17 @@ MonoBehaviour:
   m_LightProbeSystem: 0
   m_ProbeVolumeMemoryBudget: 1024
   m_ProbeVolumeBlendingMemoryBudget: 256
-  m_SupportProbeVolumeGPUStreaming: 0
-  m_SupportProbeVolumeDiskStreaming: 0
+  m_SupportProbeVolumeGPUStreaming: 1
+  m_SupportProbeVolumeDiskStreaming: 1
   m_SupportProbeVolumeScenarios: 0
   m_SupportProbeVolumeScenarioBlending: 0
   m_ProbeVolumeSHBands: 1
   m_MainLightRenderingMode: 1
   m_MainLightShadowsSupported: 1
-  m_MainLightShadowmapResolution: 1024
+  m_MainLightShadowmapResolution: 512
   m_AdditionalLightsRenderingMode: 1
   m_AdditionalLightsPerObjectLimit: 2
-  m_AdditionalLightShadowsSupported: 0
+  m_AdditionalLightShadowsSupported: 1
   m_AdditionalLightsShadowmapResolution: 512
   m_AdditionalLightsShadowResolutionTierLow: 256
   m_AdditionalLightsShadowResolutionTierMedium: 512
@@ -54,14 +54,14 @@ MonoBehaviour:
   m_ReflectionProbeBlending: 0
   m_ReflectionProbeBoxProjection: 0
   m_ReflectionProbeAtlas: 0
-  m_ShadowDistance: 20
+  m_ShadowDistance: 27.56
   m_ShadowCascadeCount: 1
-  m_Cascade2Split: 0.6911669
-  m_Cascade3Split: {x: 0.1, y: 0.29488504}
+  m_Cascade2Split: 0.51668483
+  m_Cascade3Split: {x: 0.100678444, y: 0.29200274}
   m_Cascade4Split: {x: 0.067, y: 0.2, z: 0.467}
-  m_CascadeBorder: 0.28976846
-  m_ShadowDepthBias: 0.54
-  m_ShadowNormalBias: 2.15
+  m_CascadeBorder: 0.3924876
+  m_ShadowDepthBias: 0.62
+  m_ShadowNormalBias: 3.29
   m_AnyShadowsSupported: 1
   m_SoftShadowsSupported: 1
   m_ConservativeEnclosingSphere: 1
@@ -102,7 +102,7 @@ MonoBehaviour:
       m_Values: 
   m_PrefilteringModeMainLightShadows: 3
   m_PrefilteringModeAdditionalLight: 4
-  m_PrefilteringModeAdditionalLightShadows: 0
+  m_PrefilteringModeAdditionalLightShadows: 2
   m_PrefilterXRKeywords: 0
   m_PrefilteringModeForwardPlus: 0
   m_PrefilteringModeDeferredRendering: 0

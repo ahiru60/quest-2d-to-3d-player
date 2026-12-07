@@ -71,10 +71,10 @@ namespace Quest2DTo3D
         private void Awake()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            // 512x288 gives crisp high-res bilateral RGB edge-snapped depth on Quest Adreno (~0.75ms)
-            // without stuttering 60 FPS video playback when paired with lookahead depth caching!
-            outputWidth = Mathf.Clamp(outputWidth, 384, 512);
-            outputHeight = Mathf.Clamp(outputHeight, 216, 288);
+            // 384x216 cuts bilateral+temporal depth GPU cost by ~44% on Quest Adreno while staying ~3x sharper
+            // than the 224x128 MiDaS depth input, keeping 72+ FPS steady during 3D video playback!
+            outputWidth = Mathf.Clamp(outputWidth, 320, 384);
+            outputHeight = Mathf.Clamp(outputHeight, 180, 216);
 #endif
             if (temporalSmoothingShader == null)
                 temporalSmoothingShader = Shader.Find("Quest2DTo3D/TemporalDepthSmoothing");

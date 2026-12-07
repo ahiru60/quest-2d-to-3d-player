@@ -16,6 +16,7 @@ Shader "Quest2DTo3D/BeachFoliageWind"
         _Cutoff ("Alpha Cutoff", Range(0, 1)) = 0.40
         _HorizonFogColor ("Horizon Fog Tint", Color) = (0.56, 0.65, 0.74, 1)
         _AtmosphereDensity ("Atmosphere Haze Density", Range(0.0, 1.0)) = 0.16
+        [HideInInspector] _XRMotionVectorsPass("_XRMotionVectorsPass", Float) = 1.0
     }
 
     SubShader
@@ -33,7 +34,6 @@ Shader "Quest2DTo3D/BeachFoliageWind"
             Tags { "LightMode" = "UniversalForward" }
             Cull Off
             ZWrite On
-            AlphaToMask On
 
             HLSLPROGRAM
             #pragma vertex Vert
@@ -132,12 +132,16 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 half4 texSample = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, IN.uv);
                 half outAlpha = 1.0h;
 
-                // Mip-preserving Alpha-to-Coverage sharpening: silky MSAA anti-aliased leaf edges!
+                // Fast alpha clip on Quest mobile (avoids fwidth() quad stalls + AlphaToMask MSAA overhead!)
                 if (_AlphaClip > 0.5)
                 {
-                    float alphaGrad = max(fwidth(texSample.a), 0.001);
-                    outAlpha = (half)saturate((texSample.a - _Cutoff) / alphaGrad + 0.5);
-                    clip(outAlpha - 0.02h);
+                    #if defined(SHADER_API_MOBILE)
+                        clip(texSample.a - (half)_Cutoff);
+                    #else
+                        float alphaGrad = max(fwidth(texSample.a), 0.001);
+                        outAlpha = (half)saturate((texSample.a - _Cutoff) / alphaGrad + 0.5);
+                        clip(outAlpha - 0.02h);
+                    #endif
                 }
 
                 float3 camDelta = _WorldSpaceCameraPos.xyz - IN.worldPos;
@@ -149,18 +153,16 @@ Shader "Quest2DTo3D/BeachFoliageWind"
 
                 half3 normalWS = normalize(IN.worldNormal) * (facing >= 0 ? 1.0h : -1.0h);
 
-                // Branch-skip foliage normal map beyond 18m on Quest mobile (42m on PC)
-                #if defined(SHADER_API_MOBILE)
-                    const float bumpMaxDist = 18.0;
-                #else
-                    const float bumpMaxDist = 42.0;
-                #endif
+                // Skip foliage normal map on Quest mobile (most foliage uses vertex normals; saves 1 texture tap + normalize per pixel!)
+                #if !defined(SHADER_API_MOBILE)
+                const float bumpMaxDist = 42.0;
                 UNITY_BRANCH
                 if (camDist < bumpMaxDist)
                 {
                     half3 nDetail = UnpackNormal(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, IN.uv));
                     normalWS = normalize(normalWS + half3(nDetail.x, 0.0h, nDetail.y) * 0.30h);
                 }
+                #endif
 
                 float4 shadowCoord = TransformWorldToShadowCoord(IN.worldPos);
                 Light mainLight = GetMainLight(shadowCoord);
@@ -359,6 +361,32 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 float3 n = NormalizeNormalPerPixel(IN.normalWS) * (facing >= 0 ? 1.0 : -1.0);
                 return half4(n, 0.0);
             }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "XRMotionVectors"
+            Tags { "LightMode" = "XRMotionVectors" }
+            Cull Off
+            ColorMask RGBA
+
+            Stencil
+            {
+                WriteMask 1
+                Ref 1
+                Comp Always
+                Pass Replace
+            }
+
+            HLSLPROGRAM
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
+            #pragma shader_feature_local_vertex _ADD_PRECOMPUTED_VELOCITY
+            #define APPLICATION_SPACE_WARP_MOTION 1
+
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/BakedLitInput.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
             ENDHLSL
         }
     }
