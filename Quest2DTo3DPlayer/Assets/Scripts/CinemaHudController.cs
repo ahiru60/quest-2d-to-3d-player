@@ -81,11 +81,11 @@ namespace Quest2DTo3D
             Settings = 3
         }
 
-        // Dock proximity & layout constants (ergonomic close arm's-reach distance near user)
+        // Dock proximity & layout constants (ergonomic close arm's-reach distance, upright with zero pitch tilt)
         private const float DockDefaultDistance = 1.08f;
         private const float DockVerticalOffset = -0.30f;
-        private const float DockPitchTiltDegrees = 14f;
-        private const float DockCanvasScale = 0.00092f;
+        private const float DockPitchTiltDegrees = 0f;
+        private const float DockCanvasScale = 0.00108f;
         private const float DockWidth = 890f;
         private const float DockCompactHeight = 82f;
         private const float DockExpandedHeight = 132f;
@@ -179,13 +179,18 @@ namespace Quest2DTo3D
         private Image _convStatusBadgeBg;
         private TMP_Text _convStatusBadgeLabel;
         private TMP_Text _convMediaTitleLabel;
-        private Image _convProgressArc;
         private TMP_Text _convProgressPctLabel;
         private TMP_Text _convStatsLabel;
         private Button _convPlayPauseBtn;
         private TMP_Text _convPlayPauseLabel;
         private Button _convToggle3DBtn;
+        private Image _convToggle3DBg;
         private TMP_Text _convToggle3DLabel;
+        private Button _convInvertDepthBtn;
+        private Image _convInvertDepthBg;
+        private TMP_Text _convInvertDepthLabel;
+        private readonly List<SegmentBtnSlot> _modeSegmentBtns = new List<SegmentBtnSlot>();
+        private readonly List<SegmentBtnSlot> _modelSegmentBtns = new List<SegmentBtnSlot>();
         private readonly List<SegmentBtnSlot> _depthPresetBtns = new List<SegmentBtnSlot>();
         private ToggleSwitchSlot _convCurvedSwitch;
         private ToggleSwitchSlot _convAutoDepthSwitch;
@@ -221,6 +226,8 @@ namespace Quest2DTo3D
         private Button _uiTheaterWallBtn;
         private Image _uiTheaterWallBg;
         private TMP_Text _uiTheaterWallLabel;
+        private GameObject _legalComplianceModal;
+        private TMP_Text _legalStoreStatusLabel;
         private LoungeChairController _loungeChair;
         private bool _hasAutoMovedHudForCurrentSnapSide;
 
@@ -251,8 +258,14 @@ namespace Quest2DTo3D
 
         public void WakeHud()
         {
+            bool wasHidden = _hudVisibilityAlpha <= 0.05f;
             _pointerOnHudThisFrame = true;
             _timeSincePointerLeftHud = 0f;
+            if (wasHidden)
+            {
+                RefreshSeekerProgress();
+                RefreshAllUiState();
+            }
         }
 
         private class NavItemSlot
@@ -312,6 +325,7 @@ namespace Quest2DTo3D
             public Image Bg;
             public TMP_Text Label;
             public float DepthStrengthValue;
+            public int IntValue;
             public float Width;
             public float Height;
         }
@@ -454,6 +468,10 @@ namespace Quest2DTo3D
                 _lastSeekDispatchTime = Time.unscaledTime;
                 playerController?.SeekLocalMediaSeconds(_pendingSeekSeconds);
             }
+
+            // Skip periodic HUD refreshes while completely auto-hidden during movie playback (0 ms CPU / 0 B GC)
+            if (_hudVisibilityAlpha <= 0.005f)
+                return;
 
             _seekerRefreshTimer += Time.unscaledDeltaTime;
             if (_seekerRefreshTimer >= 0.10f)
@@ -731,12 +749,12 @@ namespace Quest2DTo3D
                 _dockRt.sizeDelta = new Vector2(DockWidth, DockCompactHeight);
 
             _dockBg = GetComponent<Image>();
-            if (_dockBg == null)
-                _dockBg = gameObject.AddComponent<Image>();
-            _dockBg.color = VisionOsGlassStyle.SurfaceContainerBg;
-            _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                _glassShader, DockWidth, DockCompactHeight, 24f, 1.35f, 0.52f, 0.07f, 0.006f, 0.05f,
-                VisionOsGlassStyle.OutlineVariantColor);
+            if (_dockBg != null)
+            {
+                _dockBg.color = Color.clear;
+                _dockBg.material = null;
+                _dockBg.enabled = false;
+            }
 
             _dockCollider = GetComponent<BoxCollider>();
             if (_dockCollider != null)
@@ -780,9 +798,6 @@ namespace Quest2DTo3D
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _theaterBtnBg, out _theaterBtnLabel);
             _theaterBtn.onClick.AddListener(OnTheaterWallClicked);
 
-            // Subtle divider
-            CreateDivider("LeftDivider", _transportRowRt, new Vector2(-164f, 0f), new Vector2(1.5f, 28f));
-
             // Center transport cluster: Rewind -15s, Hero Play/Pause (Champagne Gold Ring!), Forward +15s, Stop
             _rewindBtn = CreateStyledPillButton("Rewind15Btn", _transportRowRt, "« 15",
                 new Vector2(-112f, 0f), new Vector2(68f, 38f), 15f,
@@ -810,11 +825,8 @@ namespace Quest2DTo3D
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             _stopBtn.onClick.AddListener(OnStopClicked);
 
-            // Right vertical divider
-            CreateDivider("RightDivider", _transportRowRt, new Vector2(148f, 0f), new Vector2(1.5f, 28f));
-
-            // Stitch COMPONENT: toggle-label ("VR 3D mode" + cyan pill switch)
-            _dock3DSwitch = CreateToggleSwitch("Vr3DModeToggle", _transportRowRt, "VR 3D mode",
+            // Stitch COMPONENT: toggle-label ("2D → 3D" + cyan pill switch)
+            _dock3DSwitch = CreateToggleSwitch("Vr3DModeToggle", _transportRowRt, "2D → 3D",
                 new Vector2(274f, 0f), 54f, 28f, labelWidth: 122f, onClicked: OnToggle3DClicked);
         }
 
@@ -867,14 +879,15 @@ namespace Quest2DTo3D
             var handleArea = new GameObject("Handle Slide Area");
             handleArea.transform.SetParent(sliderGo.transform, false);
             var handleAreaRt = handleArea.AddComponent<RectTransform>();
-            handleAreaRt.anchorMin = Vector2.zero;
-            handleAreaRt.anchorMax = Vector2.one;
-            handleAreaRt.sizeDelta = Vector2.zero;
+            handleAreaRt.anchorMin = new Vector2(0f, 0.5f);
+            handleAreaRt.anchorMax = new Vector2(1f, 0.5f);
+            handleAreaRt.anchoredPosition = Vector2.zero;
+            handleAreaRt.sizeDelta = new Vector2(-20f, 20f);
 
             var handle = new GameObject("Handle");
             handle.transform.SetParent(handleArea.transform, false);
             var handleRt = handle.AddComponent<RectTransform>();
-            handleRt.sizeDelta = new Vector2(20f, 20f);
+            handleRt.sizeDelta = new Vector2(20f, 0f);
             var handleImg = handle.AddComponent<Image>();
             handleImg.color = VisionOsGlassStyle.PrimaryCyan;
             handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
@@ -906,12 +919,6 @@ namespace Quest2DTo3D
             shellRt.anchoredPosition = new Vector2(0f, 355f);
             shellRt.sizeDelta = new Vector2(ShellWidth, ShellHeight);
 
-            var shellBg = _spatialShellPanel.AddComponent<Image>();
-            shellBg.color = VisionOsGlassStyle.SurfaceContainerLowBg;
-            shellBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                _glassShader, ShellWidth, ShellHeight, 24f, 1.45f, 0.56f, 0.07f, 0.006f, 0.05f,
-                VisionOsGlassStyle.OutlineVariantColor);
-
             var shellCol = _spatialShellPanel.AddComponent<BoxCollider>();
             shellCol.center = new Vector3(0f, 0f, 4f);
             shellCol.size = new Vector3(ShellWidth, ShellHeight, 4f);
@@ -941,17 +948,6 @@ namespace Quest2DTo3D
             var railRt = railGo.AddComponent<RectTransform>();
             railRt.anchoredPosition = new Vector2(-ShellWidth * 0.5f + RailWidth * 0.5f, 0f);
             railRt.sizeDelta = new Vector2(RailWidth, ShellHeight - 4f);
-
-            var railBg = railGo.AddComponent<Image>();
-            railBg.color = VisionOsGlassStyle.SurfaceContainerLowestBg;
-            railBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                _glassShader, RailWidth, ShellHeight - 4f, 22f, 0.8f, 0.20f, 0.04f, 0.004f, 0.02f,
-                VisionOsGlassStyle.OutlineVariantColor);
-            railBg.raycastTarget = false;
-
-            // Subtle vertical hairline divider between rail and main stage
-            CreateDivider("RailDivider", shellParent,
-                new Vector2(-ShellWidth * 0.5f + RailWidth, 0f), new Vector2(1.5f, ShellHeight - 28f));
 
             // Brand Mark Header (STAGE3D + VR Player)
             var brandBadgeGo = new GameObject("BrandBadge");
@@ -1104,34 +1100,36 @@ namespace Quest2DTo3D
             rt.offsetMin = Vector2.zero;
             rt.offsetMax = Vector2.zero;
 
-            // Header Left
+            // Header Left (cleanly bounded to -384..-4 so subtitle never overlaps right CTAs)
             var title = CreateText("HomeTitle", _homeTabRoot.transform, "RECENT VIDEOS", 24f,
-                new Vector2(-190f, 252f), new Vector2(390f, 32f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(-194f, 254f), new Vector2(380f, 32f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
             title.fontStyle = FontStyles.Bold;
             title.characterSpacing = 1.4f;
 
-            CreateText("HomeSubtitle", _homeTabRoot.transform,
-                "Select a video to launch in Virtual Cinema or tune real-time 2D to 3D conversion.", 13f,
-                new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
+            var homeSub = CreateText("HomeSubtitle", _homeTabRoot.transform,
+                "Play local videos or configure live 2D → 3D conversion.", 13f,
+                new Vector2(-194f, 228f), new Vector2(380f, 20f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceVariantText);
+            homeSub.overflowMode = TextOverflowModes.Ellipsis;
 
-            // Header Right Stitch CTAs: "Convert to 3D" (button-with-icon) + "Launch Cinema" (button-primary) + Close
-            var convertBtn = CreateStyledPillButton("ConvertTo3DBtn", _homeTabRoot.transform, "3D  Convert to 3D",
-                new Vector2(118f, 244f), new Vector2(154f, 38f), 14.5f,
-                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
-                VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _, out _);
+            // Header Right CTAs: "2D → 3D" + "Launch Cinema" + Close
+            var convertBtn = CreateStyledPillButton("ConvertTo3DBtn", _homeTabRoot.transform, "2D → 3D",
+                new Vector2(102f, 244f), new Vector2(138f, 38f), 14.5f,
+                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
+                VisionOsGlassStyle.PrimaryContainerCyan, 1.3f, out _, out var convBtnLbl);
+            convBtnLbl.fontStyle = FontStyles.Bold;
             convertBtn.onClick.AddListener(() => SelectShellTab(ShellTab.Conversions));
 
             var launchBtn = CreateStyledPillButton("LaunchCinemaBtn", _homeTabRoot.transform, "Launch Cinema",
-                new Vector2(276f, 244f), new Vector2(142f, 38f), 14.5f,
+                new Vector2(258f, 244f), new Vector2(152f, 38f), 14.5f,
                 VisionOsGlassStyle.PrimaryContainerCyan, VisionOsGlassStyle.OnPrimaryContainer,
                 VisionOsGlassStyle.PrimaryCyan, 1.2f, out _, out var launchLbl, rimIntensity: 0.72f);
             launchLbl.fontStyle = FontStyles.Bold;
             launchBtn.onClick.AddListener(OnLaunchCinemaClicked);
 
             var closeBtn = CreateCircleButton("CloseHomeBtn", _homeTabRoot.transform, "X", 15.5f,
-                new Vector2(374f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                new Vector2(364f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
                 VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
@@ -1251,23 +1249,23 @@ namespace Quest2DTo3D
             rt.offsetMax = Vector2.zero;
 
             var title = CreateText("LibTitle", _libraryTabRoot.transform, "LOCAL LIBRARY", 24f,
-                new Vector2(-230f, 250f), new Vector2(310f, 32f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(-254f, 250f), new Vector2(260f, 32f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
             title.fontStyle = FontStyles.Bold;
             title.characterSpacing = 1.4f;
 
             _libCountLabel = CreateText("LibCount", _libraryTabRoot.transform, "0 videos", 15f,
-                new Vector2(-22f, 250f), new Vector2(180f, 26f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(-30f, 250f), new Vector2(160f, 26f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.PrimaryCyan);
 
             var refreshBtn = CreateStyledPillButton("LibRefreshBtn", _libraryTabRoot.transform, "Refresh",
-                new Vector2(284f, 250f), new Vector2(114f, 36f), 14.5f,
+                new Vector2(276f, 250f), new Vector2(116f, 36f), 14.5f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
             refreshBtn.onClick.AddListener(() => playerController?.RefreshLocalVideos());
 
             var closeBtn = CreateCircleButton("CloseLibBtn", _libraryTabRoot.transform, "X", 15.5f,
-                new Vector2(374f, 250f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                new Vector2(364f, 250f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
                 VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
@@ -1360,7 +1358,7 @@ namespace Quest2DTo3D
             _libraryTabRoot.SetActive(false);
         }
 
-        // ==================== Tab 3: Conversions (2D TO 3D CONVERSIONS — Stitch Screen 2) ====================
+        // ==================== Tab 3: Conversions (Real-Time 2D TO 3D CONVERSION) ====================
 
         private void BuildConversionsTab(Transform stageParent, float stageW)
         {
@@ -1372,161 +1370,208 @@ namespace Quest2DTo3D
             rt.offsetMin = Vector2.zero;
             rt.offsetMax = Vector2.zero;
 
-            // Header
-            var title = CreateText("ConvTitle", _conversionsTabRoot.transform, "2D TO 3D CONVERSIONS", 24f,
-                new Vector2(-176f, 252f), new Vector2(420f, 32f), TextAlignmentOptions.MidlineLeft,
+            // Header (clean non-overlapping bounds inside -384..+384)
+            var title = CreateText("ConvTitle", _conversionsTabRoot.transform, "2D TO 3D CONVERSION", 24f,
+                new Vector2(-174f, 254f), new Vector2(420f, 32f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
             title.fontStyle = FontStyles.Bold;
             title.characterSpacing = 1.4f;
 
-            CreateText("ConvSubtitle", _conversionsTabRoot.transform,
-                "Real-time stereoscopic depth synthesis for Curved Virtual Cinema playback.", 13f,
-                new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
+            var convSub = CreateText("ConvSubtitle", _conversionsTabRoot.transform,
+                "Real-time AI stereoscopic depth synthesis for local & web video.", 13f,
+                new Vector2(-154f, 228f), new Vector2(460f, 20f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceVariantText);
+            convSub.overflowMode = TextOverflowModes.Ellipsis;
 
             var browseBtn = CreateStyledPillButton("QueueVideoBtn", _conversionsTabRoot.transform, "+  Select Video",
-                new Vector2(256f, 244f), new Vector2(148f, 38f), 14.5f,
+                new Vector2(256f, 244f), new Vector2(156f, 38f), 14.5f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
             browseBtn.onClick.AddListener(() => SelectShellTab(ShellTab.Library));
 
             var closeBtn = CreateCircleButton("CloseConvBtn", _conversionsTabRoot.transform, "X", 15.5f,
-                new Vector2(374f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                new Vector2(364f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
                 VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
 
-            // ---- Left Hero Active Conversion Card (418 x 454) ----
-            const float leftW = 418f;
-            const float cardH = 454f;
-            var heroCard = CreateCardContainer("HeroConversionCard", _conversionsTabRoot.transform,
-                new Vector2(-178f, -34f), new Vector2(leftW, cardH), 20f,
-                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.35f);
+            // ---- Left Column: Real-Time 2D-to-3D Conversion Controls (404 x 460, spans -384..+20, borderless) ----
+            const float leftW = 404f;
+            const float cardH = 460f;
+            var heroCard = CreateTransparentContainer("HeroConversionCard", _conversionsTabRoot.transform,
+                new Vector2(-182f, -34f), new Vector2(leftW, cardH));
 
-            // Status badge pill ("REAL-TIME 3D" / "2D FLAT")
+            // Top Status Row: Mode Badge (left) + Live Depth FPS Badge (right)
             var badgeGo = new GameObject("StatusBadge");
             badgeGo.transform.SetParent(heroCard.transform, false);
             var badgeRt = badgeGo.AddComponent<RectTransform>();
-            badgeRt.anchoredPosition = new Vector2(0f, 186f);
-            badgeRt.sizeDelta = new Vector2(158f, 28f);
+            badgeRt.anchoredPosition = new Vector2(-104f, 194f);
+            badgeRt.sizeDelta = new Vector2(156f, 30f);
             _convStatusBadgeBg = badgeGo.AddComponent<Image>();
             _convStatusBadgeBg.color = VisionOsGlassStyle.PrimaryTintBg;
             _convStatusBadgeBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                _glassShader, 158f, 28f, 14f, 1.2f, 0.72f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan);
+                _glassShader, 156f, 30f, 15f, 1.2f, 0.72f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan);
             _convStatusBadgeBg.raycastTarget = false;
 
             _convStatusBadgeLabel = CreateText("BadgeLabel", badgeGo.transform, "REAL-TIME 3D", 12f,
-                Vector2.zero, new Vector2(150f, 24f), TextAlignmentOptions.Center, VisionOsGlassStyle.PrimaryCyan);
+                Vector2.zero, new Vector2(148f, 24f), TextAlignmentOptions.Center, VisionOsGlassStyle.PrimaryCyan);
             _convStatusBadgeLabel.fontStyle = FontStyles.Bold;
-            _convStatusBadgeLabel.characterSpacing = 1.1f;
+            _convStatusBadgeLabel.characterSpacing = 1.0f;
 
-            var heroHead = CreateText("HeroHeading", heroCard.transform, "2D TO 3D DEPTH ENGINE", 17.5f,
-                new Vector2(0f, 148f), new Vector2(380f, 26f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.OnSurfaceText);
-            heroHead.fontStyle = FontStyles.Bold;
-
-            _convMediaTitleLabel = CreateText("HeroMediaName", heroCard.transform, "Ready for local video or browser", 13.5f,
-                new Vector2(0f, 122f), new Vector2(376f, 22f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.OnSurfaceVariantText);
-            _convMediaTitleLabel.overflowMode = TextOverflowModes.Ellipsis;
-
-            // Signature Stitch Dual-Tone Progress Ring (172 x 172)
-            var ringRoot = new GameObject("DualToneProgressRing");
-            ringRoot.transform.SetParent(heroCard.transform, false);
-            var ringRootRt = ringRoot.AddComponent<RectTransform>();
-            ringRootRt.anchoredPosition = new Vector2(0f, 4f);
-            ringRootRt.sizeDelta = new Vector2(172f, 172f);
-
-            // Base outer track (#242A38)
-            var trackRing = new GameObject("OuterTrack");
-            trackRing.transform.SetParent(ringRoot.transform, false);
-            trackRing.AddComponent<RectTransform>().sizeDelta = new Vector2(168f, 168f);
-            var trackImg = trackRing.AddComponent<Image>();
-            trackImg.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(128, 0.80f, 0.96f);
-            trackImg.color = VisionOsGlassStyle.SurfaceContainerHighBg;
-            trackImg.raycastTarget = false;
-
-            // Inner Champagne Gold Ring (#DFC390)
-            var goldRing = new GameObject("ChampagneInnerRing");
-            goldRing.transform.SetParent(ringRoot.transform, false);
-            goldRing.AddComponent<RectTransform>().sizeDelta = new Vector2(134f, 134f);
-            var goldImg = goldRing.AddComponent<Image>();
-            goldImg.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(128, 0.86f, 0.96f);
-            goldImg.color = VisionOsGlassStyle.SecondaryGold;
-            goldImg.raycastTarget = false;
-
-            // Luminous Cyan Radial Fill Arc (#22D3EE)
-            var cyanArc = new GameObject("CyanProgressArc");
-            cyanArc.transform.SetParent(ringRoot.transform, false);
-            cyanArc.AddComponent<RectTransform>().sizeDelta = new Vector2(168f, 168f);
-            _convProgressArc = cyanArc.AddComponent<Image>();
-            _convProgressArc.sprite = VisionOsGlassStyle.GetOrCreateRingSprite(128, 0.80f, 0.96f);
-            _convProgressArc.color = VisionOsGlassStyle.PrimaryContainerCyan;
-            _convProgressArc.type = Image.Type.Filled;
-            _convProgressArc.fillMethod = Image.FillMethod.Radial360;
-            _convProgressArc.fillOrigin = (int)Image.Origin360.Top;
-            _convProgressArc.fillClockwise = true;
-            _convProgressArc.fillAmount = 0.72f;
-            _convProgressArc.raycastTarget = false;
-
-            // Center cyan play triangle + live metric
-            var centerIcon = CreatePlayIconImage("RingCenterIcon", ringRoot.transform, 28f, VisionOsGlassStyle.PrimaryCyan);
-            centerIcon.rectTransform.anchoredPosition = new Vector2(0f, 16f);
-
-            _convProgressPctLabel = CreateText("RingCenterPct", ringRoot.transform, "LIVE", 19f,
-                new Vector2(0f, -18f), new Vector2(110f, 28f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.OnSurfaceText);
+            var fpsBadge = CreateCardContainer("LiveFpsBadge", heroCard.transform,
+                new Vector2(104f, 194f), new Vector2(156f, 30f), 15f,
+                VisionOsGlassStyle.SurfaceContainerLowBg, VisionOsGlassStyle.OutlineVariantColor, 1.1f);
+            _convProgressPctLabel = CreateText("LiveFpsValue", fpsBadge.transform, "READY", 12.5f,
+                Vector2.zero, new Vector2(148f, 24f), TextAlignmentOptions.Center, VisionOsGlassStyle.SecondaryGold);
             _convProgressPctLabel.fontStyle = FontStyles.Bold;
 
-            _convStatsLabel = CreateText("HeroStats", heroCard.transform, "Depth 53%  •  VR Stereo  •  Real-Time", 13.5f,
-                new Vector2(0f, -116f), new Vector2(380f, 24f), TextAlignmentOptions.Center,
-                VisionOsGlassStyle.OnSurfaceVariantText);
+            // Active Source Title + Metrics
+            _convMediaTitleLabel = CreateText("HeroMediaName", heroCard.transform, "Ready for local video or browser", 15.5f,
+                new Vector2(0f, 148f), new Vector2(364f, 24f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            _convMediaTitleLabel.fontStyle = FontStyles.Bold;
+            _convMediaTitleLabel.overflowMode = TextOverflowModes.Ellipsis;
 
-            // Two Stitch button-secondary pills
+            _convStatsLabel = CreateText("HeroStats", heroCard.transform, "Depth 53%  •  Auto  •  Stereo VR", 13f,
+                new Vector2(0f, 122f), new Vector2(364f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            _convStatsLabel.overflowMode = TextOverflowModes.Ellipsis;
+
+            // Prominent Primary 2D -> 3D Conversion Switch CTA
+            _convToggle3DBtn = CreateStyledPillButton("ConvToggle3DBtn", heroCard.transform, "2D → 3D Conversion: ON",
+                new Vector2(0f, 68f), new Vector2(364f, 46f), 15.5f,
+                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
+                VisionOsGlassStyle.PrimaryContainerCyan, 1.4f, out _convToggle3DBg, out _convToggle3DLabel, rimIntensity: 0.85f);
+            _convToggle3DLabel.fontStyle = FontStyles.Bold;
+            _convToggle3DBtn.onClick.AddListener(OnToggle3DClicked);
+
+            // Stereo Output Mode 4-Segment Selector (AI 3D | 2D Flat | 3D SBS | 3D OU)
+            CreateText("StereoModeLbl", heroCard.transform, "Stereo Output Mode", 13.5f,
+                new Vector2(0f, 14f), new Vector2(364f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+
+            var modeTrack = CreateCardContainer("StereoModeTrack", heroCard.transform,
+                new Vector2(0f, -20f), new Vector2(364f, 40f), 10f,
+                VisionOsGlassStyle.SurfaceContainerLowestBg, VisionOsGlassStyle.OutlineVariantColor, 1.0f);
+
+            _modeSegmentBtns.Clear();
+            (string lbl, StereoViewMode mode, float x)[] modeDefs =
+            {
+                ("AI 3D",   StereoViewMode.VR_Stereo,     -135f),
+                ("2D Flat", StereoViewMode.VR_Flat_2D,     -45f),
+                ("3D SBS",  StereoViewMode.VR_Native_SBS,   45f),
+                ("3D OU",   StereoViewMode.VR_Native_OU,   135f)
+            };
+            for (int i = 0; i < modeDefs.Length; i++)
+            {
+                var def = modeDefs[i];
+                var segBtn = CreateStyledPillButton($"ModeSeg_{def.lbl}", modeTrack.transform, def.lbl,
+                    new Vector2(def.x, 0f), new Vector2(86f, 32f), 13f,
+                    Color.clear, VisionOsGlassStyle.OnSurfaceVariantText,
+                    VisionOsGlassStyle.OutlineVariantColor, 0.0f, out var sBg, out var sLbl);
+                segBtn.onClick.AddListener(() =>
+                {
+                    playerController?.SetViewMode((int)def.mode);
+                    RefreshAllUiState();
+                });
+                _modeSegmentBtns.Add(new SegmentBtnSlot
+                {
+                    Button = segBtn,
+                    Bg = sBg,
+                    Label = sLbl,
+                    IntValue = (int)def.mode,
+                    Width = 86f,
+                    Height = 32f
+                });
+            }
+
+            // AI Depth Model 3-Segment Selector (Fast | Turbo | Detailed)
+            CreateText("DepthModelLbl", heroCard.transform, "AI Depth Quality", 13.5f,
+                new Vector2(0f, -68f), new Vector2(364f, 20f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+
+            var modelTrack = CreateCardContainer("DepthModelTrack", heroCard.transform,
+                new Vector2(0f, -102f), new Vector2(364f, 40f), 10f,
+                VisionOsGlassStyle.SurfaceContainerLowestBg, VisionOsGlassStyle.OutlineVariantColor, 1.0f);
+
+            _modelSegmentBtns.Clear();
+            (string lbl, DepthModelPreset preset, float x)[] modelDefs =
+            {
+                ("Fast",     DepthModelPreset.MiDaS128x64_Ultra,     -120f),
+                ("Turbo",    DepthModelPreset.MiDaS160x96_Turbo,        0f),
+                ("Detailed", DepthModelPreset.MiDaS224x128_Balanced,  120f)
+            };
+            for (int i = 0; i < modelDefs.Length; i++)
+            {
+                var def = modelDefs[i];
+                var segBtn = CreateStyledPillButton($"ModelSeg_{def.lbl}", modelTrack.transform, def.lbl,
+                    new Vector2(def.x, 0f), new Vector2(116f, 32f), 13f,
+                    Color.clear, VisionOsGlassStyle.OnSurfaceVariantText,
+                    VisionOsGlassStyle.OutlineVariantColor, 0.0f, out var sBg, out var sLbl);
+                segBtn.onClick.AddListener(() =>
+                {
+                    playerController?.SetModelPreset((int)def.preset);
+                    RefreshAllUiState();
+                });
+                _modelSegmentBtns.Add(new SegmentBtnSlot
+                {
+                    Button = segBtn,
+                    Bg = sBg,
+                    Label = sLbl,
+                    IntValue = (int)def.preset,
+                    Width = 116f,
+                    Height = 32f
+                });
+            }
+
+            // Bottom Action Row: Play/Pause + Invert Depth
             _convPlayPauseBtn = CreateStyledPillButton("ConvPlayPauseBtn", heroCard.transform, "Play",
-                new Vector2(-82f, -172f), new Vector2(142f, 40f), 15f,
+                new Vector2(-95f, -176f), new Vector2(174f, 42f), 14.5f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _, out _convPlayPauseLabel);
             _convPlayPauseBtn.onClick.AddListener(OnPlayPauseClicked);
 
-            _convToggle3DBtn = CreateStyledPillButton("ConvToggle3DBtn", heroCard.transform, "3D Active",
-                new Vector2(82f, -172f), new Vector2(142f, 40f), 15f,
-                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
-                VisionOsGlassStyle.PrimaryContainerCyan, 1.3f, out _, out _convToggle3DLabel);
-            _convToggle3DBtn.onClick.AddListener(OnToggle3DClicked);
+            _convInvertDepthBtn = CreateStyledPillButton("ConvInvertDepthBtn", heroCard.transform, "Invert Depth: OFF",
+                new Vector2(95f, -176f), new Vector2(174f, 42f), 13.5f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.3f, out _convInvertDepthBg, out _convInvertDepthLabel);
+            _convInvertDepthBtn.onClick.AddListener(() =>
+            {
+                playerController?.ToggleInvertDepth();
+                RefreshConversionsTabState();
+            });
 
-            // ---- Right Spatial Output Settings Card (340 x 454) ----
-            const float rightW = 340f;
-            var rightCard = CreateCardContainer("SpatialOutputCard", _conversionsTabRoot.transform,
-                new Vector2(218f, -34f), new Vector2(rightW, cardH), 20f,
-                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.35f);
+            // ---- Right Column: Depth & Projection Tuning (348 x 460, spans +36..+384, borderless) ----
+            const float rightW = 348f;
+            var rightCard = CreateTransparentContainer("SpatialOutputCard", _conversionsTabRoot.transform,
+                new Vector2(210f, -34f), new Vector2(rightW, cardH));
 
-            var rightTitle = CreateText("RightTitle", rightCard.transform, "Spatial Output Settings", 17.5f,
-                new Vector2(0f, 194f), new Vector2(300f, 26f), TextAlignmentOptions.MidlineLeft,
+            var rightTitle = CreateText("RightTitle", rightCard.transform, "Depth & Projection Tuning", 17f,
+                new Vector2(0f, 194f), new Vector2(308f, 26f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
             rightTitle.fontStyle = FontStyles.Bold;
 
             // Depth Intensity 3-Segment Selector (Balanced | High | Extreme)
             CreateText("DepthIntensityLbl", rightCard.transform, "Depth Intensity", 13.5f,
-                new Vector2(0f, 158f), new Vector2(300f, 22f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(0f, 158f), new Vector2(308f, 22f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
 
             var segTrack = CreateCardContainer("DepthSegTrack", rightCard.transform,
-                new Vector2(0f, 122f), new Vector2(300f, 38f), 10f,
+                new Vector2(0f, 122f), new Vector2(308f, 38f), 10f,
                 VisionOsGlassStyle.SurfaceContainerLowestBg, VisionOsGlassStyle.OutlineVariantColor, 1.0f);
 
             _depthPresetBtns.Clear();
             (string lbl, float val, float x)[] depthPresets =
             {
-                ("Balanced", 0.024f, -98f),
-                ("High",     0.036f,   0f),
-                ("Extreme",  0.052f,  98f)
+                ("Balanced", 0.024f, -100f),
+                ("High",     0.036f,    0f),
+                ("Extreme",  0.052f,  100f)
             };
             for (int i = 0; i < depthPresets.Length; i++)
             {
                 var p = depthPresets[i];
                 var segBtn = CreateStyledPillButton($"DepthSeg_{p.lbl}", segTrack.transform, p.lbl,
-                    new Vector2(p.x, 0f), new Vector2(94f, 30f), 13f,
+                    new Vector2(p.x, 0f), new Vector2(96f, 30f), 13f,
                     Color.clear, VisionOsGlassStyle.OnSurfaceVariantText,
                     VisionOsGlassStyle.OutlineVariantColor, 0.0f, out var sBg, out var sLbl);
                 segBtn.onClick.AddListener(() =>
@@ -1541,24 +1586,15 @@ namespace Quest2DTo3D
                     Bg = sBg,
                     Label = sLbl,
                     DepthStrengthValue = p.val,
-                    Width = 94f,
+                    Width = 96f,
                     Height = 30f
                 });
             }
 
-            // Stitch COMPONENT: toggle-description cards
-            _convCurvedSwitch = CreateDescriptionToggleCard("CurvedProjCard", rightCard.transform,
-                "Curved Cinema Projection", "Wrap screen onto a 140° theater arc.",
-                new Vector2(0f, 46f), new Vector2(300f, 70f), () =>
-                {
-                    playerController?.ToggleScreenFlatCurved();
-                    SyncSettingsSlidersFromController();
-                    RefreshAllUiState();
-                });
-
+            // Clean Toggle Description Cards
             _convAutoDepthSwitch = CreateDescriptionToggleCard("AutoDepthCard", rightCard.transform,
                 "Auto 3D Depth", "Adaptive per-frame stereo pop-out.",
-                new Vector2(0f, -34f), new Vector2(300f, 70f), () =>
+                new Vector2(0f, 48f), new Vector2(308f, 68f), () =>
                 {
                     playerController?.ToggleAutoDepthStrength();
                     RefreshAllUiState();
@@ -1566,32 +1602,41 @@ namespace Quest2DTo3D
 
             _convAutoConvSwitch = CreateDescriptionToggleCard("AutoConvCard", rightCard.transform,
                 "Auto Convergence", "Dynamic comfort for close-ups.",
-                new Vector2(0f, -114f), new Vector2(300f, 70f), () =>
+                new Vector2(0f, -30f), new Vector2(308f, 68f), () =>
                 {
                     playerController?.ToggleAutoConvergence();
                     RefreshAllUiState();
                 });
 
+            _convCurvedSwitch = CreateDescriptionToggleCard("CurvedProjCard", rightCard.transform,
+                "Curved Cinema Projection", "Wrap screen onto a 140° theater arc.",
+                new Vector2(0f, -108f), new Vector2(308f, 68f), () =>
+                {
+                    playerController?.ToggleScreenFlatCurved();
+                    SyncSettingsSlidersFromController();
+                    RefreshAllUiState();
+                });
+
             // Output Spec Summary Card (2 columns: FORMAT | ENGINE)
             var specCard = CreateCardContainer("OutputSpecSummary", rightCard.transform,
-                new Vector2(0f, -186f), new Vector2(300f, 54f), 12f,
+                new Vector2(0f, -186f), new Vector2(308f, 54f), 12f,
                 VisionOsGlassStyle.SurfaceContainerLowBg, VisionOsGlassStyle.OutlineVariantColor, 1.1f);
 
             var fmtHdr = CreateText("FmtHdr", specCard.transform, "FORMAT", 10.5f,
-                new Vector2(-72f, 12f), new Vector2(130f, 16f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(-74f, 12f), new Vector2(134f, 16f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceVariantText);
             fmtHdr.characterSpacing = 1.2f;
             _convSpecFormatLabel = CreateText("FmtVal", specCard.transform, "VR Stereo", 13.5f,
-                new Vector2(-72f, -10f), new Vector2(130f, 20f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(-74f, -10f), new Vector2(134f, 20f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
             _convSpecFormatLabel.fontStyle = FontStyles.Bold;
 
             var engHdr = CreateText("EngHdr", specCard.transform, "ENGINE", 10.5f,
-                new Vector2(76f, 12f), new Vector2(130f, 16f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(78f, 12f), new Vector2(134f, 16f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceVariantText);
             engHdr.characterSpacing = 1.2f;
             _convSpecEngineLabel = CreateText("EngVal", specCard.transform, "Depth AI", 13.5f,
-                new Vector2(76f, -10f), new Vector2(130f, 20f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(78f, -10f), new Vector2(134f, 20f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.SecondaryGold);
             _convSpecEngineLabel.fontStyle = FontStyles.Bold;
 
@@ -1611,24 +1656,31 @@ namespace Quest2DTo3D
             rt.offsetMax = Vector2.zero;
 
             var title = CreateText("SetTitle", _settingsTabRoot.transform, "SCREEN & ENVIRONMENT", 24f,
-                new Vector2(-176f, 252f), new Vector2(420f, 32f), TextAlignmentOptions.MidlineLeft,
+                new Vector2(-214f, 254f), new Vector2(340f, 32f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceText);
             title.fontStyle = FontStyles.Bold;
             title.characterSpacing = 1.4f;
 
-            CreateText("SetSubtitle", _settingsTabRoot.transform,
-                "Adjust virtual theater geometry, 3D depth strength, and beach atmosphere.", 13f,
-                new Vector2(-148f, 224f), new Vector2(474f, 22f), TextAlignmentOptions.MidlineLeft,
+            var setSub = CreateText("SetSubtitle", _settingsTabRoot.transform,
+                "Adjust virtual theater geometry, 3D depth, and environment.", 13f,
+                new Vector2(-204f, 228f), new Vector2(360f, 20f), TextAlignmentOptions.MidlineLeft,
                 VisionOsGlassStyle.OnSurfaceVariantText);
+            setSub.overflowMode = TextOverflowModes.Ellipsis;
+
+            var legalBtn = CreateStyledPillButton("SettingsLegalBtn", _settingsTabRoot.transform, "Legal",
+                new Vector2(34f, 244f), new Vector2(80f, 36f), 14f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            legalBtn.onClick.AddListener(ToggleLegalComplianceModal);
 
             _uiTheaterWallBtn = CreateStyledPillButton("SettingsTheaterWallBtn", _settingsTabRoot.transform, "Theater Wall",
-                new Vector2(146f, 244f), new Vector2(126f, 36f), 14f,
+                new Vector2(144f, 244f), new Vector2(122f, 36f), 14f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _uiTheaterWallBg, out _uiTheaterWallLabel);
             _uiTheaterWallBtn.onClick.AddListener(OnTheaterWallClicked);
 
             var recenterTopBtn = CreateStyledPillButton("SettingsRecenterTopBtn", _settingsTabRoot.transform, "Recenter",
-                new Vector2(278f, 244f), new Vector2(114f, 36f), 14.5f,
+                new Vector2(274f, 244f), new Vector2(118f, 36f), 14.5f,
                 VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.OnSurfaceText,
                 VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
             recenterTopBtn.onClick.AddListener(() =>
@@ -1638,15 +1690,14 @@ namespace Quest2DTo3D
             });
 
             var closeBtn = CreateCircleButton("CloseSetBtn", _settingsTabRoot.transform, "X", 15.5f,
-                new Vector2(374f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
+                new Vector2(364f, 244f), 36f, VisionOsGlassStyle.SurfaceContainerBg,
                 VisionOsGlassStyle.OutlineVariantColor, 1.2f, out _, out _,
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
 
-            // Sliders container card (7 sliders cleanly spaced with zero collider overlap)
-            var slidersCard = CreateCardContainer("SettingsSlidersCard", _settingsTabRoot.transform,
-                new Vector2(0f, 12f), new Vector2(768f, 366f), 18f,
-                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OutlineVariantColor, 1.25f);
+            // Sliders container (7 sliders cleanly spaced with zero collider overlap, borderless)
+            var slidersCard = CreateTransparentContainer("SettingsSlidersCard", _settingsTabRoot.transform,
+                new Vector2(0f, 12f), new Vector2(768f, 366f));
 
             _uiDepthSlider = CreateConsumerSlider("DepthSlider", slidersCard.transform, "3D Depth",
                 new Vector2(0f, 141f), 0f, 0.06f, 0.032f, out _uiDepthVal);
@@ -1776,7 +1827,84 @@ namespace Quest2DTo3D
                 SyncSettingsSlidersFromController();
             });
 
+            BuildLegalComplianceModal(_settingsTabRoot.transform);
+
             _settingsTabRoot.SetActive(false);
+        }
+
+        private void BuildLegalComplianceModal(Transform settingsRoot)
+        {
+            _legalComplianceModal = CreateCardContainer("LegalComplianceModal", settingsRoot,
+                new Vector2(0f, -20f), new Vector2(768f, 446f), 18f,
+                VisionOsGlassStyle.SurfaceContainerHighBg, VisionOsGlassStyle.PrimaryContainerCyan, 1.5f);
+
+            var modalTitle = CreateText("LegalModalTitle", _legalComplianceModal.transform, "PRIVACY, STORE & OPEN-SOURCE LICENSES", 18f,
+                new Vector2(-112f, 192f), new Vector2(500f, 28f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            modalTitle.fontStyle = FontStyles.Bold;
+            modalTitle.characterSpacing = 1.0f;
+
+            var backBtn = CreateStyledPillButton("LegalModalBackBtn", _legalComplianceModal.transform, "Back",
+                new Vector2(316f, 192f), new Vector2(96f, 34f), 13.5f,
+                VisionOsGlassStyle.SurfaceContainerBg, VisionOsGlassStyle.OnSurfaceText,
+                VisionOsGlassStyle.OutlineVariantColor, 1.25f, out _, out _);
+            backBtn.onClick.AddListener(() => SetLegalComplianceModalVisible(false));
+
+            _legalStoreStatusLabel = CreateText("LegalStoreStatus", _legalComplianceModal.transform,
+                "Meta Store: Checking entitlement...", 12.5f,
+                new Vector2(-106f, 148f), new Vector2(512f, 26f), TextAlignmentOptions.MidlineLeft,
+                VisionOsGlassStyle.PrimaryCyan);
+            _legalStoreStatusLabel.fontStyle = FontStyles.Bold;
+
+            var restoreBtn = CreateStyledPillButton("RestorePurchasesBtn", _legalComplianceModal.transform, "Restore Purchases",
+                new Vector2(274f, 148f), new Vector2(180f, 34f), 13f,
+                VisionOsGlassStyle.PrimaryTintBg, VisionOsGlassStyle.PrimaryCyan,
+                VisionOsGlassStyle.PrimaryContainerCyan, 1.25f, out _, out _);
+            restoreBtn.onClick.AddListener(() =>
+            {
+                MetaPlatformComplianceManager.Instance?.RestorePurchases();
+                RefreshLegalStoreStatus();
+            });
+
+            var privacyText = CreateText("LegalPrivacyText", _legalComplianceModal.transform,
+                LegalAndComplianceNotices.PrivacySummary, 12f,
+                new Vector2(0f, 40f), new Vector2(724f, 168f), TextAlignmentOptions.TopLeft,
+                VisionOsGlassStyle.OnSurfaceText);
+            privacyText.textWrappingMode = TextWrappingModes.Normal;
+
+            var licensesText = CreateText("LegalLicensesText", _legalComplianceModal.transform,
+                LegalAndComplianceNotices.OpenSourceLicenses, 11.5f,
+                new Vector2(0f, -124f), new Vector2(724f, 152f), TextAlignmentOptions.TopLeft,
+                VisionOsGlassStyle.OnSurfaceVariantText);
+            licensesText.textWrappingMode = TextWrappingModes.Normal;
+
+            _legalComplianceModal.SetActive(false);
+        }
+
+        private void ToggleLegalComplianceModal()
+        {
+            if (_legalComplianceModal == null)
+                return;
+            SetLegalComplianceModalVisible(!_legalComplianceModal.activeSelf);
+        }
+
+        private void SetLegalComplianceModalVisible(bool visible)
+        {
+            if (_legalComplianceModal == null)
+                return;
+            _legalComplianceModal.SetActive(visible);
+            if (visible)
+                RefreshLegalStoreStatus();
+        }
+
+        private void RefreshLegalStoreStatus()
+        {
+            if (_legalStoreStatusLabel == null)
+                return;
+            var mgr = MetaPlatformComplianceManager.Instance;
+            _legalStoreStatusLabel.text = mgr != null
+                ? $"Meta Store: {mgr.StatusMessage}"
+                : "Meta Store: Ready";
         }
 
         private void BuildDevDebugPanel()
@@ -1855,11 +1983,10 @@ namespace Quest2DTo3D
                 bool active = item.Tab == tab;
                 if (item.Bg != null)
                 {
-                    item.Bg.color = active ? VisionOsGlassStyle.PrimaryTintBg : Color.clear;
-                    item.Bg.material = active
-                        ? VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                            _glassShader, 176f, 42f, 12f, 1.35f, 0.78f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan)
-                        : null;
+                    item.Bg.color = active ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerBg;
+                    item.Bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                        _glassShader, 176f, 42f, 12f, active ? 1.35f : 1.15f, active ? 0.80f : 0.40f,
+                        rimColor: active ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
                 }
                 Color textCol = active ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
                 if (item.IconLabel != null) item.IconLabel.color = textCol;
@@ -1996,9 +2123,7 @@ namespace Quest2DTo3D
                 _dockRt.sizeDelta = new Vector2(DockWidth, dockH);
 
             if (_dockBg != null)
-                _dockBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                    _glassShader, DockWidth, dockH, 24f, 1.35f, 0.52f, 0.07f, 0.006f, 0.05f,
-                    VisionOsGlassStyle.OutlineVariantColor);
+                _dockBg.enabled = false;
 
             if (_dockCollider == null)
                 _dockCollider = GetComponent<BoxCollider>();
@@ -2423,7 +2548,7 @@ namespace Quest2DTo3D
                 {
                     UpdateToggleSwitchVisual(_dock3DSwitch, is3D);
                     if (_dock3DSwitch.CaptionLabel != null)
-                        _dock3DSwitch.CaptionLabel.text = "VR 3D mode";
+                        _dock3DSwitch.CaptionLabel.text = "2D → 3D";
                 }
             }
         }
@@ -2432,33 +2557,30 @@ namespace Quest2DTo3D
         {
             if (playerController == null) return;
 
-            bool is3D = playerController.CurrentViewMode != StereoViewMode.VR_Flat_2D;
+            StereoViewMode curMode = playerController.CurrentViewMode;
+            bool is3D = curMode != StereoViewMode.VR_Flat_2D;
             bool isIdle = playerController.IsIdleBlackScreen;
             bool isPlaying = playerController.IsPlayingMedia;
+            bool inverted = playerController.IsDepthInverted;
 
+            if (_convStatusBadgeBg != null)
+            {
+                _convStatusBadgeBg.color = is3D ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _convStatusBadgeBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 156f, 30f, 15f, 1.2f, is3D ? 0.80f : 0.45f,
+                    rimColor: is3D ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+            }
             if (_convStatusBadgeLabel != null)
+            {
                 _convStatusBadgeLabel.text = isIdle ? "STANDBY" : (is3D ? "REAL-TIME 3D" : "2D FLAT");
+                _convStatusBadgeLabel.color = is3D ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+            }
 
             if (_convMediaTitleLabel != null)
             {
                 _convMediaTitleLabel.text = isIdle
-                    ? "Select a video to start real-time 2D to 3D synthesis"
+                    ? "Select a video or open Browser for 2D → 3D"
                     : (string.IsNullOrWhiteSpace(playerController.CurrentSourceName) ? "Active Video" : playerController.CurrentSourceName);
-            }
-
-            // Drive dual-tone radial ring fill from depth cache or live playback state
-            if (_convProgressArc != null)
-            {
-                if (isIdle)
-                    _convProgressArc.fillAmount = 0.25f;
-                else if (!is3D)
-                    _convProgressArc.fillAmount = 0.08f;
-                else
-                {
-                    float hitPct = playerController.CacheHitRatePercent;
-                    float fill = hitPct > 1f ? Mathf.Clamp(hitPct / 100f, 0.20f, 1.0f) : 0.72f;
-                    _convProgressArc.fillAmount = fill;
-                }
             }
 
             if (_convProgressPctLabel != null)
@@ -2466,11 +2588,11 @@ namespace Quest2DTo3D
                 if (isIdle)
                     _convProgressPctLabel.text = "READY";
                 else if (!is3D)
-                    _convProgressPctLabel.text = "2D";
+                    _convProgressPctLabel.text = "2D MODE";
                 else
                 {
                     float depthFps = depthEstimator != null ? depthEstimator.DepthFps : 0f;
-                    _convProgressPctLabel.text = depthFps > 1f ? $"{depthFps:F0} FPS" : "LIVE 3D";
+                    _convProgressPctLabel.text = depthFps > 1f ? $"LIVE • {depthFps:F0} FPS" : "LIVE 3D";
                 }
             }
 
@@ -2478,14 +2600,71 @@ namespace Quest2DTo3D
             {
                 int depthPct = Mathf.RoundToInt((playerController.UserDepthStrength / 0.06f) * 100f);
                 string res = string.IsNullOrEmpty(playerController.VideoResolutionLabel) ? "Auto" : playerController.VideoResolutionLabel;
-                _convStatsLabel.text = $"Depth {depthPct}%  •  {res}  •  {(is3D ? "Stereo VR" : "Flat 2D")}";
+                string modeName = curMode switch
+                {
+                    StereoViewMode.VR_Native_SBS => "3D SBS",
+                    StereoViewMode.VR_Native_OU => "3D OU",
+                    StereoViewMode.VR_Flat_2D => "Flat 2D",
+                    _ => "AI 2D→3D"
+                };
+                _convStatsLabel.text = $"Depth {depthPct}%  •  {res}  •  {modeName}";
+            }
+
+            if (_convToggle3DBg != null)
+            {
+                _convToggle3DBg.color = is3D ? VisionOsGlassStyle.PrimaryTintBg : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _convToggle3DBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 364f, 46f, 23f, 1.4f, is3D ? 0.88f : 0.45f,
+                    rimColor: is3D ? VisionOsGlassStyle.PrimaryContainerCyan : VisionOsGlassStyle.OutlineVariantColor);
+            }
+            if (_convToggle3DLabel != null)
+            {
+                _convToggle3DLabel.text = is3D ? "2D → 3D Conversion: ON" : "Enable 2D → 3D Conversion";
+                _convToggle3DLabel.color = is3D ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceText;
             }
 
             if (_convPlayPauseLabel != null)
                 _convPlayPauseLabel.text = isPlaying ? "Pause" : "Play";
 
-            if (_convToggle3DLabel != null)
-                _convToggle3DLabel.text = is3D ? "3D Active" : "Enable 3D";
+            if (_convInvertDepthBg != null)
+            {
+                _convInvertDepthBg.color = inverted ? VisionOsGlassStyle.SecondaryContainerGold : VisionOsGlassStyle.SurfaceContainerHighBg;
+                _convInvertDepthBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                    _glassShader, 174f, 42f, 21f, 1.3f, inverted ? 0.85f : 0.45f,
+                    rimColor: inverted ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OutlineVariantColor);
+            }
+            if (_convInvertDepthLabel != null)
+            {
+                _convInvertDepthLabel.text = inverted ? "Invert Depth: ON" : "Invert Depth: OFF";
+                _convInvertDepthLabel.color = inverted ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OnSurfaceText;
+            }
+
+            // Highlight active Stereo Output Mode segment
+            for (int i = 0; i < _modeSegmentBtns.Count; i++)
+            {
+                var seg = _modeSegmentBtns[i];
+                bool sel = seg.IntValue == (int)curMode;
+                seg.Bg.color = sel ? VisionOsGlassStyle.PrimaryTintBg : Color.clear;
+                seg.Bg.material = sel
+                    ? VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                        _glassShader, seg.Width, seg.Height, 7f, 1.2f, 0.80f, rimColor: VisionOsGlassStyle.PrimaryContainerCyan)
+                    : null;
+                seg.Label.color = sel ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
+            }
+
+            // Highlight active AI Depth Model segment
+            int activePreset = depthEstimator != null ? (int)depthEstimator.ActivePreset : (int)DepthModelPreset.MiDaS160x96_Turbo;
+            for (int i = 0; i < _modelSegmentBtns.Count; i++)
+            {
+                var seg = _modelSegmentBtns[i];
+                bool sel = seg.IntValue == activePreset;
+                seg.Bg.color = sel ? VisionOsGlassStyle.SecondaryContainerGold : Color.clear;
+                seg.Bg.material = sel
+                    ? VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
+                        _glassShader, seg.Width, seg.Height, 7f, 1.2f, 0.80f, rimColor: VisionOsGlassStyle.SecondaryGold)
+                    : null;
+                seg.Label.color = sel ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OnSurfaceVariantText;
+            }
 
             // Highlight closest Depth Intensity preset (Balanced / High / Extreme)
             float curDepth = playerController.UserDepthStrength;
@@ -2521,7 +2700,15 @@ namespace Quest2DTo3D
             UpdateToggleSwitchVisual(_convAutoConvSwitch, playerController.AutoConvergenceEnabled);
 
             if (_convSpecFormatLabel != null)
-                _convSpecFormatLabel.text = is3D ? "Full Stereo VR" : "Flat 2D";
+            {
+                _convSpecFormatLabel.text = curMode switch
+                {
+                    StereoViewMode.VR_Native_SBS => "Native 3D SBS",
+                    StereoViewMode.VR_Native_OU => "Native 3D OU",
+                    StereoViewMode.VR_Flat_2D => "Flat 2D",
+                    _ => "AI Stereo VR"
+                };
+            }
             if (_convSpecEngineLabel != null)
                 _convSpecEngineLabel.text = depthEstimator != null ? depthEstimator.ActivePresetDisplayName : "Depth AI";
         }
@@ -2563,7 +2750,7 @@ namespace Quest2DTo3D
             {
                 _uiTheaterWallBg.color = wallSnapped ? VisionOsGlassStyle.SecondaryContainerGold : VisionOsGlassStyle.SurfaceContainerHighBg;
                 _uiTheaterWallBg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(
-                    _glassShader, 126f, 36f, 18f, 1.25f, wallSnapped ? 0.88f : 0.45f,
+                    _glassShader, 122f, 36f, 18f, 1.25f, wallSnapped ? 0.88f : 0.45f,
                     rimColor: wallSnapped ? VisionOsGlassStyle.SecondaryGold : VisionOsGlassStyle.OutlineVariantColor);
             }
             if (_uiTheaterWallLabel != null)
@@ -2950,6 +3137,16 @@ namespace Quest2DTo3D
                 slot.ThumbBg.color = isOn ? VisionOsGlassStyle.PrimaryCyan : VisionOsGlassStyle.OnSurfaceVariantText;
         }
 
+        private GameObject CreateTransparentContainer(string name, Transform parent, Vector2 pos, Vector2 size)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            return go;
+        }
+
         private GameObject CreateCardContainer(string name, Transform parent, Vector2 pos, Vector2 size,
             float radius, Color bgColor, Color rimColor, float borderPx)
         {
@@ -2964,18 +3161,6 @@ namespace Quest2DTo3D
                 _glassShader, size.x, size.y, radius, borderPx, 0.50f, rimColor: rimColor);
             img.raycastTarget = false;
             return go;
-        }
-
-        private void CreateDivider(string name, Transform parent, Vector2 pos, Vector2 size)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(parent, false);
-            var rt = go.AddComponent<RectTransform>();
-            rt.anchoredPosition = pos;
-            rt.sizeDelta = size;
-            var img = go.AddComponent<Image>();
-            img.color = VisionOsGlassStyle.DividerLineColor;
-            img.raycastTarget = false;
         }
 
         private Button CreateCircleButton(string name, Transform parent, string glyph, float fontSize,
@@ -3084,14 +3269,15 @@ namespace Quest2DTo3D
             var handleArea = new GameObject("Handle Slide Area");
             handleArea.transform.SetParent(sliderGo.transform, false);
             var handleAreaRt = handleArea.AddComponent<RectTransform>();
-            handleAreaRt.anchorMin = Vector2.zero;
-            handleAreaRt.anchorMax = Vector2.one;
-            handleAreaRt.sizeDelta = Vector2.zero;
+            handleAreaRt.anchorMin = new Vector2(0f, 0.5f);
+            handleAreaRt.anchorMax = new Vector2(1f, 0.5f);
+            handleAreaRt.anchoredPosition = Vector2.zero;
+            handleAreaRt.sizeDelta = new Vector2(-24f, 24f);
 
             var handle = new GameObject("Handle");
             handle.transform.SetParent(handleArea.transform, false);
             var handleRt = handle.AddComponent<RectTransform>();
-            handleRt.sizeDelta = new Vector2(24f, 24f);
+            handleRt.sizeDelta = new Vector2(24f, 0f);
             var handleImg = handle.AddComponent<Image>();
             handleImg.color = VisionOsGlassStyle.PrimaryCyan;
             handleImg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(

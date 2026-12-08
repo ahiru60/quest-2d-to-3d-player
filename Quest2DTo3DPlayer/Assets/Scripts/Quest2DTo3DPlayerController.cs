@@ -50,6 +50,7 @@ namespace Quest2DTo3D
 
         [Header("Lookahead Depth Pre-Buffering (Detailed Ahead-of-Play Depth Cache)")]
         [SerializeField] private bool enableLookaheadPrebuffer = true;
+        [SerializeField] private bool enableWebLookaheadPrebuffer = false;
         [SerializeField, Range(6, 180)] private int initialPrebufferFrames = 24;
         [SerializeField, Range(60, 3600)] private int maxAheadFrames = 1800;
 
@@ -96,9 +97,9 @@ namespace Quest2DTo3D
         [SerializeField, Range(0.0f, 1.0f)] private float screenSharpness = 0.15f;
 
         [Header("In-App Browser")]
-        [SerializeField] private string browserHomeUrl = "https://www.youtube.com";
-        [SerializeField] private int browserWidth = 1920;
-        [SerializeField] private int browserHeight = 1080;
+        [SerializeField] private string browserHomeUrl = "https://m.youtube.com";
+        [SerializeField] private int browserWidth = 1280;
+        [SerializeField] private int browserHeight = 720;
         [SerializeField] private bool autoFlat2DWhileBrowsing = true;
         [SerializeField, Range(1.0f, 8.0f)] private float browserBurstLookaheadSeconds = 3.0f;
 
@@ -135,6 +136,7 @@ namespace Quest2DTo3D
         public IReadOnlyList<LocalMediaItem> LocalVideos => _localMediaItems;
         public bool AutoConvergenceEnabled => enableAutoConvergence;
         public bool AutoDepthStrengthEnabled => enableAutoDepthStrength;
+        public bool IsDepthInverted => invertDepth;
         public bool HandheldMotionSmoothingEnabled => enableHandheldMotionSmoothing;
         public float CameraMotionLevel => _smoothedCameraMotion;
         public StereoViewMode CurrentViewMode => viewMode;
@@ -280,6 +282,10 @@ namespace Quest2DTo3D
         private bool _hasAutoConvergenceSample;
         private bool _pendingSceneCutSnap;
         private int _liveAnalysisFrameCounter;
+        private float _lastAppliedStereoStrength = float.NaN;
+        private float _lastAppliedStereoConvergence = float.NaN;
+        private int _lastSentMainPairedDepth = -1;
+        private int _lastSentBrowserPairedDepth = -1;
 
         private RenderTexture _videoRT;
         private RenderTexture _prebakeRT;
@@ -377,12 +383,18 @@ namespace Quest2DTo3D
         private int _cacheLookupHits;
         private int _cacheLookupTotal;
         private float _pendingPrebakeTimer;
+        private Camera _cachedMainCamera;
 
         private bool IsNative3DMode => viewMode == StereoViewMode.VR_Native_SBS || viewMode == StereoViewMode.VR_Native_OU;
         private bool IsDepthBypassed => IsNative3DMode || viewMode == StereoViewMode.VR_Flat_2D;
 
         private void Awake()
         {
+#if !UNITY_EDITOR && !DEVELOPMENT_BUILD
+            // Meta Horizon Store VRC: never ship developer debug telemetry overlay or verbose Info log spam in production builds.
+            enableDevDebug = false;
+            Debug.unityLogger.filterLogType = LogType.Warning;
+#endif
             Application.runInBackground = true;
             AudioListener.pause = false;
             AudioListener.volume = 1f;
@@ -421,11 +433,17 @@ namespace Quest2DTo3D
             if (enableLookaheadPrebuffer)
                 CreatePrebakeResources();
 
-            // Native 1080p video capture on Quest Android (paired with OpenXR Composition Layer offloading
-            // so 3D synthesis runs once per video frame instead of per-VR-eye at 90 Hz!).
+            // Cap Android Media3 PBO capture to 720p (3.68 MB vs 8.29 MB at 1080p -> 2.25x less copy/upload bandwidth)
+            // while OpenXR Composition Layer hardware SuperSampling keeps the curved theater screen crisp.
+#if UNITY_ANDROID && !UNITY_EDITOR
+            const int maxVideoW = 1280;
+            const int maxVideoH = 720;
+#else
             const int maxVideoW = 1920;
             const int maxVideoH = 1080;
+#endif
             _mainBackend = new UniversalVideoPlayerBackend(_videoPlayer, muted: false, maxWidth: maxVideoW, maxHeight: maxVideoH);
+            _lastSentMainPairedDepth = -1;
             _mainBackend.TargetTexture = _videoRT;
             _mainBackend.SetPairedDepthEnabled(!IsDepthBypassed);
             _mainBackend.SetLooping(true);
@@ -743,11 +761,13 @@ namespace Quest2DTo3D
             _appPaused = pauseStatus;
             if (pauseStatus)
             {
+                // Meta VRC (Functional / Audio): pause media, depth inference, and audio when headset is removed or app is backgrounded.
                 UserPreferences.SaveNow();
+                SuspendMediaForLifecycle();
+                AudioListener.pause = true;
             }
-            else
+            else if (_appFocused && !_isShuttingDown)
             {
-                // Seamless multitasking: ensure playback continues cleanly if returning from background
                 AudioListener.pause = false;
                 if (_suspendedByLifecycle)
                     ResumeMediaAfterLifecycle();
@@ -759,10 +779,12 @@ namespace Quest2DTo3D
             _appFocused = hasFocus;
             if (!hasFocus)
             {
-                // Do NOT pause video or browser playback when Horizon OS menu opens or user interacts with another app
+                // Meta VRC (Functional / Audio): pause playback and mute audio while Horizon OS universal menu or system overlay has focus.
                 UserPreferences.SaveNow();
+                SuspendMediaForLifecycle();
+                AudioListener.pause = true;
             }
-            else
+            else if (!_appPaused && !_isShuttingDown)
             {
                 AudioListener.pause = false;
                 if (_suspendedByLifecycle)
@@ -952,13 +974,19 @@ namespace Quest2DTo3D
             // Full 1080p video RenderTexture on Quest & PC preserving aspect ratio for crisp OpenXR Composition Layers
             int srcW = Mathf.Max(320, _mainBackend.Width);
             int srcH = Mathf.Max(180, _mainBackend.Height);
+#if UNITY_ANDROID && !UNITY_EDITOR
+            const float maxRtW = 1280f;
+            const float maxRtH = 720f;
+#else
             const float maxRtW = 1920f;
             const float maxRtH = 1080f;
+#endif
             float scale = Mathf.Min(1.0f, Mathf.Min(maxRtW / srcW, maxRtH / srcH));
             int targetW = Mathf.Max(320, (Mathf.RoundToInt(srcW * scale) / 2) * 2);
             int targetH = Mathf.Max(180, (Mathf.RoundToInt(srcH * scale) / 2) * 2);
 
-            CreateOrResizeVideoRT(targetW, targetH);
+            bool needVideoMips = !(_compositionLayer != null && _compositionLayer.IsHardwareLayerActive);
+            CreateOrResizeVideoRT(targetW, targetH, allowMips: needVideoMips);
             _mainBackend.TargetTexture = _videoRT;
             if (stereoMaterial != null)
                 stereoMaterial.SetTexture(MainTexId, _videoRT);
@@ -1276,11 +1304,11 @@ namespace Quest2DTo3D
             RenderTexture.active = prev;
         }
 
-        private void CreateOrResizeVideoRT(int width, int height)
+        private void CreateOrResizeVideoRT(int width, int height, bool allowMips = true)
         {
-            // Always enable GPU hardware mipmaps + Trilinear + 8x Aniso with neutral 0.0 mipMapBias
-            // (negative mipMapBias shifts toward high-frequency mips and causes fine-line shimmer in VR!).
-            const bool useMips = true;
+            // Disable mipmaps in Browser Mode and when OpenXR Composition Layer already handles swapchain mipmaps
+            // (eliminates an 11-level GPU mipmap rebuild on every video frame!).
+            bool useMips = allowMips;
             width = Mathf.Min(width, 1920);
             height = Mathf.Min(height, 1080);
             if (_videoRT != null && _videoRT.width == width && _videoRT.height == height && _videoRT.useMipMap == useMips)
@@ -1349,7 +1377,9 @@ namespace Quest2DTo3D
                 return;
             }
 
-            Camera cam = Camera.main;
+            if (_cachedMainCamera == null || !_cachedMainCamera.isActiveAndEnabled)
+                _cachedMainCamera = Camera.main;
+            Camera cam = _cachedMainCamera;
             if (cam == null || _curvedScreen == null)
                 return;
 
@@ -1569,6 +1599,8 @@ namespace Quest2DTo3D
             if (_browserBackend == null)
                 return;
 
+            // Skip redundant full-res Graphics.Blit + mipmap generation when OpenXR Composition Layer is active
+            _browserBackend.DirectBindVideoTexture = _compositionLayer != null && _compositionLayer.IsHardwareLayerActive;
             bool browserUploaded = _browserBackend.Tick();
             if (browserUploaded)
             {
@@ -1599,10 +1631,10 @@ namespace Quest2DTo3D
                 {
                     viewMode = StereoViewMode.VR_Stereo;
                     _browserNeedsDepth = true;
-                    ApplyShaderParameters();
                 }
+                ApplyShaderParameters();
                 UpdateDisplayRefreshRateForCurrentState();
-                if (enableLookaheadPrebuffer && !IsDepthBypassed)
+                if (enableWebLookaheadPrebuffer && !IsDepthBypassed)
                     BeginBrowserFullscreenCaching();
             }
             else if (!isFullNow && _wasBrowserFullscreen)
@@ -1617,9 +1649,9 @@ namespace Quest2DTo3D
                 }
                 UpdateDisplayRefreshRateForCurrentState();
             }
-            else if (!isFullNow && viewMode != StereoViewMode.VR_Flat_2D)
+            else if (!isFullNow && !_browserManualStereoOverride && viewMode != StereoViewMode.VR_Flat_2D)
             {
-                // Strict guard: never run 3D depth outside fullscreen in web browser mode
+                // Keep normal browsing flat 2D by default unless the user explicitly toggled 3D on
                 viewMode = StereoViewMode.VR_Flat_2D;
                 ApplyShaderParameters();
             }
@@ -1655,8 +1687,8 @@ namespace Quest2DTo3D
                 return;
             }
 
-            // Fullscreen video lookahead depth caching (identical Buffering 3D -> Buf +X.Xs flow as normal local videos!)
-            if (isFullNow && enableLookaheadPrebuffer && _browserCacheMode != BrowserFullscreenCacheMode.None &&
+            // Fullscreen video lookahead depth caching (disabled by default for web so fullscreen uses live paired depth)
+            if (isFullNow && enableWebLookaheadPrebuffer && _browserCacheMode != BrowserFullscreenCacheMode.None &&
                 _browserCacheMode != BrowserFullscreenCacheMode.LiveFallback)
             {
                 UpdateBrowserFullscreenCaching(browserUploaded);
@@ -1665,7 +1697,7 @@ namespace Quest2DTo3D
             }
 
             // While in fullscreen LiveFallback, keep watching for a newly available stream URL to upgrade to Tier-1 Media3!
-            if (isFullNow && enableLookaheadPrebuffer && _browserCacheMode == BrowserFullscreenCacheMode.LiveFallback)
+            if (isFullNow && enableWebLookaheadPrebuffer && _browserCacheMode == BrowserFullscreenCacheMode.LiveFallback)
             {
                 TryBackgroundUpgradeBrowserToMedia3();
             }
@@ -3044,7 +3076,7 @@ namespace Quest2DTo3D
 
             int bw = Mathf.Clamp((browserWidth / 2) * 2, 320, 1920);
             int bh = Mathf.Clamp((browserHeight / 2) * 2, 180, 1080);
-            CreateOrResizeVideoRT(bw, bh);
+            CreateOrResizeVideoRT(bw, bh, allowMips: false);
             _curvedScreen?.SetAspectRatio(bw / (float)bh);
 
             if (_browserBackend == null)
@@ -3052,14 +3084,20 @@ namespace Quest2DTo3D
                 string startUrl = !string.IsNullOrWhiteSpace(url) ? url : browserHomeUrl;
                 _browserBackend = new InAppBrowserBackend(bw, bh, startUrl)
                 {
-                    TargetTexture = _videoRT
+                    TargetTexture = _videoRT,
+                    DirectBindVideoTexture = _compositionLayer != null && _compositionLayer.IsHardwareLayerActive
                 };
-                _browserBackend.SetPairedDepthEnabled(!IsDepthBypassed);
+                bool initialBrowserPaired = !IsDepthBypassed && _browserBackend.IsFullscreenVideo;
+                _lastSentBrowserPairedDepth = initialBrowserPaired ? 1 : 0;
+                _browserBackend.SetPairedDepthEnabled(initialBrowserPaired);
             }
             else
             {
                 _browserBackend.TargetTexture = _videoRT;
-                _browserBackend.SetPairedDepthEnabled(!IsDepthBypassed);
+                _browserBackend.DirectBindVideoTexture = _compositionLayer != null && _compositionLayer.IsHardwareLayerActive;
+                bool initialBrowserPaired = !IsDepthBypassed && _browserBackend.IsFullscreenVideo;
+                _lastSentBrowserPairedDepth = initialBrowserPaired ? 1 : 0;
+                _browserBackend.SetPairedDepthEnabled(initialBrowserPaired);
                 _browserBackend.SetPaused(false);
                 if (!string.IsNullOrWhiteSpace(url))
                     _browserBackend.Navigate(url);
@@ -3090,15 +3128,6 @@ namespace Quest2DTo3D
 
         public void ToggleBrowser3DMode()
         {
-            // Strict fullscreen-only 3D in browser mode: keep flat 2D while browsing pages
-            if (_isBrowserMode && (_browserBackend == null || !_browserBackend.IsFullscreenVideo))
-            {
-                viewMode = StereoViewMode.VR_Flat_2D;
-                ApplyShaderParameters();
-                UpdateDisplayRefreshRateForCurrentState();
-                return;
-            }
-
             _browserManualStereoOverride = true;
             if (enableDevDebug)
             {
@@ -3113,7 +3142,7 @@ namespace Quest2DTo3D
                 {
                     viewMode = StereoViewMode.Depth_Debug;
                     _browserNeedsDepth = true;
-                    if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableLookaheadPrebuffer &&
+                    if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableWebLookaheadPrebuffer &&
                         _browserCacheMode == BrowserFullscreenCacheMode.None)
                         BeginBrowserFullscreenCaching();
                 }
@@ -3121,7 +3150,7 @@ namespace Quest2DTo3D
                 {
                     viewMode = StereoViewMode.VR_Stereo;
                     _browserNeedsDepth = true;
-                    if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableLookaheadPrebuffer &&
+                    if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableWebLookaheadPrebuffer &&
                         _browserCacheMode == BrowserFullscreenCacheMode.None)
                         BeginBrowserFullscreenCaching();
                 }
@@ -3130,7 +3159,7 @@ namespace Quest2DTo3D
             {
                 viewMode = StereoViewMode.VR_Stereo;
                 _browserNeedsDepth = true;
-                if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableLookaheadPrebuffer)
+                if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && enableWebLookaheadPrebuffer)
                     BeginBrowserFullscreenCaching();
             }
             else
@@ -3587,7 +3616,33 @@ namespace Quest2DTo3D
 
             _pendingSceneCutSnap = false;
             UpdateEffectiveStereoValues();
-            ApplyShaderParameters();
+            ApplyDynamicStereoFloatsOnly();
+        }
+
+        private void ApplyDynamicStereoFloatsOnly()
+        {
+            if (stereoMaterial == null)
+                return;
+
+            float appliedStrength = ((enableAutoDepthStrength || enableAutoConvergence) && _hasAutoConvergenceSample)
+                ? _effectiveDepthStrength
+                : depthStrength;
+            float appliedConvergence = (enableAutoConvergence && _hasAutoConvergenceSample)
+                ? _effectiveConvergence
+                : convergence;
+
+            // Update shader uniforms silently without calling MarkContentDirty() or JNI every VR frame;
+            // the OpenXR Composition Layer picks up the updated uniforms automatically on the next video/depth frame.
+            if (float.IsNaN(_lastAppliedStereoStrength) || Mathf.Abs(appliedStrength - _lastAppliedStereoStrength) > 1e-5f)
+            {
+                _lastAppliedStereoStrength = appliedStrength;
+                stereoMaterial.SetFloat(DepthStrengthId, appliedStrength);
+            }
+            if (float.IsNaN(_lastAppliedStereoConvergence) || Mathf.Abs(appliedConvergence - _lastAppliedStereoConvergence) > 1e-5f)
+            {
+                _lastAppliedStereoConvergence = appliedConvergence;
+                stereoMaterial.SetFloat(ConvergenceId, appliedConvergence);
+            }
         }
 
         /// <summary>
@@ -3779,9 +3834,18 @@ namespace Quest2DTo3D
                 OnRecenterRequested?.Invoke(head);
         }
 
+        public void ToggleInvertDepth()
+        {
+            invertDepth = !invertDepth;
+            ApplyShaderParameters();
+            OnPlaybackStateChanged?.Invoke();
+        }
+
         public void SetViewMode(int modeIndex)
         {
             viewMode = (StereoViewMode)Mathf.Clamp(modeIndex, 0, 6);
+            if (_isBrowserMode)
+                _browserManualStereoOverride = true;
             if (!_isRestoringPrefs && !_isBrowserMode &&
                 (viewMode == StereoViewMode.VR_Stereo || viewMode == StereoViewMode.VR_Flat_2D))
             {
@@ -3797,7 +3861,7 @@ namespace Quest2DTo3D
                 {
                     _browserNeedsDepth = true;
                     if (_browserBackend != null && _browserBackend.IsFullscreenVideo &&
-                        enableLookaheadPrebuffer && _browserCacheMode == BrowserFullscreenCacheMode.None)
+                        enableWebLookaheadPrebuffer && _browserCacheMode == BrowserFullscreenCacheMode.None)
                     {
                         BeginBrowserFullscreenCaching();
                     }
@@ -3816,7 +3880,7 @@ namespace Quest2DTo3D
             _depthEstimator.SwitchModel(target);
 
             if (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo &&
-                enableLookaheadPrebuffer && !IsDepthBypassed)
+                enableWebLookaheadPrebuffer && !IsDepthBypassed)
             {
                 // If MSE Twin Lookahead is already active, keep twin <video> alive and rewind it in-place (zero rebuild!)
                 if ((_browserCacheMode == BrowserFullscreenCacheMode.TwinLookaheadPlaying ||
@@ -3874,11 +3938,22 @@ namespace Quest2DTo3D
             bool depthActive = !IsDepthBypassed;
             // When local lookahead pre-buffering is active, disable main-player paired LiteRT so _mainBackend
             // has ZERO OpenCL GPU contention while playing 30/60 FPS video!
-            _mainBackend?.SetPairedDepthEnabled(depthActive && !IsPrebufferActive);
-            // In browser mode, only enable live paired depth in fullscreen when NOT using lookahead caching
+            bool mainPaired = depthActive && !IsPrebufferActive;
+            int mainPairedInt = mainPaired ? 1 : 0;
+            if (_mainBackend != null && _lastSentMainPairedDepth != mainPairedInt)
+            {
+                _lastSentMainPairedDepth = mainPairedInt;
+                _mainBackend.SetPairedDepthEnabled(mainPaired);
+            }
+            // In browser mode, enable live paired depth in fullscreen OR when user explicitly enables 3D mode
             bool browserLivePaired = depthActive && _isBrowserMode && _browserBackend != null &&
-                                     _browserBackend.IsFullscreenVideo && !IsBrowserCacheWriteActive;
-            _browserBackend?.SetPairedDepthEnabled(browserLivePaired);
+                                     (_browserBackend.IsFullscreenVideo || _browserManualStereoOverride) && !IsBrowserCacheWriteActive;
+            int browserPairedInt = browserLivePaired ? 1 : 0;
+            if (_browserBackend != null && _lastSentBrowserPairedDepth != browserPairedInt)
+            {
+                _lastSentBrowserPairedDepth = browserPairedInt;
+                _browserBackend.SetPairedDepthEnabled(browserLivePaired);
+            }
 
             if (_depthCache != null)
                 _depthCache.InvertDepthForAnalysis = invertDepth;
@@ -3893,6 +3968,8 @@ namespace Quest2DTo3D
                 ? _effectiveConvergence
                 : convergence;
 
+            _lastAppliedStereoStrength = appliedStrength;
+            _lastAppliedStereoConvergence = appliedConvergence;
             stereoMaterial.SetFloat(DepthStrengthId, appliedStrength);
             stereoMaterial.SetFloat(ConvergenceId, appliedConvergence);
             stereoMaterial.SetFloat(ViewModeId, (float)viewMode);

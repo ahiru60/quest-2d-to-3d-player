@@ -157,6 +157,10 @@ public class UniversalMedia3VideoPlayer {
     private int _depthFboTexId = 0;
     private int _depthFboWidth = 0;
     private int _depthFboHeight = 0;
+    private final int[] _depthPboIds = new int[2];
+    private int _depthPboWriteIdx = 0;
+    private boolean _depthPboPrimed = false;
+    private boolean _depthPboHasUnflushedFrame = false;
     private ByteBuffer _depthInputRgba;
     private int _aPosLoc = -1;
     private int _aTexLoc = -1;
@@ -483,7 +487,8 @@ public class UniversalMedia3VideoPlayer {
 
     private void ensureDepthFboAndBuffers(int width, int height) {
         if (width <= 0 || height <= 0) return;
-        if (_depthFboWidth == width && _depthFboHeight == height && _depthFboId != 0 && _depthInputRgba != null) return;
+        final boolean depthPboOk = !_useGles3Pbo || (_depthPboIds[0] != 0 && _depthPboIds[1] != 0);
+        if (_depthFboWidth == width && _depthFboHeight == height && _depthFboId != 0 && _depthInputRgba != null && depthPboOk) return;
 
         if (_depthFboTexId != 0) {
             GLES20.glDeleteTextures(1, new int[]{ _depthFboTexId }, 0);
@@ -492,6 +497,11 @@ public class UniversalMedia3VideoPlayer {
         if (_depthFboId != 0) {
             GLES20.glDeleteFramebuffers(1, new int[]{ _depthFboId }, 0);
             _depthFboId = 0;
+        }
+        if (_useGles3Pbo && (_depthPboIds[0] != 0 || _depthPboIds[1] != 0)) {
+            GLES30.glDeleteBuffers(2, _depthPboIds, 0);
+            _depthPboIds[0] = 0;
+            _depthPboIds[1] = 0;
         }
 
         int[] tex = new int[1];
@@ -518,6 +528,18 @@ public class UniversalMedia3VideoPlayer {
         int depthInputByteSize = width * height * 4;
         _depthInputRgba = ByteBuffer.allocateDirect(depthInputByteSize).order(ByteOrder.nativeOrder());
 
+        if (_useGles3Pbo) {
+            GLES30.glGenBuffers(2, _depthPboIds, 0);
+            for (int i = 0; i < 2; i++) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[i]);
+                GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, depthInputByteSize, null, GLES30.GL_STREAM_READ);
+            }
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+            _depthPboWriteIdx = 0;
+            _depthPboPrimed = false;
+            _depthPboHasUnflushedFrame = false;
+        }
+
         int depthByteSize = width * height * 4; // RFloat (4 bytes/pixel)
         synchronized (_frameLock) {
             for (int i = 0; i < 3; i++) {
@@ -527,7 +549,7 @@ public class UniversalMedia3VideoPlayer {
             _depthBufferWidth = width;
             _depthBufferHeight = height;
         }
-        Log.i(TAG, "Allocated zero-lag paired depth FBO + triple RFloat buffers: " + width + "x" + height);
+        Log.i(TAG, "Allocated zero-lag paired depth FBO + async PBOs + triple RFloat buffers: " + width + "x" + height);
     }
 
     private void drawExternalOesQuad(int fboId, int vpW, int vpH) {
@@ -577,6 +599,8 @@ public class UniversalMedia3VideoPlayer {
                 _pboHasUnflushedFrame = false;
                 _pboPendingPosMs = -1L;
                 _pboPendingDepthFrameId = -1L;
+                _depthPboPrimed = false;
+                _depthPboHasUnflushedFrame = false;
             }
 
             ByteBuffer targetBuf;
@@ -587,16 +611,44 @@ public class UniversalMedia3VideoPlayer {
             }
             if (targetBuf == null) return;
 
+            // Prepare depth FBO + double-buffered depth PBOs BEFORE Step 1 so we can drain both PBOs together!
+            long submittedDepthFrameId = -1L;
+            ByteBuffer targetDepthBuf = null;
+            int depthW = 0;
+            int depthH = 0;
+            QuestLiteRTDepthEngine depthEngine = (!_muted && _pairedDepthEnabled)
+                    ? QuestLiteRTDepthEngine.getInstance()
+                    : null;
+            final boolean depthActive = depthEngine != null && depthEngine.isInitialized();
+            if (depthActive) {
+                depthW = depthEngine.getWidth();
+                depthH = depthEngine.getHeight();
+                if (depthW > 0 && depthH > 0) {
+                    ensureDepthFboAndBuffers(depthW, depthH);
+                    synchronized (_frameLock) {
+                        targetDepthBuf = _depthBuffers[currentWriteIdx];
+                    }
+                }
+            }
+
             final boolean gles3PboReady = _useGles3Pbo && _pboIds[0] != 0 && _pboIds[1] != 0;
             final int writePbo = _pboWriteIdx;
             final int readPbo = 1 - _pboWriteIdx;
             final int frameByteSize = _fboWidth * _fboHeight * 4;
 
+            final boolean gles3DepthPboReady = gles3PboReady && depthActive
+                    && depthW > 0 && depthH > 0
+                    && _depthFboId != 0 && _depthFboWidth == depthW && _depthFboHeight == depthH
+                    && _depthPboIds[0] != 0 && _depthPboIds[1] != 0 && _depthInputRgba != null;
+            final int depthWritePbo = _depthPboWriteIdx;
+            final int depthReadPbo = 1 - _depthPboWriteIdx;
+            final int depthByteSize = depthW * depthH * 4;
+
             long publishPosMs = _positionMs;
             long publishDepthFrameId = -1L;
             boolean publishedVideoBytes = false;
 
-            // Step 1 (ZERO-STALL): Drain previous frame (K-1) from readPbo BEFORE issuing any new GL draws!
+            // Step 1 (ZERO-STALL): Drain previous frame (K-1) from readPbo + depthReadPbo BEFORE issuing any new GL draws!
             // Frame K-1 finished packing 16–41ms ago AND its LiteRT depth was submitted 16–41ms ago,
             // so both RGB(K-1) and Depth(K-1) are 100% ready for atomic frame-locked delivery!
             if (gles3PboReady && _pboPrimed && _pboHasUnflushedFrame) {
@@ -619,27 +671,34 @@ public class UniversalMedia3VideoPlayer {
                 _pboHasUnflushedFrame = false;
             }
 
-            // Step 2: Prepare depth output buffer WITHOUT any synchronous glReadPixels GPU stall!
-            // Depth input will be downsampled on CPU (~0.15ms) from the already-mapped async PBO targetBuf below.
-            long submittedDepthFrameId = -1L;
-            ByteBuffer targetDepthBuf = null;
-            int depthW = 0;
-            int depthH = 0;
-            QuestLiteRTDepthEngine depthEngine = (!_muted && _pairedDepthEnabled)
-                    ? QuestLiteRTDepthEngine.getInstance()
-                    : null;
-            if (depthEngine != null && depthEngine.isInitialized()) {
-                depthW = depthEngine.getWidth();
-                depthH = depthEngine.getHeight();
-                if (depthW > 0 && depthH > 0) {
-                    ensureDepthFboAndBuffers(depthW, depthH);
-                    synchronized (_frameLock) {
-                        targetDepthBuf = _depthBuffers[currentWriteIdx];
-                    }
+            // Step 1b (ZERO-STALL GPU-DOWNSAMPLED DEPTH): Drain tiny GPU-downsampled depth PBO (~61-114 KB)
+            // via bulk copy straight into QuestLiteRTDepthEngine (eliminates 86k-iteration Java byte loop!).
+            if (gles3DepthPboReady && _depthPboPrimed && _depthPboHasUnflushedFrame) {
+                boolean drainedDepth = false;
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[depthReadPbo]);
+                java.nio.Buffer depthMapped = GLES30.glMapBufferRange(
+                        GLES30.GL_PIXEL_PACK_BUFFER, 0, depthByteSize, GLES30.GL_MAP_READ_BIT);
+                if (depthMapped instanceof ByteBuffer) {
+                    ByteBuffer dSrc = (ByteBuffer) depthMapped;
+                    dSrc.position(0);
+                    dSrc.limit(depthByteSize);
+                    _depthInputRgba.clear();
+                    _depthInputRgba.put(dSrc);
+                    _depthInputRgba.flip();
+                    drainedDepth = true;
                 }
+                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                _depthPboHasUnflushedFrame = false;
+                if (drainedDepth) {
+                    submittedDepthFrameId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
+                }
+            } else if (!gles3DepthPboReady) {
+                _depthPboPrimed = false;
+                _depthPboHasUnflushedFrame = false;
             }
 
-            // Step 3: Draw full-res CURRENT frame (K) and kick off async GLES 3.0 PBO readback + glFlush!
+            // Step 3: Draw full-res CURRENT frame (K) + tiny GPU depth FBO and kick off async GLES 3.0 PBO packs + glFlush!
             drawExternalOesQuad(_fboId, _fboWidth, _fboHeight);
             if (gles3PboReady) {
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
@@ -666,8 +725,43 @@ public class UniversalMedia3VideoPlayer {
                 } else {
                     _pboHasUnflushedFrame = true;
                 }
-
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+
+                if (gles3DepthPboReady) {
+                    drawExternalOesQuad(_depthFboId, depthW, depthH);
+                    GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[depthWritePbo]);
+                    GLES30.glReadPixels(0, 0, depthW, depthH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
+
+                    if (!_depthPboPrimed) {
+                        java.nio.Buffer depthMapped = GLES30.glMapBufferRange(
+                                GLES30.GL_PIXEL_PACK_BUFFER, 0, depthByteSize, GLES30.GL_MAP_READ_BIT);
+                        if (depthMapped instanceof ByteBuffer) {
+                            ByteBuffer dSrc = (ByteBuffer) depthMapped;
+                            dSrc.position(0);
+                            dSrc.limit(depthByteSize);
+                            _depthInputRgba.clear();
+                            _depthInputRgba.put(dSrc);
+                            _depthInputRgba.flip();
+                            long primeDepthId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
+                            if (primeDepthId > 0L) {
+                                submittedDepthFrameId = primeDepthId;
+                                if (!_pboPrimed) {
+                                    publishDepthFrameId = primeDepthId;
+                                }
+                            }
+                        }
+                        GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                        _depthPboHasUnflushedFrame = false;
+                    } else {
+                        _depthPboHasUnflushedFrame = true;
+                    }
+
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                    _depthPboWriteIdx = depthReadPbo;
+                    _depthPboPrimed = true;
+                }
+
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 GLES20.glFlush();
 
@@ -689,8 +783,8 @@ public class UniversalMedia3VideoPlayer {
                 return;
             }
 
-            // Step 3b (ZERO-GL-STALL): Submit depth input by CPU-downsampling the already-mapped async PBO targetBuf!
-            if (depthEngine != null && depthEngine.isInitialized() && depthW > 0 && depthH > 0) {
+            // Step 3b (GLES 2.0 fallback only): CPU-downsample when GLES 3.0 depth PBOs are unavailable
+            if (!gles3DepthPboReady && depthActive && depthW > 0 && depthH > 0) {
                 submittedDepthFrameId = depthEngine.submitPairedFullResRgbaPipelined(targetBuf, _fboWidth, _fboHeight);
                 if (submittedDepthFrameId > 0L) {
                     _pboPendingDepthFrameId = submittedDepthFrameId;
@@ -1390,6 +1484,7 @@ public class UniversalMedia3VideoPlayer {
                         _surfaceTexture = null;
                     }
                     if (_pboIds[0] != 0 || _pboIds[1] != 0) GLES30.glDeleteBuffers(2, _pboIds, 0);
+                    if (_depthPboIds[0] != 0 || _depthPboIds[1] != 0) GLES30.glDeleteBuffers(2, _depthPboIds, 0);
                     if (_depthFboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _depthFboTexId }, 0);
                     if (_depthFboId != 0) GLES20.glDeleteFramebuffers(1, new int[]{ _depthFboId }, 0);
                     if (_fboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _fboTexId }, 0);

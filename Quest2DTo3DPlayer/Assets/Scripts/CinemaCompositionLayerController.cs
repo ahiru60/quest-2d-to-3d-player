@@ -508,8 +508,8 @@ namespace Quest2DTo3D
                     }
                     else
                     {
-                        // Identical 2D / preview frame for both eyes via Vulkan-safe blit
-                        Graphics.Blit(_leftEyeRT, _rightEyeRT);
+                        // Identical 2D / preview frame for both eyes via zero-render-pass GPU copy
+                        Graphics.CopyTexture(_leftEyeRT, _rightEyeRT);
                     }
                 }
             }

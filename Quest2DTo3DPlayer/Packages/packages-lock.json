@@ -1,5 +1,16 @@
 {
   "dependencies": {
+    "com.meta.xr.sdk.platform": {
+      "version": "210.0.0",
+      "depth": 0,
+      "source": "registry",
+      "dependencies": {
+        "com.unity.ugui": "1.0.0",
+        "com.unity.nuget.newtonsoft-json": "3.2.1",
+        "com.unity.inputsystem": "1.7.0"
+      },
+      "url": "https://npm.developer.oculus.com"
+    },
     "com.unity.ai.inference": {
       "version": "2.6.1",
       "depth": 0,

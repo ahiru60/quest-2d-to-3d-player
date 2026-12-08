@@ -346,9 +346,13 @@ namespace Quest2DTo3D
         private void ApplyHudPose(Transform headTransform, Vector3 aim, float distance, float pitchTiltDegrees)
         {
             transform.position = headTransform.position + aim * distance;
-            Quaternion lookRot = Quaternion.LookRotation(aim, Vector3.up);
-            float dynamicTilt = aim.y < -0.10f ? pitchTiltDegrees : pitchTiltDegrees * 0.35f;
-            transform.rotation = lookRot * Quaternion.Euler(dynamicTilt, 0f, 0f);
+            // Keep HUD strictly upright facing the user horizontally (never angled when lowered)
+            Vector3 flatAim = new Vector3(aim.x, 0f, aim.z);
+            if (flatAim.sqrMagnitude < 0.0001f)
+                flatAim = Vector3.ProjectOnPlane(headTransform.forward, Vector3.up);
+            if (flatAim.sqrMagnitude < 0.0001f)
+                flatAim = Vector3.forward;
+            transform.rotation = Quaternion.LookRotation(flatAim.normalized, Vector3.up);
         }
     }
 }

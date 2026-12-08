@@ -203,10 +203,16 @@ namespace Quest2DTo3D
 
         private void OnApplicationPause(bool pauseStatus)
         {
-            // Keep ambient audio seamless when opening Horizon OS menu or switching between apps;
-            // Shutdown() handles full audio cleanup on app exit/destroy.
-            if (!pauseStatus && !_isShuttingDown)
-                SetAppSuspended(false);
+            // Meta VRC (Audio / Focus): pause ambient audio when headset is removed or app is backgrounded.
+            if (!_isShuttingDown)
+                SetAppSuspended(pauseStatus);
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            // Meta VRC (Audio / Focus): mute ambient audio when Horizon OS universal menu or system overlay has focus.
+            if (!_isShuttingDown)
+                SetAppSuspended(!hasFocus);
         }
 
         private void OnApplicationQuit()

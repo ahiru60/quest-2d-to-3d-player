@@ -288,8 +288,12 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
                 }
                 else if (mode == 6)
                 {
-                    // Mode 6: Crisp Flat 2D Pass-Through with minification-safe CAS sharpening
-                    outRgb = SampleSharpenedMain(uv, ddxUv, ddyUv, _Sharpness);
+                    // Mode 6: Crisp Flat 2D Pass-Through (single tap on Quest mobile since hardware SuperSampling sharpens in compositor)
+                    #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                        outRgb = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex, uv, ddxUv, ddyUv).rgb;
+                    #else
+                        outRgb = SampleSharpenedMain(uv, ddxUv, ddyUv, _Sharpness);
+                    #endif
                 }
                 else
                 {
@@ -571,7 +575,11 @@ Shader "Quest2DTo3D/StereoViewSynthesis"
                 }
                 else if (mode == 6)
                 {
-                    outRgb = SampleCleanCASOffscreen(uv, _Sharpness * 0.65);
+                    #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                        outRgb = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, uv, 0).rgb;
+                    #else
+                        outRgb = SampleCleanCASOffscreen(uv, _Sharpness * 0.65);
+                    #endif
                 }
                 else
                 {

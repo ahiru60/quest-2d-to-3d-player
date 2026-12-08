@@ -40,7 +40,7 @@ Material:
     - _CloudDetail: 0.06
     - _CloudScale: 0.43
     - _CloudSpeed: 0.022
-    - _Exposure: 1.1188023
+    - _Exposure: 1.0514457
     - _MieStrength: 0.55
     - _MilkyWayIntensity: 0.6
     - _MoonIntensity: 1.4
@@ -51,8 +51,8 @@ Material:
     - _SunSize: 0.017
     m_Colors:
     - _CloudWindDir: {r: 0.85, g: 0.52, b: 0, a: 0}
-    - _MoonDir: {r: 0.9319902, g: 0.3230917, b: 0.16433507, a: 0}
+    - _MoonDir: {r: 0.80441165, g: 0.24192192, b: 0.5425825, a: 0}
     - _SunColor: {r: 1, g: 0.95, b: 0.86, a: 1}
-    - _SunDir: {r: 0.66706795, g: 0.07845911, b: 0.74085397, a: 0}
+    - _SunDir: {r: 0.28230107, g: 0.40673664, b: 0.86883336, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

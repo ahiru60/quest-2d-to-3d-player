@@ -12,7 +12,8 @@ Material:
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
-  m_InvalidKeywords: []
+  m_InvalidKeywords:
+  - _ISGROUND_ON
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 1
   m_DoubleSidedGI: 0
@@ -29,36 +30,36 @@ Material:
         m_Texture: {fileID: 2800000, guid: 85be670d3a25c454fb8574a3b46a5e1e, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
-    - _WindowMaskMap:
+    - _RoughnessMap:
         m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
-    - _RoughnessMap:
+    - _WindowMaskMap:
         m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _IsGround: 1
+    - _AtmosphereDensity: 0.00018
     - _CanyonShadowStrength: 0.58
     - _GroundHeightY: -1120
-    - _SkylineHeightRange: 650
-    - _WindowReflectivity: 0.15
-    - _WindowThreshold: 0.36
-    - _WindowLitRatio: 0.24
-    - _NightEmissionIntensity: 0.85
-    - _StreetGlowIntensity: 0.45
-    - _AtmosphereDensity: 0.00018
+    - _IsGround: 1
     - _MaxDayHaze: 0.55
     - _MaxNightHaze: 0.48
+    - _NightEmissionIntensity: 0.85
+    - _SkylineHeightRange: 650
+    - _StreetGlowIntensity: 0.45
+    - _WindowLitRatio: 0.24
+    - _WindowReflectivity: 0.15
+    - _WindowThreshold: 0.36
     - _XRMotionVectorsPass: 1
     m_Colors:
     - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+    - _CoolLightColor: {r: 0.76, g: 0.87, b: 1, a: 1}
+    - _NeutralLightColor: {r: 1, g: 0.9, b: 0.76, a: 1}
     - _ShadowTint: {r: 0.3, g: 0.4, b: 0.58, a: 1}
     - _SunsetTint: {r: 1, g: 0.6, b: 0.34, a: 1}
-    - _WindowWorldScale: {r: 0.14, g: 0.085, b: 0, a: 0}
     - _WarmLightColor: {r: 1, g: 0.78, b: 0.5, a: 1}
-    - _NeutralLightColor: {r: 1, g: 0.9, b: 0.76, a: 1}
-    - _CoolLightColor: {r: 0.76, g: 0.87, b: 1, a: 1}
+    - _WindowWorldScale: {r: 0.14, g: 0.085, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

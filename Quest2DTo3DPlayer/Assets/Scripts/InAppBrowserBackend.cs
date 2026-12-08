@@ -17,6 +17,11 @@ namespace Quest2DTo3D
     public sealed class InAppBrowserBackend : IDisposable
     {
         public RenderTexture TargetTexture { get; set; }
+        /// <summary>
+        /// When true (e.g. OpenXR Composition Layer active), binds the uploaded Texture2D directly
+        /// instead of blitting into TargetTexture every frame, eliminating a full-res Vulkan render pass + mipgen.
+        /// </summary>
+        public bool DirectBindVideoTexture { get; set; }
 
         public int Width { get; }
         public int Height { get; }
@@ -29,7 +34,7 @@ namespace Quest2DTo3D
         public bool IsFullscreenVideo { get; private set; }
         public bool IsDesktopMode { get; private set; } = true;
         public bool IsTextInputFocused { get; private set; }
-        public string CurrentUrl { get; private set; } = "https://www.youtube.com";
+        public string CurrentUrl { get; private set; } = "https://m.youtube.com";
         public string PageTitle { get; private set; } = "YouTube";
         public string LastError { get; private set; } = "";
 
@@ -55,6 +60,10 @@ namespace Quest2DTo3D
         {
             get
             {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                if (DirectBindVideoTexture && _uploadTexture != null)
+                    return _uploadTexture;
+#endif
                 if (TargetTexture != null)
                     return TargetTexture;
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -114,7 +123,7 @@ namespace Quest2DTo3D
         private const int SimH = 180;
 #endif
 
-        public InAppBrowserBackend(int width = 1280, int height = 720, string initialUrl = "https://www.youtube.com")
+        public InAppBrowserBackend(int width = 1280, int height = 720, string initialUrl = "https://m.youtube.com")
         {
             Width = Mathf.Clamp((width / 2) * 2, 320, 1920);
             Height = Mathf.Clamp((height / 2) * 2, 180, 1080);
@@ -617,13 +626,8 @@ namespace Quest2DTo3D
             if (_javaBrowser == null)
                 return false;
 
-            // Poll fast frame-accurate video position every frame when in fullscreen video
-            if (IsFullscreenVideo)
-            {
-                VideoPositionMs = _javaBrowser.Call<long>("getEstimatedVideoPositionMs");
-            }
-
-            // Poll general metadata at ~4 Hz so JNI overhead stays negligible
+            // Poll general metadata (including fullscreen video position) at ~4 Hz so JNI overhead stays negligible
+            // (frame-locked VideoPositionMs is also updated on every uploaded video frame below).
             _statePollTimer += Time.unscaledDeltaTime;
             if (_statePollTimer >= 0.25f)
             {
@@ -684,9 +688,9 @@ namespace Quest2DTo3D
                             _uploadTexture.LoadRawTextureData(rawPtr, Width * Height * 4);
                             _uploadTexture.Apply(updateMipmaps: false, makeNoLongerReadable: false);
 
-                            // Always blit into the GPU-mipmapped TargetTexture (Trilinear + 8x Aniso)
-                            // so both webpage text and fullscreen video remain crisp and alias-free in VR!
-                            if (TargetTexture != null)
+                            // Skip redundant full-res Graphics.Blit when DirectBindVideoTexture is active
+                            // (OpenXR Composition Layer handles hardware swapchain mipmaps & SuperSampling directly!)
+                            if (!DirectBindVideoTexture && TargetTexture != null)
                             {
                                 Graphics.Blit(_uploadTexture, TargetTexture);
                             }
@@ -973,20 +977,42 @@ namespace Quest2DTo3D
         public static string NormalizeUrl(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw))
-                return "https://www.youtube.com";
+                return "https://m.youtube.com";
 
             string trimmed = raw.Trim();
-            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+            string resolved;
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
             {
-                return trimmed;
+                resolved = "https://" + trimmed.Substring(7);
+            }
+            else if (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                     trimmed.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+            {
+                resolved = trimmed;
+            }
+            else if (!trimmed.Contains(" ") && (trimmed.Contains(".") || trimmed.StartsWith("localhost", StringComparison.OrdinalIgnoreCase)))
+            {
+                resolved = "https://" + trimmed;
+            }
+            else
+            {
+                return "https://www.google.com/search?q=" + Uri.EscapeDataString(trimmed);
             }
 
-            if (!trimmed.Contains(" ") && (trimmed.Contains(".") || trimmed.StartsWith("localhost", StringComparison.OrdinalIgnoreCase)))
-                return "https://" + trimmed;
+            if (Uri.TryCreate(resolved, UriKind.Absolute, out Uri uri) &&
+                (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) &&
+                (uri.Host.Equals("youtube.com", StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("www.youtube.com", StringComparison.OrdinalIgnoreCase)))
+            {
+                var builder = new UriBuilder(uri)
+                {
+                    Scheme = "https",
+                    Host = "m.youtube.com",
+                    Port = -1
+                };
+                return builder.Uri.AbsoluteUri;
+            }
 
-            return "https://www.google.com/search?q=" + Uri.EscapeDataString(trimmed);
+            return resolved;
         }
 
         public void Dispose()

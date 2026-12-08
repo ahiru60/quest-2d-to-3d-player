@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -79,7 +80,42 @@ namespace Quest2DTo3D
         private static readonly int UnderlayDilateId = Shader.PropertyToID("_UnderlayDilate");
         private static readonly int UnderlaySoftnessId = Shader.PropertyToID("_UnderlaySoftness");
 
-        private static readonly Dictionary<string, Material> RuntimeMaterialCache = new Dictionary<string, Material>();
+        private readonly struct MaterialCacheKey : IEquatable<MaterialCacheKey>
+        {
+            private readonly int _qw, _qh, _qr, _qb, _riKey, _rKey;
+
+            public MaterialCacheKey(int qw, int qh, int qr, int qb, int riKey, int rKey)
+            {
+                _qw = qw;
+                _qh = qh;
+                _qr = qr;
+                _qb = qb;
+                _riKey = riKey;
+                _rKey = rKey;
+            }
+
+            public bool Equals(MaterialCacheKey other) =>
+                _qw == other._qw && _qh == other._qh && _qr == other._qr &&
+                _qb == other._qb && _riKey == other._riKey && _rKey == other._rKey;
+
+            public override bool Equals(object obj) => obj is MaterialCacheKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = _qw;
+                    hash = (hash * 397) ^ _qh;
+                    hash = (hash * 397) ^ _qr;
+                    hash = (hash * 397) ^ _qb;
+                    hash = (hash * 397) ^ _riKey;
+                    hash = (hash * 397) ^ _rKey;
+                    return hash;
+                }
+            }
+        }
+
+        private static readonly Dictionary<MaterialCacheKey, Material> RuntimeMaterialCache = new Dictionary<MaterialCacheKey, Material>();
         private static readonly Dictionary<string, Sprite> RuntimeRingSpriteCache = new Dictionary<string, Sprite>();
         private static Sprite _playIconSprite;
         private static Sprite _pauseIconSprite;
@@ -181,7 +217,7 @@ namespace Quest2DTo3D
             Color rc = rimColor ?? new Color(0.55f, 0.72f, 0.78f, 1.0f);
             int rKey = (Mathf.RoundToInt(rc.r * 31f) << 10) | (Mathf.RoundToInt(rc.g * 31f) << 5) | Mathf.RoundToInt(rc.b * 31f);
             int riKey = Mathf.RoundToInt(rimIntensity * 100f);
-            string key = $"s3d_{qw}x{qh}_r{qr}_b{qb}_ri{riKey}_c{rKey}";
+            var key = new MaterialCacheKey(qw, qh, qr, qb, riKey, rKey);
 
             if (RuntimeMaterialCache.TryGetValue(key, out Material cached) && cached != null)
                 return cached;
@@ -384,15 +420,15 @@ namespace Quest2DTo3D
 
                     _crispTmpFontMaterial.EnableKeyword("UNDERLAY_ON");
                     if (_crispTmpFontMaterial.HasProperty(UnderlayColorId))
-                        _crispTmpFontMaterial.SetColor(UnderlayColorId, new Color(0f, 0f, 0f, 0.52f));
+                        _crispTmpFontMaterial.SetColor(UnderlayColorId, new Color(0f, 0f, 0f, 0.78f));
                     if (_crispTmpFontMaterial.HasProperty(UnderlayOffsetXId))
                         _crispTmpFontMaterial.SetFloat(UnderlayOffsetXId, 0f);
                     if (_crispTmpFontMaterial.HasProperty(UnderlayOffsetYId))
-                        _crispTmpFontMaterial.SetFloat(UnderlayOffsetYId, -0.28f);
+                        _crispTmpFontMaterial.SetFloat(UnderlayOffsetYId, -0.32f);
                     if (_crispTmpFontMaterial.HasProperty(UnderlayDilateId))
-                        _crispTmpFontMaterial.SetFloat(UnderlayDilateId, 0.0f);
+                        _crispTmpFontMaterial.SetFloat(UnderlayDilateId, 0.18f);
                     if (_crispTmpFontMaterial.HasProperty(UnderlaySoftnessId))
-                        _crispTmpFontMaterial.SetFloat(UnderlaySoftnessId, 0.10f);
+                        _crispTmpFontMaterial.SetFloat(UnderlaySoftnessId, 0.22f);
                 }
 
                 tmp.fontSharedMaterial = _crispTmpFontMaterial;

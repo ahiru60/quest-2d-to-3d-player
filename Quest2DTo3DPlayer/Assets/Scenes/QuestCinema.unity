@@ -3368,7 +3368,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::Quest2DTo3D.MovableHudPanel
   minDistance: 0.95
   maxDistance: 4.2
-  pitchTiltDegrees: 14
+  pitchTiltDegrees: 0
   smoothTime: 0.045
   distanceAdjustSpeed: 2.6
   createBottomGrabBar: 1
@@ -5635,7 +5635,7 @@ MonoBehaviour:
   enableLookaheadPrebuffer: 1
   initialPrebufferFrames: 24
   maxAheadFrames: 1800
-  enableDevDebug: 1
+  enableDevDebug: 0
   depthStrength: 0.032
   convergence: 0.5
   viewMode: 0
@@ -5665,9 +5665,9 @@ MonoBehaviour:
   beachFoveatedRenderingLevel: 1
   enableSpaceWarpInBeach: 1
   screenSharpness: 0.15
-  browserHomeUrl: https://www.google.com
-  browserWidth: 1920
-  browserHeight: 1080
+  browserHomeUrl: https://m.youtube.com
+  browserWidth: 1280
+  browserHeight: 720
   autoFlat2DWhileBrowsing: 1
   browserBurstLookaheadSeconds: 3
 --- !u!23 &1254722740

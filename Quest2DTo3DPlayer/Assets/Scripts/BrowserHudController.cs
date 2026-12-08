@@ -59,11 +59,10 @@ namespace Quest2DTo3D
 
         private static readonly (string label, string url)[] QuickBookmarks =
         {
-            ("YouTube", "https://www.youtube.com"),
+            ("YouTube", "https://m.youtube.com"),
             ("Vimeo", "https://vimeo.com/watch"),
             ("Twitch", "https://www.twitch.tv"),
-            ("Google", "https://www.google.com"),
-            ("Wikipedia", "https://en.wikipedia.org")
+            ("Google", "https://www.google.com")
         };
 
         private void Awake()
@@ -143,14 +142,14 @@ namespace Quest2DTo3D
             if (!_isAttachedToDock && _toolbarCanvasGo != null)
             {
                 _toolbarCanvasGo.transform.position = head.position + flatFwd * 1.05f + Vector3.up * -0.14f;
-                _toolbarCanvasGo.transform.rotation = yawRot * Quaternion.Euler(10f, 0f, 0f);
+                _toolbarCanvasGo.transform.rotation = yawRot;
                 _toolbarCanvasGo.GetComponent<MovableHudPanel>()?.ResolveCollisions(head);
             }
             if (includeKeyboard && _keyboardCanvasGo != null)
             {
-                // Float keyboard comfortably within close arm's reach, clear of the Cinema Dock & attached Browser Bar
+                // Float keyboard comfortably within close arm's reach, upright with zero pitch tilt
                 _keyboardCanvasGo.transform.position = head.position + flatFwd * 0.92f + Vector3.up * -0.16f;
-                _keyboardCanvasGo.transform.rotation = yawRot * Quaternion.Euler(16f, 0f, 0f);
+                _keyboardCanvasGo.transform.rotation = yawRot;
                 _keyboardCanvasGo.GetComponent<MovableHudPanel>()?.ResolveCollisions(head);
             }
         }
@@ -264,12 +263,12 @@ namespace Quest2DTo3D
             if (_stereoToggleLabel != null && playerController != null)
             {
                 bool is3D = playerController.CurrentViewMode != StereoViewMode.VR_Flat_2D;
-                _stereoToggleLabel.text = is3D ? "3D: ON" : "2D Flat";
+                _stereoToggleLabel.text = is3D ? "2D→3D: ON" : "2D→3D: OFF";
                 if (_stereoToggleBg != null)
                 {
                     _stereoToggleBg.color = is3D
                         ? VisionOsGlassStyle.PillActiveTealBg
-                        : VisionOsGlassStyle.PillAmberBg;
+                        : VisionOsGlassStyle.PillNeutralBg;
                 }
             }
         }
@@ -502,7 +501,7 @@ namespace Quest2DTo3D
             else
             {
                 _toolbarCanvasGo.transform.SetParent(transform, false);
-                _toolbarCanvasGo.transform.localScale = Vector3.one * 0.00095f;
+                _toolbarCanvasGo.transform.localScale = Vector3.one * 0.00108f;
                 if (worldCamera != null)
                 {
                     PositionPanelsInFrontOfHead(worldCamera.transform, includeKeyboard: false);
@@ -510,7 +509,7 @@ namespace Quest2DTo3D
                 else
                 {
                     _toolbarCanvasGo.transform.position = new Vector3(0f, 1.18f, 1.05f);
-                    _toolbarCanvasGo.transform.rotation = Quaternion.Euler(14f, 0f, 0f);
+                    _toolbarCanvasGo.transform.rotation = Quaternion.identity;
                 }
 
                 var canvas = _toolbarCanvasGo.AddComponent<Canvas>();
@@ -526,10 +525,7 @@ namespace Quest2DTo3D
                 _toolbarCanvasGo.AddComponent<MovableHudPanel>();
             }
 
-            var bg = _toolbarCanvasGo.AddComponent<Image>();
-            bg.color = VisionOsGlassStyle.PanelGlassBg;
-            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(visionOsGlassShader, 900f, 134f, 30f, 1.35f, 0.58f, 0.10f, 0.008f, 0.08f);
-
+            // Borderless floating browser toolbar (no main slab background card)
             // Thin luminous loading progress bar inset smoothly inside top edge
             var progBg = new GameObject("LoadProgressBar");
             progBg.transform.SetParent(_toolbarCanvasGo.transform, false);
@@ -572,7 +568,7 @@ namespace Quest2DTo3D
             });
 
             // Clickable visionOS frosted Address / Search capsule
-            var urlBtn = CreateUiButton("AddressBarBtn", _toolbarCanvasGo.transform, uiFont, "https://www.youtube.com",
+            var urlBtn = CreateUiButton("AddressBarBtn", _toolbarCanvasGo.transform, uiFont, "https://m.youtube.com",
                 new Vector2(14f, 28f), new Vector2(364f, 44f), 17f, VisionOsGlassStyle.AddressBarBg, out _urlBarText);
             _urlBarText.alignment = TextAlignmentOptions.MidlineLeft;
             _urlBarText.overflowMode = TextOverflowModes.Ellipsis;
@@ -598,19 +594,28 @@ namespace Quest2DTo3D
                 new Vector2(394f, 28f), new Vector2(50f, 44f), 20f, VisionOsGlassStyle.PillDangerBg, out _);
             exitBtn.onClick.AddListener(() => playerController?.ExitBrowserMode());
 
-            // Row 2 (y = -30): Quick Bookmark Chips + Desktop/Mobile + Scroll Up/Down (fits cleanly inside 900px)
-            float xCursor = -376f;
+            // Row 2 (y = -30): Quick Bookmark Chips + 2D->3D Toggle + Desktop/Mobile + Scroll Up/Down (fits cleanly inside 900px)
+            float xCursor = -380f;
             foreach (var bm in QuickBookmarks)
             {
                 string targetUrl = bm.url;
                 var bmBtn = CreateUiButton($"Bookmark_{bm.label}", _toolbarCanvasGo.transform, uiFont, bm.label,
-                    new Vector2(xCursor, -30f), new Vector2(104f, 40f), 17f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
+                    new Vector2(xCursor, -30f), new Vector2(96f, 40f), 16.5f, VisionOsGlassStyle.PillInactiveDarkBg, out _);
                 bmBtn.onClick.AddListener(() => playerController?.BrowserBackend?.Navigate(targetUrl));
-                xCursor += 112f;
+                xCursor += 104f;
             }
 
-            var deskBtn = CreateUiButton("DesktopModeBtn", _toolbarCanvasGo.transform, uiFont, "Desktop",
-                new Vector2(184f, -30f), new Vector2(94f, 40f), 17f, VisionOsGlassStyle.PillNeutralBg, out _desktopLabel);
+            var stereoBtn = CreateUiButton("Stereo3DToggleBtn", _toolbarCanvasGo.transform, uiFont, "2D→3D: OFF",
+                new Vector2(58f, -30f), new Vector2(136f, 40f), 16.5f, VisionOsGlassStyle.PillNeutralBg, out _stereoToggleLabel);
+            _stereoToggleBg = stereoBtn.GetComponent<Image>();
+            stereoBtn.onClick.AddListener(() =>
+            {
+                playerController?.ToggleSimple3DMode();
+                RefreshToolbarState();
+            });
+
+            var deskBtn = CreateUiButton("DesktopModeBtn", _toolbarCanvasGo.transform, uiFont, "Mobile",
+                new Vector2(184f, -30f), new Vector2(98f, 40f), 16.5f, VisionOsGlassStyle.PillNeutralBg, out _desktopLabel);
             deskBtn.onClick.AddListener(() =>
             {
                 var browser = playerController?.BrowserBackend;
@@ -620,11 +625,11 @@ namespace Quest2DTo3D
             });
 
             var scrollUpBtn = CreateUiButton("ScrollUpBtn", _toolbarCanvasGo.transform, uiFont, "Up",
-                new Vector2(282f, -30f), new Vector2(86f, 40f), 17f, VisionOsGlassStyle.PillNeutralBg, out _);
+                new Vector2(288f, -30f), new Vector2(90f, 40f), 16.5f, VisionOsGlassStyle.PillNeutralBg, out _);
             scrollUpBtn.onClick.AddListener(() => playerController?.BrowserBackend?.SendScroll(new Vector2(0.5f, 0.5f), 0f, 3.0f));
 
             var scrollDownBtn = CreateUiButton("ScrollDownBtn", _toolbarCanvasGo.transform, uiFont, "Down",
-                new Vector2(374f, -30f), new Vector2(86f, 40f), 17f, VisionOsGlassStyle.PillNeutralBg, out _);
+                new Vector2(386f, -30f), new Vector2(88f, 40f), 16.5f, VisionOsGlassStyle.PillNeutralBg, out _);
             scrollDownBtn.onClick.AddListener(() => playerController?.BrowserBackend?.SendScroll(new Vector2(0.5f, 0.5f), 0f, -3.0f));
         }
 
@@ -636,7 +641,7 @@ namespace Quest2DTo3D
 
             _keyboardCanvasGo = new GameObject("BrowserVRKeyboard_Canvas");
             _keyboardCanvasGo.transform.SetParent(transform, false);
-            _keyboardCanvasGo.transform.localScale = Vector3.one * 0.00092f;
+            _keyboardCanvasGo.transform.localScale = Vector3.one * 0.00106f;
             if (worldCamera != null)
             {
                 PositionPanelsInFrontOfHead(worldCamera.transform, includeKeyboard: true);
@@ -644,7 +649,7 @@ namespace Quest2DTo3D
             else
             {
                 _keyboardCanvasGo.transform.position = new Vector3(0f, 1.17f, 0.92f);
-                _keyboardCanvasGo.transform.rotation = Quaternion.Euler(16f, 0f, 0f);
+                _keyboardCanvasGo.transform.rotation = Quaternion.identity;
             }
 
             var canvas = _keyboardCanvasGo.AddComponent<Canvas>();
@@ -658,9 +663,7 @@ namespace Quest2DTo3D
             var rt = _keyboardCanvasGo.GetComponent<RectTransform>();
             rt.sizeDelta = new Vector2(1040f, 428f);
 
-            var bg = _keyboardCanvasGo.AddComponent<Image>();
-            bg.color = VisionOsGlassStyle.PanelGlassBg;
-            bg.material = VisionOsGlassStyle.GetOrCreateRuntimeMaterial(visionOsGlassShader, 1040f, 428f, 32f, 1.35f, 0.58f, 0.10f, 0.008f, 0.08f);
+            // Borderless floating VR keyboard (no main slab background card)
             _keyboardCanvasGo.AddComponent<MovableHudPanel>();
 
             // Header label

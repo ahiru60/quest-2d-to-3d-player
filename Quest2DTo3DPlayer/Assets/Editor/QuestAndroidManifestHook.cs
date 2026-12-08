@@ -44,7 +44,8 @@ namespace Quest2DTo3D.Editor
 
             const string androidNs = "http://schemas.android.com/apk/res/android";
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.READ_MEDIA_VIDEO");
-            EnsurePermission(doc, manifestNode, androidNs, "android.permission.READ_EXTERNAL_STORAGE");
+            // Meta Horizon OS (Android 13+): scope legacy READ_EXTERNAL_STORAGE to API <= 32 so store scans don't flag deprecated broad storage permissions
+            EnsurePermission(doc, manifestNode, androidNs, "android.permission.READ_EXTERNAL_STORAGE", maxSdkVersion: 32);
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.INTERNET");
             EnsurePermission(doc, manifestNode, androidNs, "android.permission.ACCESS_NETWORK_STATE");
 
@@ -54,10 +55,11 @@ namespace Quest2DTo3D.Editor
             RemoveElementsByName(manifestNode, "uses-feature", "com.oculus.feature.HANDTRACKING");
             EnsureFeature(doc, manifestNode, androidNs, "android.hardware.vr.headtracking", required: true);
 
-            // Allow in-app browser to load local LAN/HTTP pages & ensure hardware-accelerated WebView
+            // Enforce HTTPS-only (no cleartext HTTP), hardware-accelerated WebView, and disable ADB backup for Meta VRC security
             if (doc.SelectSingleNode("/manifest/application") is XmlElement appNode)
             {
-                EnsureApplicationAttribute(doc, appNode, androidNs, "usesCleartextTraffic", "true");
+                SetApplicationAttribute(doc, appNode, androidNs, "allowBackup", "false");
+                SetApplicationAttribute(doc, appNode, androidNs, "usesCleartextTraffic", "false");
                 EnsureApplicationAttribute(doc, appNode, androidNs, "hardwareAccelerated", "true");
                 RemoveElementsByName(appNode, "meta-data", "com.oculus.handtracking.frequency");
                 RemoveElementsByName(appNode, "meta-data", "com.oculus.handtracking.version");
@@ -217,20 +219,47 @@ namespace Quest2DTo3D.Editor
             }
         }
 
-        private static void EnsurePermission(XmlDocument doc, XmlNode manifestNode, string androidNs, string permName)
+        private static void EnsurePermission(XmlDocument doc, XmlNode manifestNode, string androidNs, string permName, int maxSdkVersion = 0)
         {
             foreach (XmlNode child in manifestNode.ChildNodes)
             {
                 if (child.Name == "uses-permission" &&
                     child.Attributes?["android:name"]?.Value == permName)
+                {
+                    if (maxSdkVersion > 0 && child is XmlElement existingElem && !existingElem.HasAttribute("maxSdkVersion", androidNs))
+                    {
+                        XmlAttribute maxAttr = doc.CreateAttribute("android", "maxSdkVersion", androidNs);
+                        maxAttr.Value = maxSdkVersion.ToString();
+                        existingElem.Attributes.Append(maxAttr);
+                    }
                     return;
+                }
             }
 
             XmlElement elem = doc.CreateElement("uses-permission");
             XmlAttribute attr = doc.CreateAttribute("android", "name", androidNs);
             attr.Value = permName;
             elem.Attributes.Append(attr);
+            if (maxSdkVersion > 0)
+            {
+                XmlAttribute maxAttr = doc.CreateAttribute("android", "maxSdkVersion", androidNs);
+                maxAttr.Value = maxSdkVersion.ToString();
+                elem.Attributes.Append(maxAttr);
+            }
             manifestNode.AppendChild(elem);
+        }
+
+        private static void SetApplicationAttribute(XmlDocument doc, XmlElement appNode, string androidNs, string attrName, string value)
+        {
+            if (appNode.HasAttribute(attrName, androidNs))
+            {
+                appNode.SetAttribute(attrName, androidNs, value);
+                return;
+            }
+
+            XmlAttribute attr = doc.CreateAttribute("android", attrName, androidNs);
+            attr.Value = value;
+            appNode.Attributes.Append(attr);
         }
 
         private static void EnsureApplicationAttribute(XmlDocument doc, XmlElement appNode, string androidNs, string attrName, string value)

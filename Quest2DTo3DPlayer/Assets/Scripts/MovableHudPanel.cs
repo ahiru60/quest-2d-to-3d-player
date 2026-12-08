@@ -62,7 +62,7 @@ namespace Quest2DTo3D
         [Header("Movable HUD Settings")]
         [SerializeField] private float minDistance = 0.50f;
         [SerializeField] private float maxDistance = 4.20f;
-        [SerializeField] private float pitchTiltDegrees = 14f;
+        [SerializeField] private float pitchTiltDegrees = 0f;
         [SerializeField] private float smoothTime = 0.045f;
         [SerializeField] private float distanceAdjustSpeed = 2.6f;
         [SerializeField] private bool createBottomGrabBar = true;
@@ -256,10 +256,13 @@ namespace Quest2DTo3D
             {
                 transform.position = headTransform.position + _currentAim * _currentDistance;
 
-                // Face user cleanly with horizon-level roll and ergonomic viewing tilt
-                Quaternion lookRot = Quaternion.LookRotation(_currentAim, Vector3.up);
-                float dynamicTilt = _currentAim.y < -0.10f ? pitchTiltDegrees : pitchTiltDegrees * 0.35f;
-                transform.rotation = lookRot * Quaternion.Euler(dynamicTilt, 0f, 0f);
+                // Keep HUD strictly upright facing the user horizontally (never angled when lowered)
+                Vector3 flatAim = new Vector3(_currentAim.x, 0f, _currentAim.z);
+                if (flatAim.sqrMagnitude < 0.0001f)
+                    flatAim = Vector3.ProjectOnPlane(headTransform.forward, Vector3.up);
+                if (flatAim.sqrMagnitude < 0.0001f)
+                    flatAim = Vector3.forward;
+                transform.rotation = Quaternion.LookRotation(flatAim.normalized, Vector3.up);
             }
         }
 

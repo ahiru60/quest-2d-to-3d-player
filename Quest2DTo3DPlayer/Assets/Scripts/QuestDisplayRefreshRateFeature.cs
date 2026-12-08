@@ -33,7 +33,7 @@ namespace Quest2DTo3D
 
         public static QuestDisplayRefreshRateFeature Instance { get; private set; }
 
-        [SerializeField, Range(72f, 120f)]
+        [SerializeField, Range(60f, 90f)]
         private float preferredRefreshRate = 90f;
 
         public float ActiveTargetRefreshRate { get; private set; } = 72f;
@@ -129,24 +129,25 @@ namespace Quest2DTo3D
         }
 
         /// <summary>
-        /// Requests high-refresh Quest display cadence without artificially capping 3D playback to 72 Hz:
-        ///   - 60 fps video -> requests up to 120 Hz (exact 2:1 cadence on Quest 3/2 when enabled, else 90 Hz).
-        ///   - All other video / 3D / UI -> 90 Hz (never artificially capped at 72 Hz).
+        /// Targets 72 Hz or 90 Hz (never 120 Hz) so Meta Quest keeps an 11.1–13.8 ms GPU frame budget
+        /// instead of an 8.3 ms 120 Hz budget:
+        ///   - Active 3D playback on <= 36 fps video (24/25/30 fps movies & YouTube) -> 72 Hz (13.88 ms budget, 3:1 cadence for 24 fps).
+        ///   - 50/60 fps video, 2D browsing, or idle UI -> 90 Hz (11.11 ms budget).
         /// </summary>
         public void RequestRefreshRateForVideoFps(float videoFps, bool is3DActive = false)
         {
-            float targetHz = videoFps >= 55f ? 120f : 90f;
+            float targetHz = (is3DActive && videoFps > 1f && videoFps <= 36f) ? 72f : 90f;
 
             if (Mathf.Abs(ActiveTargetRefreshRate - targetHz) > 1f)
                 RequestRefreshRate(targetHz);
         }
 
         /// <summary>
-        /// Requests the closest supported Quest display refresh rate <= targetHz (e.g. 90 Hz on Quest 2/3/3S).
+        /// Requests the closest supported Quest display refresh rate <= targetHz (capped at 90 Hz max).
         /// </summary>
         public bool RequestRefreshRate(float targetHz)
         {
-            preferredRefreshRate = Mathf.Clamp(targetHz, 60f, 120f);
+            preferredRefreshRate = Mathf.Clamp(targetHz, 60f, 90f);
             if (!IsExtensionAvailable || _xrSession == 0 || _requestRate == null)
                 return false;
 

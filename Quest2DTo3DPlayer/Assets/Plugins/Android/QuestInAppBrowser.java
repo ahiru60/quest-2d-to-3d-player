@@ -606,6 +606,10 @@ public class QuestInAppBrowser {
     private int _depthFboTexId = 0;
     private int _depthFboWidth = 0;
     private int _depthFboHeight = 0;
+    private final int[] _depthPboIds = new int[2];
+    private int _depthPboWriteIdx = 0;
+    private boolean _depthPboPrimed = false;
+    private boolean _depthPboHasUnflushedFrame = false;
     private ByteBuffer _depthInputRgba;
     private final Runnable _pboFlushRunnable = this::flushPendingPboFrame;
     private int _aPosLoc = -1;
@@ -688,7 +692,7 @@ public class QuestInAppBrowser {
     private volatile String _currentUrl = "";
     private volatile String _pageTitle = "Browser";
     private volatile String _lastError = "";
-    private volatile String _pendingInitialUrl = "https://www.youtube.com";
+    private volatile String _pendingInitialUrl = "https://m.youtube.com";
 
     // Fullscreen HTML5 <video> telemetry & sniffed stream state for lookahead depth caching
     private volatile long _videoPosMs = 0L;
@@ -765,11 +769,13 @@ public class QuestInAppBrowser {
         _uiHandler = new Handler(Looper.getMainLooper());
         _width = Math.max(320, (width / 2) * 2);
         _height = Math.max(180, (height / 2) * 2);
-        // 220 DPI (1.375x HiDPI scale) at 1920x1080 keeps full desktop YouTube layout (~1396px CSS width)
-        // while rendering fonts ~38% larger in physical pixels for sharp VR legibility.
-        _dpi = 220;
+        // 220 DPI (1.375x HiDPI) at 1080p, or crisp 160 DPI (1:1 native pixels) at 720p for sharp VR legibility.
+        _dpi = (_width >= 1600) ? 220 : 160;
         if (initialUrl != null && !initialUrl.trim().isEmpty()) {
             _pendingInitialUrl = normalizeUrl(initialUrl);
+        }
+        if (isYouTubeUrl(_pendingInitialUrl)) {
+            _desktopMode = false;
         }
 
         // Pre-allocate triple direct ByteBuffers once
@@ -1276,7 +1282,7 @@ public class QuestInAppBrowser {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setAllowFileAccess(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         // Enable Chromium algorithmic darkening on Android 13+ (respects native dark themes without inverting videos)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -1320,6 +1326,27 @@ public class QuestInAppBrowser {
                 if (scheme == null) return false;
                 if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)
                         || "about".equalsIgnoreCase(scheme) || "data".equalsIgnoreCase(scheme)) {
+                    String rawUrl = uri.toString();
+                    String targetUrl = "http".equalsIgnoreCase(scheme)
+                            ? uri.buildUpon().scheme("https").build().toString()
+                            : rawUrl;
+                    if (isYouTubeUrl(targetUrl)) {
+                        String mobileUrl = enforceMobileYouTubeUrl(targetUrl);
+                        boolean needMobileUa = _desktopMode;
+                        if (needMobileUa) {
+                            _desktopMode = false;
+                            applyUserAgentAndClientHints(view.getSettings(), false);
+                        }
+                        if (!mobileUrl.equals(rawUrl) || needMobileUa) {
+                            _currentUrl = mobileUrl;
+                            view.loadUrl(mobileUrl);
+                            return true;
+                        }
+                    } else if (!targetUrl.equals(rawUrl)) {
+                        _currentUrl = targetUrl;
+                        view.loadUrl(targetUrl);
+                        return true;
+                    }
                     return false; // Handle inside our in-app WebView!
                 }
                 // Block external intent:// / market:// / vnd.youtube:// launches so Quest stays in VR!
@@ -1654,7 +1681,8 @@ public class QuestInAppBrowser {
 
     private void ensureDepthFboAndBuffers(int width, int height) {
         if (width <= 0 || height <= 0) return;
-        if (_depthFboWidth == width && _depthFboHeight == height && _depthFboId != 0 && _depthInputRgba != null) return;
+        final boolean depthPboOk = !_useGles3Pbo || (_depthPboIds[0] != 0 && _depthPboIds[1] != 0);
+        if (_depthFboWidth == width && _depthFboHeight == height && _depthFboId != 0 && _depthInputRgba != null && depthPboOk) return;
 
         if (_depthFboTexId != 0) {
             GLES20.glDeleteTextures(1, new int[]{ _depthFboTexId }, 0);
@@ -1663,6 +1691,11 @@ public class QuestInAppBrowser {
         if (_depthFboId != 0) {
             GLES20.glDeleteFramebuffers(1, new int[]{ _depthFboId }, 0);
             _depthFboId = 0;
+        }
+        if (_useGles3Pbo && (_depthPboIds[0] != 0 || _depthPboIds[1] != 0)) {
+            GLES30.glDeleteBuffers(2, _depthPboIds, 0);
+            _depthPboIds[0] = 0;
+            _depthPboIds[1] = 0;
         }
 
         int[] tex = new int[1];
@@ -1689,6 +1722,18 @@ public class QuestInAppBrowser {
         int depthInputByteSize = width * height * 4;
         _depthInputRgba = ByteBuffer.allocateDirect(depthInputByteSize).order(ByteOrder.nativeOrder());
 
+        if (_useGles3Pbo) {
+            GLES30.glGenBuffers(2, _depthPboIds, 0);
+            for (int i = 0; i < 2; i++) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[i]);
+                GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, depthInputByteSize, null, GLES30.GL_STREAM_READ);
+            }
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+            _depthPboWriteIdx = 0;
+            _depthPboPrimed = false;
+            _depthPboHasUnflushedFrame = false;
+        }
+
         int depthByteSize = width * height * 4;
         synchronized (_frameLock) {
             for (int i = 0; i < 3; i++) {
@@ -1698,7 +1743,7 @@ public class QuestInAppBrowser {
             _depthBufferWidth = width;
             _depthBufferHeight = height;
         }
-        Log.i(TAG, "Allocated zero-lag browser paired depth FBO + triple RFloat buffers: " + width + "x" + height);
+        Log.i(TAG, "Allocated zero-lag browser paired depth FBO + async PBOs + triple RFloat buffers: " + width + "x" + height);
     }
 
     private void drawExternalOesQuad(int fboId, int vpW, int vpH) {
@@ -1748,17 +1793,45 @@ public class QuestInAppBrowser {
             }
             if (targetBuf == null) return;
 
+            // Prepare depth FBO + double-buffered depth PBOs BEFORE Step 1 so we can drain both PBOs together!
+            long submittedDepthFrameId = -1L;
+            ByteBuffer targetDepthBuf = null;
+            int depthW = 0;
+            int depthH = 0;
+            QuestLiteRTDepthEngine depthEngine = _pairedDepthEnabled
+                    ? QuestLiteRTDepthEngine.getInstance()
+                    : null;
+            final boolean depthActive = depthEngine != null && depthEngine.isInitialized();
+            if (depthActive) {
+                depthW = depthEngine.getWidth();
+                depthH = depthEngine.getHeight();
+                if (depthW > 0 && depthH > 0) {
+                    ensureDepthFboAndBuffers(depthW, depthH);
+                    synchronized (_frameLock) {
+                        targetDepthBuf = _depthBuffers[currentWriteIdx];
+                    }
+                }
+            }
+
             final boolean gles3PboReady = _useGles3Pbo && _pboIds[0] != 0 && _pboIds[1] != 0;
             final int writePbo = _pboWriteIdx;
             final int readPbo = 1 - _pboWriteIdx;
             final int frameByteSize = _width * _height * 4;
+
+            final boolean gles3DepthPboReady = gles3PboReady && depthActive
+                    && depthW > 0 && depthH > 0
+                    && _depthFboId != 0 && _depthFboWidth == depthW && _depthFboHeight == depthH
+                    && _depthPboIds[0] != 0 && _depthPboIds[1] != 0 && _depthInputRgba != null;
+            final int depthWritePbo = _depthPboWriteIdx;
+            final int depthReadPbo = 1 - _depthPboWriteIdx;
+            final int depthByteSize = depthW * depthH * 4;
 
             long curVideoPosMs = _isFullscreenVideo ? getEstimatedVideoPositionMs() : -1L;
             long publishVideoPosMs = curVideoPosMs;
             long publishDepthFrameId = -1L;
             boolean publishedVideoBytes = false;
 
-            // Step 1 (ZERO-STALL): Drain previous frame (K-1) from readPbo BEFORE issuing any new GL draws!
+            // Step 1 (ZERO-STALL): Drain previous frame (K-1) from readPbo + depthReadPbo BEFORE issuing any new GL draws!
             // Frame K-1 finished packing 16–33ms ago AND its LiteRT depth was submitted 16–33ms ago,
             // so both RGB(K-1) and Depth(K-1) are 100% ready for atomic frame-locked delivery!
             if (gles3PboReady && _pboPrimed && _pboHasUnflushedFrame) {
@@ -1781,27 +1854,34 @@ public class QuestInAppBrowser {
                 _pboHasUnflushedFrame = false;
             }
 
-            // Step 2: Prepare depth output buffer WITHOUT any synchronous glReadPixels GPU stall!
-            // Depth input will be downsampled on CPU (~0.15ms) from the already-mapped async PBO targetBuf below.
-            long submittedDepthFrameId = -1L;
-            ByteBuffer targetDepthBuf = null;
-            int depthW = 0;
-            int depthH = 0;
-            QuestLiteRTDepthEngine depthEngine = _pairedDepthEnabled
-                    ? QuestLiteRTDepthEngine.getInstance()
-                    : null;
-            if (depthEngine != null && depthEngine.isInitialized()) {
-                depthW = depthEngine.getWidth();
-                depthH = depthEngine.getHeight();
-                if (depthW > 0 && depthH > 0) {
-                    ensureDepthFboAndBuffers(depthW, depthH);
-                    synchronized (_frameLock) {
-                        targetDepthBuf = _depthBuffers[currentWriteIdx];
-                    }
+            // Step 1b (ZERO-STALL GPU-DOWNSAMPLED DEPTH): Drain tiny GPU-downsampled depth PBO (~61-114 KB)
+            // via bulk copy straight into QuestLiteRTDepthEngine (eliminates 86k-iteration Java byte loop!).
+            if (gles3DepthPboReady && _depthPboPrimed && _depthPboHasUnflushedFrame) {
+                boolean drainedDepth = false;
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[depthReadPbo]);
+                java.nio.Buffer depthMapped = GLES30.glMapBufferRange(
+                        GLES30.GL_PIXEL_PACK_BUFFER, 0, depthByteSize, GLES30.GL_MAP_READ_BIT);
+                if (depthMapped instanceof ByteBuffer) {
+                    ByteBuffer dSrc = (ByteBuffer) depthMapped;
+                    dSrc.position(0);
+                    dSrc.limit(depthByteSize);
+                    _depthInputRgba.clear();
+                    _depthInputRgba.put(dSrc);
+                    _depthInputRgba.flip();
+                    drainedDepth = true;
                 }
+                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                _depthPboHasUnflushedFrame = false;
+                if (drainedDepth) {
+                    submittedDepthFrameId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
+                }
+            } else if (!gles3DepthPboReady) {
+                _depthPboPrimed = false;
+                _depthPboHasUnflushedFrame = false;
             }
 
-            // Step 3: Draw full-res CURRENT frame (K) and start async GLES 3.0 PBO readback + glFlush!
+            // Step 3: Draw full-res CURRENT frame (K) + tiny GPU depth FBO and start async GLES 3.0 PBO readbacks + glFlush!
             drawExternalOesQuad(_fboId, _width, _height);
             if (gles3PboReady) {
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
@@ -1828,8 +1908,43 @@ public class QuestInAppBrowser {
                 } else {
                     _pboHasUnflushedFrame = true;
                 }
-
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+
+                if (gles3DepthPboReady) {
+                    drawExternalOesQuad(_depthFboId, depthW, depthH);
+                    GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[depthWritePbo]);
+                    GLES30.glReadPixels(0, 0, depthW, depthH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
+
+                    if (!_depthPboPrimed) {
+                        java.nio.Buffer depthMapped = GLES30.glMapBufferRange(
+                                GLES30.GL_PIXEL_PACK_BUFFER, 0, depthByteSize, GLES30.GL_MAP_READ_BIT);
+                        if (depthMapped instanceof ByteBuffer) {
+                            ByteBuffer dSrc = (ByteBuffer) depthMapped;
+                            dSrc.position(0);
+                            dSrc.limit(depthByteSize);
+                            _depthInputRgba.clear();
+                            _depthInputRgba.put(dSrc);
+                            _depthInputRgba.flip();
+                            long primeDepthId = depthEngine.submitPairedRgbaPipelined(_depthInputRgba, depthW, depthH);
+                            if (primeDepthId > 0L) {
+                                submittedDepthFrameId = primeDepthId;
+                                if (!_pboPrimed) {
+                                    publishDepthFrameId = primeDepthId;
+                                }
+                            }
+                        }
+                        GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                        _depthPboHasUnflushedFrame = false;
+                    } else {
+                        _depthPboHasUnflushedFrame = true;
+                    }
+
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                    _depthPboWriteIdx = depthReadPbo;
+                    _depthPboPrimed = true;
+                }
+
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 GLES20.glFlush();
 
@@ -1856,8 +1971,8 @@ public class QuestInAppBrowser {
                 return;
             }
 
-            // Step 3b (ZERO-GL-STALL): Submit depth input by CPU-downsampling the already-mapped async PBO targetBuf!
-            if (depthEngine != null && depthEngine.isInitialized() && depthW > 0 && depthH > 0) {
+            // Step 3b (GLES 2.0 fallback only): CPU-downsample when GLES 3.0 depth PBOs are unavailable
+            if (!gles3DepthPboReady && depthActive && depthW > 0 && depthH > 0) {
                 submittedDepthFrameId = depthEngine.submitPairedFullResRgbaPipelined(targetBuf, _width, _height);
                 if (submittedDepthFrameId > 0L) {
                     _pboPendingDepthFrameId = submittedDepthFrameId;
@@ -1926,6 +2041,37 @@ public class QuestInAppBrowser {
             GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
             _pboHasUnflushedFrame = false;
+
+            if (_depthPboPrimed && _depthPboHasUnflushedFrame && _depthPboIds[0] != 0 && _depthPboIds[1] != 0) {
+                int depthReadPbo = 1 - _depthPboWriteIdx;
+                int depthByteSize = _depthFboWidth * _depthFboHeight * 4;
+                QuestLiteRTDepthEngine flushDepthEngine = _pairedDepthEnabled ? QuestLiteRTDepthEngine.getInstance() : null;
+                if (flushDepthEngine != null && flushDepthEngine.isInitialized()
+                        && depthByteSize > 0 && _depthInputRgba != null && _depthInputRgba.capacity() >= depthByteSize) {
+                    boolean drainedDepth = false;
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[depthReadPbo]);
+                    java.nio.Buffer depthMapped = GLES30.glMapBufferRange(
+                            GLES30.GL_PIXEL_PACK_BUFFER, 0, depthByteSize, GLES30.GL_MAP_READ_BIT);
+                    if (depthMapped instanceof ByteBuffer) {
+                        ByteBuffer dSrc = (ByteBuffer) depthMapped;
+                        dSrc.position(0);
+                        dSrc.limit(depthByteSize);
+                        _depthInputRgba.clear();
+                        _depthInputRgba.put(dSrc);
+                        _depthInputRgba.flip();
+                        drainedDepth = true;
+                    }
+                    GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                    if (drainedDepth) {
+                        long flushDepthId = flushDepthEngine.submitPairedRgbaPipelined(_depthInputRgba, _depthFboWidth, _depthFboHeight);
+                        if (flushDepthId > 0L) {
+                            _pboPendingDepthFrameId = flushDepthId;
+                        }
+                    }
+                }
+                _depthPboHasUnflushedFrame = false;
+            }
 
             if (!published) return;
 
@@ -2017,8 +2163,15 @@ public class QuestInAppBrowser {
         final String normalized = normalizeUrl(urlOrQuery);
         _pendingInitialUrl = normalized;
         _currentUrl = normalized;
+        final boolean forceMobileYouTube = isYouTubeUrl(normalized);
+        if (forceMobileYouTube) {
+            _desktopMode = false;
+        }
         _uiHandler.post(() -> {
             if (_released || _webView == null) return;
+            if (forceMobileYouTube) {
+                applyUserAgentAndClientHints(_webView.getSettings(), false);
+            }
             if (_isFullscreenVideo) {
                 hideCustomFullscreenViewInternal();
             }
@@ -3227,6 +3380,7 @@ public class QuestInAppBrowser {
                         _surfaceTexture = null;
                     }
                     if (_pboIds[0] != 0 || _pboIds[1] != 0) GLES30.glDeleteBuffers(2, _pboIds, 0);
+                    if (_depthPboIds[0] != 0 || _depthPboIds[1] != 0) GLES30.glDeleteBuffers(2, _depthPboIds, 0);
                     if (_depthFboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _depthFboTexId }, 0);
                     if (_depthFboId != 0) GLES20.glDeleteFramebuffers(1, new int[]{ _depthFboId }, 0);
                     if (_fboTexId != 0) GLES20.glDeleteTextures(1, new int[]{ _fboTexId }, 0);
@@ -3247,16 +3401,51 @@ public class QuestInAppBrowser {
         }
     }
 
+    private static boolean isYouTubeUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            if (host == null) return false;
+            String lower = host.toLowerCase();
+            return "m.youtube.com".equals(lower)
+                    || "www.youtube.com".equals(lower)
+                    || "youtube.com".equals(lower)
+                    || "youtu.be".equals(lower);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String enforceMobileYouTubeUrl(String url) {
+        if (url == null || url.isEmpty()) return url;
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            if (host != null && ("youtube.com".equalsIgnoreCase(host) || "www.youtube.com".equalsIgnoreCase(host))) {
+                return uri.buildUpon()
+                        .scheme("https")
+                        .authority("m.youtube.com")
+                        .build()
+                        .toString();
+            }
+        } catch (Throwable ignored) {}
+        return url;
+    }
+
     private static String normalizeUrl(String raw) {
         String trimmed = raw.trim();
-        if (trimmed.isEmpty()) return "https://www.youtube.com";
+        if (trimmed.isEmpty()) return "https://m.youtube.com";
         String lower = trimmed.toLowerCase();
-        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("about:")) {
-            return trimmed;
+        if (lower.startsWith("http://")) {
+            return enforceMobileYouTubeUrl("https://" + trimmed.substring(7));
+        }
+        if (lower.startsWith("https://") || lower.startsWith("about:")) {
+            return enforceMobileYouTubeUrl(trimmed);
         }
         // Looks like a domain or IP address (no spaces, has dot or localhost/port)
         if (!trimmed.contains(" ") && (trimmed.contains(".") || lower.startsWith("localhost"))) {
-            return "https://" + trimmed;
+            return enforceMobileYouTubeUrl("https://" + trimmed);
         }
         return "https://www.google.com/search?q=" + Uri.encode(trimmed);
     }
