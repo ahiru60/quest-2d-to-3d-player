@@ -220,6 +220,8 @@ namespace Quest2DTo3D
         private TMP_Text _uiSunAngleVal;
         private Slider _uiEnvSoundSlider;
         private TMP_Text _uiEnvSoundVal;
+        private Slider _uiUpscaleSlider;
+        private TMP_Text _uiUpscaleVal;
         private Button _uiFlatCurvedBtn;
         private TMP_Text _uiFlatCurvedLabel;
         private Button _uiEnvBtn;
@@ -1650,9 +1652,9 @@ namespace Quest2DTo3D
             _depthPresetBtns.Clear();
             (string lbl, float val, float x)[] depthPresets =
             {
-                ("Balanced", 0.024f, -100f),
-                ("High",     0.036f,    0f),
-                ("Extreme",  0.052f,  100f)
+                ("Balanced", 0.0114f, -100f), // 19% of 0.06f
+                ("High",     0.0144f,    0f), // 24% of 0.06f
+                ("Extreme",  0.0180f,  100f)  // 30% of 0.06f
             };
             for (int i = 0; i < depthPresets.Length; i++)
             {
@@ -1773,12 +1775,12 @@ namespace Quest2DTo3D
                 textColor: VisionOsGlassStyle.OnSurfaceVariantText);
             closeBtn.onClick.AddListener(() => SetSpatialShellOpen(false));
 
-            // Sliders container (7 sliders cleanly spaced with zero collider overlap, borderless)
+            // Sliders container (8 sliders cleanly spaced 44px apart with zero collider overlap, borderless)
             var slidersCard = CreateTransparentContainer("SettingsSlidersCard", _settingsTabRoot.transform,
                 new Vector2(0f, 12f), new Vector2(768f, 366f));
 
             _uiDepthSlider = CreateConsumerSlider("DepthSlider", slidersCard.transform, "3D Depth",
-                new Vector2(0f, 141f), 0f, 0.06f, 0.032f, out _uiDepthVal);
+                new Vector2(0f, 154f), 0f, 0.06f, 0.032f, out _uiDepthVal);
             _uiDepthSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetDepthStrength(v);
@@ -1786,7 +1788,7 @@ namespace Quest2DTo3D
             });
 
             _uiSizeSlider = CreateConsumerSlider("SizeSlider", slidersCard.transform, "Screen Size",
-                new Vector2(0f, 94f), 0.5f, 3.5f, 1.0f, out _uiSizeVal);
+                new Vector2(0f, 110f), 0.5f, 3.5f, 1.0f, out _uiSizeVal);
             _uiSizeSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetScreenScale(v);
@@ -1794,7 +1796,7 @@ namespace Quest2DTo3D
             });
 
             _uiDistSlider = CreateConsumerSlider("DistSlider", slidersCard.transform, "Distance",
-                new Vector2(0f, 47f), 1.5f, 40f, 4.5f, out _uiDistVal);
+                new Vector2(0f, 66f), 1.5f, 40f, 4.5f, out _uiDistVal);
             _uiDistSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetScreenDistance(v);
@@ -1802,7 +1804,7 @@ namespace Quest2DTo3D
             });
 
             _uiCurveSlider = CreateConsumerSlider("CurveSlider", slidersCard.transform, "Screen Arc",
-                new Vector2(0f, 0f), 0f, 1f, 0f, out _uiCurveVal);
+                new Vector2(0f, 22f), 0f, 1f, 0f, out _uiCurveVal);
             _uiCurveSlider.onValueChanged.AddListener(v =>
             {
                 playerController?.SetScreenCurvature(v);
@@ -1811,7 +1813,7 @@ namespace Quest2DTo3D
             });
 
             _uiSunHeightSlider = CreateConsumerSlider("SunHeightSlider", slidersCard.transform, "Sun Height",
-                new Vector2(0f, -47f), -18f, 75f, 24f, out _uiSunHeightVal);
+                new Vector2(0f, -22f), -18f, 75f, 24f, out _uiSunHeightVal);
             _uiSunHeightSlider.onValueChanged.AddListener(v =>
             {
                 if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
@@ -1820,7 +1822,7 @@ namespace Quest2DTo3D
             });
 
             _uiSunAngleSlider = CreateConsumerSlider("SunAngleSlider", slidersCard.transform, "Sun Angle",
-                new Vector2(0f, -94f), -180f, 180f, 18f, out _uiSunAngleVal);
+                new Vector2(0f, -66f), -180f, 180f, 18f, out _uiSunAngleVal);
             _uiSunAngleSlider.onValueChanged.AddListener(v =>
             {
                 if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
@@ -1829,12 +1831,21 @@ namespace Quest2DTo3D
             });
 
             _uiEnvSoundSlider = CreateConsumerSlider("EnvSoundSlider", slidersCard.transform, "Env Sound",
-                new Vector2(0f, -141f), 0f, 1f, 0.35f, out _uiEnvSoundVal);
+                new Vector2(0f, -110f), 0f, 1f, 0.35f, out _uiEnvSoundVal);
             _uiEnvSoundSlider.onValueChanged.AddListener(v =>
             {
                 if (beachEnvironment == null) beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
                 beachEnvironment?.SetEnvironmentVolume(v);
                 RefreshSettingsTabState();
+            });
+
+            _uiUpscaleSlider = CreateConsumerSlider("UpscaleSlider", slidersCard.transform, "Upscaling",
+                new Vector2(0f, -154f), 0.85f, 1.50f, 1.37f, out _uiUpscaleVal);
+            _uiUpscaleSlider.onValueChanged.AddListener(v =>
+            {
+                float snapped = Mathf.Round(v * 100f) * 0.01f;
+                playerController?.SetVrEyeResolutionScale(snapped);
+                if (_uiUpscaleVal != null) _uiUpscaleVal.text = $"{snapped:F2}x";
             });
 
             // Quick Environment, Audio & Screen Action Pills (6 evenly spaced 120px pills with 8px gaps)
@@ -2537,6 +2548,14 @@ namespace Quest2DTo3D
                 _uiDepthSlider.SetValueWithoutNotify(playerController.UserDepthStrength);
                 if (_uiDepthVal != null)
                     _uiDepthVal.text = $"{Mathf.RoundToInt((playerController.UserDepthStrength / 0.06f) * 100f)}%";
+            }
+
+            if (_uiUpscaleSlider != null)
+            {
+                float eyeScale = playerController.VrEyeResolutionScale;
+                _uiUpscaleSlider.SetValueWithoutNotify(eyeScale);
+                if (_uiUpscaleVal != null)
+                    _uiUpscaleVal.text = $"{eyeScale:F2}x";
             }
 
             if (beachEnvironment == null)
@@ -3393,7 +3412,7 @@ namespace Quest2DTo3D
             sliderRt.sizeDelta = new Vector2(440f, 32f);
 
             var col = sliderGo.AddComponent<BoxCollider>();
-            col.size = new Vector3(452f, 46f, 10f);
+            col.size = new Vector3(452f, 42f, 10f);
 
             var bgGo = new GameObject("Background");
             bgGo.transform.SetParent(sliderGo.transform, false);

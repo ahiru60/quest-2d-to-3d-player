@@ -34,6 +34,7 @@ Shader "Quest2DTo3D/BeachFoliageWind"
             Tags { "LightMode" = "UniversalForward" }
             Cull Off
             ZWrite On
+            AlphaToMask [_AlphaClip]
 
             HLSLPROGRAM
             #pragma vertex Vert
@@ -132,16 +133,13 @@ Shader "Quest2DTo3D/BeachFoliageWind"
                 half4 texSample = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, IN.uv);
                 half outAlpha = 1.0h;
 
-                // Fast alpha clip on Quest mobile (avoids fwidth() quad stalls + AlphaToMask MSAA overhead!)
+                // Smooth Alpha-To-Coverage (4x MSAA subpixel leaf edges) on Quest & PC!
+                // Eliminates 1-bit binary clip() foliage edge crawl/flicker at 1.1x eye scale.
                 if (_AlphaClip > 0.5)
                 {
-                    #if defined(SHADER_API_MOBILE)
-                        clip(texSample.a - (half)_Cutoff);
-                    #else
-                        float alphaGrad = max(fwidth(texSample.a), 0.001);
-                        outAlpha = (half)saturate((texSample.a - _Cutoff) / alphaGrad + 0.5);
-                        clip(outAlpha - 0.02h);
-                    #endif
+                    float alphaGrad = max(fwidth(texSample.a), 0.001);
+                    outAlpha = (half)saturate((texSample.a - _Cutoff) / alphaGrad + 0.5);
+                    clip(outAlpha - 0.02h);
                 }
 
                 float3 camDelta = _WorldSpaceCameraPos.xyz - IN.worldPos;
@@ -178,18 +176,21 @@ Shader "Quest2DTo3D/BeachFoliageWind"
 
                 half3 halfVec = normalize(lDir + viewDir);
                 half ndh = saturate(dot(normalWS, halfVec));
+                // Geometric Specular Anti-Aliasing on both Quest mobile and PC (ddx/ddy is 1-2 cycles on 2x2 quads)
+                float3 nDdx = ddx((float3)normalWS);
+                float3 nDdy = ddy((float3)normalWS);
+                half normalVariance = (half)saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 3.5);
                 #if defined(SHADER_API_MOBILE)
                     half h2 = ndh * ndh;
                     half h4 = h2 * h2;
                     half h8 = h4 * h4;
-                    half spec = (h8 * h8) * (half)_SpecStrength * 0.75h * (half)mainLight.shadowAttenuation;
+                    half h16 = h8 * h8;
+                    half specLobe = lerp(h16, h4, normalVariance);
+                    half specDamp = lerp(1.0h, 0.25h, normalVariance);
+                    half spec = specLobe * (half)_SpecStrength * (0.75h * specDamp) * (half)mainLight.shadowAttenuation;
                 #else
-                    // Geometric Specular Anti-Aliasing: damp sharp highlights where leaf normals vary rapidly across pixels
-                    float3 nDdx = ddx((float3)normalWS);
-                    float3 nDdy = ddy((float3)normalWS);
-                    float normalVariance = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 3.5);
-                    half specPower = lerp(32.0h, 6.0h, (half)normalVariance);
-                    half specDamp = lerp(1.0h, 0.25h, (half)normalVariance);
+                    half specPower = lerp(32.0h, 6.0h, normalVariance);
+                    half specDamp = lerp(1.0h, 0.25h, normalVariance);
                     half spec = pow(ndh, specPower) * (half)_SpecStrength * specDamp * (half)mainLight.shadowAttenuation;
                 #endif
 

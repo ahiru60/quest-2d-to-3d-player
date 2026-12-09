@@ -200,7 +200,9 @@ Shader "Quest2DTo3D/BeachOceanWater"
 
                 half3 n1 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv1));
                 half3 n2 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv2));
-                half2 detailXY = n1.xy * 0.60h + n2.xy * 0.40h;
+                // Fade high-frequency secondary ripple tap with distance to prevent grazing-angle ocean shimmer
+                half n2DistFade = (half)(1.0 - smoothstep(18.0, 95.0, camDist) * 0.65);
+                half2 detailXY = n1.xy * 0.60h + n2.xy * (0.40h * n2DistFade);
 
                 // 3rd micro-ripple normal tap on PC only (2 taps already look crisp on Quest and save 33% texture bandwidth!)
                 #if !defined(SHADER_API_MOBILE)
@@ -286,16 +288,13 @@ Shader "Quest2DTo3D/BeachOceanWater"
                 half fresnel = 0.02h + 0.98h * (om2 * om2 * om);
                 half3 col = lerp(waterBody, skyRefl, saturate(fresnel * 0.90h + 0.05h));
 
-                // Dedicated Sun & Moon wavelet glitter paths (fast algebraic powers on Mobile, zero pow/ddx stalls!)
+                // Dedicated Sun & Moon wavelet glitter paths with screen-space Normal-Variance Specular AA on Quest & PC!
+                // Eliminates sub-pixel ocean fireflies/shimmer at 1.1x eye resolution without needing 1.40x SSAA.
                 half horizonMask = (half)(1.0 - smoothstep(105.0, 195.0, camDist));
-                #if defined(SHADER_API_MOBILE)
-                    half specRoughAA = (half)(smoothstep(25.0, 140.0, camDist) * 0.55);
-                #else
-                    float3 nDdx = ddx((float3)normalWS);
-                    float3 nDdy = ddy((float3)normalWS);
-                    float normalVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 12.0);
-                    half specRoughAA = (half)saturate(normalVar + smoothstep(25.0, 140.0, camDist) * 0.45);
-                #endif
+                float3 nDdx = ddx((float3)normalWS);
+                float3 nDdy = ddy((float3)normalWS);
+                float normalVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 14.0);
+                half specRoughAA = (half)saturate(normalVar + smoothstep(18.0, 115.0, camDist) * 0.55);
 
                 if (sunVis > 0.001h)
                 {
@@ -307,8 +306,12 @@ Shader "Quest2DTo3D/BeachOceanWater"
                     half h16 = h8 * h8;
                     half h32 = h16 * h16;
                     half h64 = h32 * h32;
-                    half h128 = h64 * h64;
-                    half tightSun = lerp(h128 * h64, h32, specRoughAA) * lerp(2.1h, 0.42h, specRoughAA);
+                    #if defined(SHADER_API_MOBILE)
+                        half tightSun = lerp(h64, h16, specRoughAA) * lerp(1.35h, 0.32h, specRoughAA);
+                    #else
+                        half h128 = h64 * h64;
+                        half tightSun = lerp(h128 * h64, h32, specRoughAA) * lerp(2.1h, 0.42h, specRoughAA);
+                    #endif
                     half broadSun = lerp(h32, h16, specRoughAA) * 0.38h;
                     half sunsetSheen = h16 * (0.16h * sunsetBell);
                     col += (half3)_SunGlowColor.rgb * ((tightSun + broadSun + sunsetSheen) * IN.sunReflStr.w * horizonMask);
@@ -324,8 +327,12 @@ Shader "Quest2DTo3D/BeachOceanWater"
                     half h16 = h8 * h8;
                     half h32 = h16 * h16;
                     half h64 = h32 * h32;
-                    half h128 = h64 * h64;
-                    half tightMoon = lerp(h128 * h32, h16, specRoughAA) * lerp(1.9h, 0.40h, specRoughAA);
+                    #if defined(SHADER_API_MOBILE)
+                        half tightMoon = lerp(h64, h16, specRoughAA) * lerp(1.25h, 0.30h, specRoughAA);
+                    #else
+                        half h128 = h64 * h64;
+                        half tightMoon = lerp(h128 * h32, h16, specRoughAA) * lerp(1.9h, 0.40h, specRoughAA);
+                    #endif
                     half broadMoon = lerp(h32, h8, specRoughAA) * 0.44h;
                     half moonSheen = h8 * 0.14h;
                     col += (half3)_MoonGlowColor.rgb * ((tightMoon + broadMoon + moonSheen) * moonVis * horizonMask);

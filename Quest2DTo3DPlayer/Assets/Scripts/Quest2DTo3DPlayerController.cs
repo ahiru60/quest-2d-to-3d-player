@@ -89,10 +89,10 @@ namespace Quest2DTo3D
         [SerializeField] private bool enableHandheldMotionSmoothing = true;
 
         [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS)")]
-        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.40f;
-        [SerializeField, Range(0.85f, 1.4f)] private float beachEyeResolutionScale = 1.40f;
-        [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.0f;
-        [SerializeField, Range(0.0f, 1.0f)] private float beachFoveatedRenderingLevel = 1.00f;
+        [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.37f;
+        [SerializeField, Range(0.85f, 1.5f)] private float beachEyeResolutionScale = 1.37f;
+        [SerializeField, Range(0.0f, 1.0f)] private float vrFoveatedRenderingLevel = 0.40f;
+        [SerializeField, Range(0.0f, 1.0f)] private float beachFoveatedRenderingLevel = 0.70f;
         [SerializeField] private bool enableSpaceWarpInBeach = true;
         [SerializeField, Range(0.0f, 1.0f)] private float screenSharpness = 0.15f;
 
@@ -509,6 +509,39 @@ namespace Quest2DTo3D
             }
         }
 
+        public float VrEyeResolutionScale => GetEffectiveVrEyeResolutionScale();
+
+        public void SetVrEyeResolutionScale(float scale)
+        {
+            float clamped = Mathf.Clamp(Mathf.Round(scale * 100f) * 0.01f, 0.85f, 1.50f);
+            if (Mathf.Abs(vrEyeResolutionScale - clamped) < 0.005f &&
+                Mathf.Abs(beachEyeResolutionScale - clamped) < 0.005f)
+            {
+                return;
+            }
+
+            vrEyeResolutionScale = clamped;
+            beachEyeResolutionScale = clamped;
+            if (!_isRestoringPrefs)
+                UserPreferences.SetVrEyeResolutionScale(clamped);
+
+            if (XRSettings.isDeviceActive)
+            {
+                XRSettings.eyeTextureResolutionScale = clamped;
+                _xrDisplays.Clear();
+                SubsystemManager.GetSubsystems(_xrDisplays);
+                for (int i = 0; i < _xrDisplays.Count; i++)
+                {
+                    var display = _xrDisplays[i];
+                    if (display != null && display.running)
+                        display.scaleOfAllRenderTargets = clamped;
+                }
+            }
+
+            if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
+                urp.renderScale = XRSettings.isDeviceActive ? clamped : 1.0f;
+        }
+
         private float GetEffectiveVrEyeResolutionScale()
         {
             float raw = IsBeachEnvironmentActive() ? beachEyeResolutionScale : vrEyeResolutionScale;
@@ -574,13 +607,13 @@ namespace Quest2DTo3D
             }
 
             QualitySettings.antiAliasing = targetMsaa;
-            QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
             QualitySettings.realtimeReflectionProbes = true;
 
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
             {
                 // In Unity 6 URP XR, UniversalRenderPipeline.cs calls XRSystem.SetRenderScale(urp.renderScale)
-                // every frame, so urp.renderScale MUST match targetScale (1.40f) for 1.40x SSAA to actually apply!
+                // every frame, so urp.renderScale MUST match targetScale (1.12f) to apply cleanly!
                 urp.renderScale = targetScale;
                 urp.msaaSampleCount = targetMsaa;
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -745,6 +778,11 @@ namespace Quest2DTo3D
                 enableHandheldMotionSmoothing = savedHandheld;
             if (UserPreferences.TryGetPrefer3D(out bool savedPrefer3D))
                 viewMode = savedPrefer3D ? StereoViewMode.VR_Stereo : StereoViewMode.VR_Flat_2D;
+            if (UserPreferences.TryGetVrEyeResolutionScale(out float savedEyeScale))
+            {
+                vrEyeResolutionScale = savedEyeScale;
+                beachEyeResolutionScale = savedEyeScale;
+            }
             // Always reset screen geometry on app start (clear any previously saved screen layout keys)
             UserPreferences.ClearScreenGeometry();
             _isRestoringPrefs = false;

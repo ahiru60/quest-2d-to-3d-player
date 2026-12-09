@@ -5659,10 +5659,10 @@ MonoBehaviour:
   autoDepthDeadzone: 0.0012
   autoDepthMaxSlewPerSec: 0.028
   enableHandheldMotionSmoothing: 1
-  vrEyeResolutionScale: 1.4
-  beachEyeResolutionScale: 1.4
-  vrFoveatedRenderingLevel: 0
-  beachFoveatedRenderingLevel: 1
+  vrEyeResolutionScale: 1.37
+  beachEyeResolutionScale: 1.37
+  vrFoveatedRenderingLevel: 0.4
+  beachFoveatedRenderingLevel: 0.7
   enableSpaceWarpInBeach: 1
   screenSharpness: 0.15
   browserHomeUrl: https://m.youtube.com

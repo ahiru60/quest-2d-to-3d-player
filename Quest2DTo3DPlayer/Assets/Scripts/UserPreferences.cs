@@ -30,6 +30,7 @@ namespace Quest2DTo3D
         private const string KeyEnvironmentVolume = Prefix + "EnvironmentVolume";
         private const string KeySpatialSoundEnabled = Prefix + "SpatialSoundEnabled";
         private const string KeyLoungeMusicEnabled = Prefix + "LoungeMusicEnabled";
+        private const string KeyVrEyeResolutionScale = Prefix + "VrEyeResolutionScale";
 
         private const float FlushDelaySeconds = 0.45f;
 
@@ -102,6 +103,11 @@ namespace Quest2DTo3D
 
         public static bool TryGetLoungeMusicEnabled(out bool value) => TryGetBool(KeyLoungeMusicEnabled, out value);
         public static void SetLoungeMusicEnabled(bool value) => SetBool(KeyLoungeMusicEnabled, value);
+
+        // ==================== VR Display Upscaling ====================
+
+        public static bool TryGetVrEyeResolutionScale(out float value) => TryGetFloat(KeyVrEyeResolutionScale, 0.85f, 1.50f, out value);
+        public static void SetVrEyeResolutionScale(float value) => SetFloat(KeyVrEyeResolutionScale, Mathf.Clamp(value, 0.85f, 1.50f));
 
         // ==================== Custom Browser Bookmarks (9 Persistent Slots) ====================
 

@@ -274,19 +274,20 @@ Shader "Quest2DTo3D/BeachMountainPBR"
                 half ndh = saturate(dot(nWS, halfVec));
                 half ndv = saturate(dot(nWS, vDir));
 
+                // Geometric Specular Anti-Aliasing (screen-space normal variance) on both Quest mobile and PC
+                float3 nDdx = ddx((float3)nWS);
+                float3 nDdy = ddy((float3)nWS);
+                half rockNormVar = (half)saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 8.0 + smoothstep(45.0, 160.0, camDist) * 0.45);
+                half aaSpecDamp = lerp(1.0h, 0.35h, rockNormVar);
                 #if defined(SHADER_API_MOBILE)
                     half h2 = ndh * ndh;
                     half h4 = h2 * h2;
                     half h8 = h4 * h4;
-                    half specScalar = h8 * (1.0h - roughness) * lerp(0.32h, 0.10h, mossMask);
+                    half specLobe = lerp(h8, h4, rockNormVar);
+                    half specScalar = specLobe * (1.0h - roughness) * lerp(0.32h, 0.10h, mossMask) * aaSpecDamp;
                 #else
                     half specPower = lerp(24.0h, 8.0h, roughness);
-                    // Geometric Specular Anti-Aliasing (Toksvig / screen-space normal variance) prevents distant cliff sparkle
-                    float3 nDdx = ddx((float3)nWS);
-                    float3 nDdy = ddy((float3)nWS);
-                    float rockNormVar = saturate(max(dot(nDdx, nDdx), dot(nDdy, nDdy)) * 8.0 + smoothstep(45.0, 160.0, camDist) * 0.45);
-                    half aaSpecPower = lerp(specPower, 6.0h, (half)rockNormVar);
-                    half aaSpecDamp = lerp(1.0h, 0.35h, (half)rockNormVar);
+                    half aaSpecPower = lerp(specPower, 6.0h, rockNormVar);
                     half specScalar = pow(ndh, aaSpecPower) * (1.0h - roughness) * lerp(0.45h, 0.14h, mossMask) * aaSpecDamp;
                 #endif
                 half3 specular = (half3)mainLight.color * (specScalar * (half)mainLight.shadowAttenuation);
