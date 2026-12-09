@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STAGE3D — Real-Time 2D-to-3D VR Cinema for Meta Quest</title>
+  <meta name="description" content="Watch any 2D video in immersive stereoscopic 3D on Meta Quest. Real-time, 100% on-device AI depth estimation for local videos and web content." />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --navy-deep: #070d24;
+      --navy-mid: #0c163b;
+      --navy-glow: #132356;
+      --glass-bg: rgba(168, 206, 245, 0.06);
+      --glass-bg-hover: rgba(168, 206, 245, 0.11);
+      --glass-border: rgba(180, 220, 255, 0.22);
+      --glass-highlight: rgba(255, 255, 255, 0.14);
+      --ice: #8ce4ff;
+      --ice-soft: #bfeaff;
+      --gold: #d9c396;
+      --gold-bright: #f0dfb8;
+      --gold-dim: rgba(217, 195, 150, 0.28);
+      --text: #eef4fc;
+      --muted: #9eb0cf;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background:
+        radial-gradient(900px 560px at 50% -10%, rgba(25, 48, 110, 0.55), transparent 65%),
+        radial-gradient(600px 420px at 12% 20%, rgba(140, 228, 255, 0.08), transparent 60%),
+        radial-gradient(560px 420px at 88% 35%, rgba(217, 195, 150, 0.07), transparent 60%),
+        linear-gradient(180deg, var(--navy-mid) 0%, var(--navy-deep) 55%, #050919 100%);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: rgba(8, 14, 38, 0.72);
+      border-bottom: 1px solid rgba(180, 220, 255, 0.12);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 72px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--gold-dim);
+      box-shadow: 0 0 18px rgba(140, 228, 255, 0.16);
+      object-fit: cover;
+    }
+
+    .brand-wordmark {
+      height: 22px;
+      width: auto;
+      display: block;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      font-size: 0.94rem;
+      color: var(--muted);
+    }
+
+    .nav-links a {
+      transition: color 0.18s ease;
+    }
+
+    .nav-links a:hover { color: var(--ice); }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 52px;
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 44px;
+      align-items: center;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(217, 195, 150, 0.08);
+      border: 1px solid var(--gold-dim);
+      color: var(--gold-bright);
+      font-size: 0.84rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      margin-bottom: 20px;
+    }
+
+    .badge-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ice);
+      box-shadow: 0 0 10px var(--ice);
+    }
+
+    h1 {
+      font-size: clamp(2.15rem, 4.2vw, 3.3rem);
+      line-height: 1.12;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 18px;
+    }
+
+    .ice-gold-text {
+      background: linear-gradient(120deg, #ffffff 10%, var(--ice-soft) 52%, var(--gold-bright) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero-sub {
+      font-size: 1.06rem;
+      color: var(--muted);
+      margin-bottom: 30px;
+      max-width: 530px;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 24px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+    }
+
+    .btn:hover { transform: translateY(-1px); }
+
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(140, 228, 255, 0.92), rgba(191, 234, 255, 0.92));
+      color: #071029;
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      box-shadow: 0 10px 28px rgba(140, 228, 255, 0.22);
+    }
+
+    .btn-primary:hover {
+      box-shadow: 0 12px 32px rgba(140, 228, 255, 0.34);
+    }
+
+    .btn-glass {
+      background: var(--glass-bg);
+      color: var(--text);
+      border: 1px solid var(--gold-dim);
+      backdrop-filter: blur(12px);
+    }
+
+    .btn-glass:hover {
+      background: var(--glass-bg-hover);
+      border-color: var(--gold);
+    }
+
+    .hero-media {
+      position: relative;
+      border-radius: 22px;
+      overflow: hidden;
+      border: 1px solid var(--glass-border);
+      background: var(--navy-mid);
+      box-shadow:
+        0 26px 64px rgba(2, 6, 20, 0.72),
+        0 0 0 1px rgba(217, 195, 150, 0.16),
+        0 0 54px rgba(140, 228, 255, 0.14);
+    }
+
+    .hero-media img {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    /* Sections */
+    section { padding: 56px 0; }
+
+    .section-head {
+      text-align: center;
+      max-width: 660px;
+      margin: 0 auto 38px;
+    }
+
+    .section-eyebrow {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 8px;
+    }
+
+    .section-head h2 {
+      font-size: clamp(1.6rem, 3vw, 2.2rem);
+      font-weight: 750;
+      margin-bottom: 10px;
+      color: #ffffff;
+    }
+
+    .section-head p { color: var(--muted); }
+
+    /* Frosted Glass Feature Cards */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .card {
+      position: relative;
+      background: linear-gradient(155deg, rgba(190, 224, 255, 0.09), rgba(12, 22, 59, 0.65));
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--glass-border);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: inset 0 1px 0 var(--glass-highlight);
+      transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
+    }
+
+    .card:hover {
+      border-color: rgba(140, 228, 255, 0.55);
+      background: linear-gradient(155deg, rgba(190, 224, 255, 0.13), rgba(15, 28, 72, 0.72));
+      transform: translateY(-2px);
+    }
+
+    .card-ring {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(140, 228, 255, 0.08);
+      border: 1.5px solid var(--gold-dim);
+      box-shadow: 0 0 16px rgba(140, 228, 255, 0.14);
+      color: var(--ice-soft);
+      font-size: 1.15rem;
+      margin-bottom: 15px;
+    }
+
+    .card h3 {
+      font-size: 1.07rem;
+      margin-bottom: 8px;
+      color: #ffffff;
+    }
+
+    .card p {
+      font-size: 0.93rem;
+      color: var(--muted);
+    }
+
+    /* Steps */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .step {
+      background: rgba(12, 22, 59, 0.62);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(217, 195, 150, 0.22);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .step-num {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 10px;
+    }
+
+    .step h3 { font-size: 1.05rem; margin-bottom: 8px; color: #ffffff; }
+    .step p { font-size: 0.93rem; color: var(--muted); }
+
+    /* Privacy Banner */
+    .privacy-banner {
+      background: linear-gradient(135deg, rgba(190, 224, 255, 0.08), rgba(12, 22, 59, 0.85));
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 var(--glass-highlight), 0 18px 44px rgba(3, 7, 22, 0.45);
+      border-radius: 20px;
+      padding: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .privacy-banner h2 { font-size: 1.42rem; margin-bottom: 6px; color: #ffffff; }
+    .privacy-banner p { color: var(--muted); max-width: 640px; font-size: 0.96rem; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid rgba(180, 220, 255, 0.12);
+      padding: 32px 0 44px;
+      margin-top: 24px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .footer-links {
+      display: flex;
+      gap: 22px;
+    }
+
+    .footer-links a:hover { color: var(--ice); }
+
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; padding-top: 40px; }
+      .grid, .steps { grid-template-columns: 1fr; }
+      .nav-links { gap: 14px; font-size: 0.88rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a href="index.html" class="brand" aria-label="STAGE3D Home">
+        <img src="assets/icon.png" alt="STAGE3D Icon" class="brand-icon" />
+        <img src="assets/wordmark.png" alt="STAGE3D" class="brand-wordmark" />
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#how-it-works">How It Works</a>
+        <a href="support.html">Support</a>
+        <a href="privacy.html">Privacy</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div>
+        <div class="badge">
+          <span class="badge-dot"></span>
+          Meta Quest &middot; Real-Time On-Device AI
+        </div>
+        <h1>Every 2D Video, <span class="ice-gold-text">Reimagined in 3D</span></h1>
+        <p class="hero-sub">
+          STAGE3D turns your local videos and web content into crisp stereoscopic 3D directly on your Meta Quest—rendered through frosted-glass clarity, curved OpenXR cinema layers, and zero cloud uploads.
+        </p>
+        <div class="cta-row">
+          <a href="#features" class="btn btn-primary">Explore Features</a>
+          <a href="support.html" class="btn btn-glass">Support &amp; FAQ</a>
+        </div>
+      </div>
+
+      <div class="hero-media">
+        <img src="assets/hero.png" alt="STAGE3D Logo and Icon" />
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="section-head">
+        <span class="section-eyebrow">Capabilities</span>
+        <h2>Engineered for Effortless 3D Playback</h2>
+        <p>Every frame is synthesized live on your headset GPU for smooth, natural stereoscopic depth.</p>
+      </div>
+
+      <div class="grid">
+        <article class="card">
+          <div class="card-ring">&#9672;</div>
+          <h3>Real-Time AI Depth</h3>
+          <p>On-device GPU depth estimation with temporal smoothing and auto-convergence delivers comfortable 3D depth without pre-processing.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-ring">&#9654;</div>
+          <h3>Local Video Library</h3>
+          <p>Browse and play videos from your Quest Movies and Downloads folders with broad codec support via Media3 and FFmpeg.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-ring">&#9737;</div>
+          <h3>Built-In 3D Web Browser</h3>
+          <p>Open web pages and streams on your virtual cinema screen and toggle between Flat 2D and Stereo 3D anytime.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-ring">&#9635;</div>
+          <h3>Curved OpenXR Cinema</h3>
+          <p>Rendered with OpenXR Composition Layers for razor-sharp video clarity, adjustable screen size, and curved theater immersion.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-ring">&#9995;</div>
+          <h3>Controllers &amp; Hand Tracking</h3>
+          <p>Navigate your library, tune depth strength, and control playback seamlessly with Meta Touch controllers or bare hands.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-ring">&#128274;</div>
+          <h3>100% On-Device Privacy</h3>
+          <p>All video decoding and AI depth inference stay on your Quest. No video frames, files, or history ever leave your headset.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="how-it-works">
+      <div class="section-head">
+        <span class="section-eyebrow">Workflow</span>
+        <h2>From 2D to 3D in Seconds</h2>
+        <p>Standalone on Meta Quest—no PC tethering or pre-conversion required.</p>
+      </div>
+
+      <div class="steps">
+        <div class="step">
+          <span class="step-num">Step 01</span>
+          <h3>Pick a Video or Web Stream</h3>
+          <p>Select any local 2D video stored on your headset or open a site in the built-in browser.</p>
+        </div>
+        <div class="step">
+          <span class="step-num">Step 02</span>
+          <h3>Live GPU Depth Synthesis</h3>
+          <p>STAGE3D estimates per-frame depth on-device and renders left and right eye views onto a curved screen.</p>
+        </div>
+        <div class="step">
+          <span class="step-num">Step 03</span>
+          <h3>Tune Your Comfort</h3>
+          <p>Adjust 3D depth strength, screen size, and curvature anytime—or switch cleanly between 3D and Flat 2D.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="privacy-banner">
+        <div>
+          <h2>Privacy-First by Architecture</h2>
+          <p>
+            STAGE3D operates with zero developer backend servers. Your local videos, depth maps, and browsing stay strictly on your headset.
+          </p>
+        </div>
+        <a href="privacy.html" class="btn btn-glass">Read Privacy Policy</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>&copy; 2026 <strong style="color: var(--gold-bright);">MonsterByYourBed</strong> &middot; STAGE3D for Meta Quest</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="support.html">Support</a>
+        <a href="privacy.html">Privacy Policy</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
