@@ -343,16 +343,82 @@ namespace Quest2DTo3D
             return true;
         }
 
+        [Header("Floor-Proximity Tilt")]
+        [SerializeField, Range(0.05f, 0.50f)] private float floorTiltTriggerHeight = 0.24f;
+        [SerializeField, Range(0f, 35f)] private float maxFloorProximityTiltDegrees = 24f;
+
+        private float ComputeFloorProximityTilt(Vector3 panelPos, Quaternion uprightYaw)
+        {
+            if (maxFloorProximityTiltDegrees <= 0.1f || floorTiltTriggerHeight <= 0.01f)
+                return 0f;
+
+            Vector3 probePos = panelPos;
+            Transform grabBar = transform.Find("HudGrabBar");
+            if (grabBar != null)
+            {
+                Vector3 localOffset = grabBar.localPosition;
+                probePos = panelPos + uprightYaw * Vector3.Scale(localOffset, transform.localScale);
+            }
+            else if (_rootRt != null)
+            {
+                Vector3 localBottom = new Vector3(0f, _rootRt.rect.yMin, 0f);
+                probePos = panelPos + uprightYaw * Vector3.Scale(localBottom, transform.localScale);
+            }
+
+            const float startLift = 0.06f;
+            float rayLen = floorTiltTriggerHeight + startLift;
+            if (RaycastFirstFloor(probePos + Vector3.up * startLift, rayLen, out RaycastHit floorHit))
+            {
+                float heightAboveFloor = Mathf.Max(0f, floorHit.distance - startLift);
+                if (heightAboveFloor < floorTiltTriggerHeight)
+                {
+                    float t = 1f - Mathf.Clamp01(heightAboveFloor / floorTiltTriggerHeight);
+                    float smoothT = t * t * (3f - 2f * t);
+                    return smoothT * maxFloorProximityTiltDegrees;
+                }
+            }
+
+            return 0f;
+        }
+
+        private bool RaycastFirstFloor(Vector3 origin, float maxDist, out RaycastHit bestHit)
+        {
+            bestHit = default;
+            int hits = Physics.RaycastNonAlloc(origin, Vector3.down, _rayBuffer, maxDist, ~0, QueryTriggerInteraction.Ignore);
+            float bestDist = float.MaxValue;
+            bool found = false;
+            for (int i = 0; i < hits; i++)
+            {
+                var h = _rayBuffer[i];
+                if (h.normal.y < 0.65f)
+                    continue;
+                if (!IsHudObstacle(h.collider))
+                    continue;
+                if (h.distance < bestDist)
+                {
+                    bestDist = h.distance;
+                    bestHit = h;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
         private void ApplyHudPose(Transform headTransform, Vector3 aim, float distance, float pitchTiltDegrees)
         {
-            transform.position = headTransform.position + aim * distance;
-            // Keep HUD strictly upright facing the user horizontally (never angled when lowered)
+            Vector3 pos = headTransform.position + aim * distance;
+            transform.position = pos;
+
+            // Keep HUD strictly upright (0° pitch) in open air; only tilt upward if the Move Bar is close to a floor surface
             Vector3 flatAim = new Vector3(aim.x, 0f, aim.z);
             if (flatAim.sqrMagnitude < 0.0001f)
                 flatAim = Vector3.ProjectOnPlane(headTransform.forward, Vector3.up);
             if (flatAim.sqrMagnitude < 0.0001f)
                 flatAim = Vector3.forward;
-            transform.rotation = Quaternion.LookRotation(flatAim.normalized, Vector3.up);
+            Quaternion uprightYaw = Quaternion.LookRotation(flatAim.normalized, Vector3.up);
+
+            float floorTilt = ComputeFloorProximityTilt(pos, uprightYaw);
+            transform.rotation = uprightYaw * Quaternion.Euler(floorTilt, 0f, 0f);
         }
     }
 }

@@ -73,6 +73,7 @@ namespace Quest2DTo3D
         [SerializeField] private Material sandMaterial;
         [SerializeField] private Material mountainMaterial;
         [SerializeField] private Material[] foliageMaterials;
+        [SerializeField] private Material shipwreckMaterial;
 
         [Header("Day Atmosphere Settings")]
         [SerializeField] private Color beachFogColor = new Color(0.56f, 0.65f, 0.74f, 1f);
@@ -156,6 +157,8 @@ namespace Quest2DTo3D
         private float _authoredSunElevation = 24f;
         private float _authoredSunAzimuth = 18f;
         private float _authoredCloudCoverage = 0.48f;
+        private bool _hasAuthoredShipwreckDefaults;
+        private Color _authoredShipwreckBaseColor = new Color(0.604f, 0.575f, 0.561f, 1f);
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -213,6 +216,7 @@ namespace Quest2DTo3D
 
             _mpb = new MaterialPropertyBlock();
             CaptureAuthoredOceanMaterialDefaults();
+            CaptureAuthoredShipwreckDefaults();
             EnsureDynamicSkyMaterial();
 
             if (campfireLight != null)
@@ -277,6 +281,16 @@ namespace Quest2DTo3D
             _hasAuthoredOceanDefaults = true;
         }
 
+        private void CaptureAuthoredShipwreckDefaults()
+        {
+            if (_hasAuthoredShipwreckDefaults || shipwreckMaterial == null)
+                return;
+
+            if (shipwreckMaterial.HasProperty(BaseColorId))
+                _authoredShipwreckBaseColor = shipwreckMaterial.GetColor(BaseColorId);
+            _hasAuthoredShipwreckDefaults = true;
+        }
+
         private void Start()
         {
             // On Meta Quest OpenXR/Vulkan, Awake() runs before the XR session & skybox shaders finish initializing.
@@ -326,6 +340,10 @@ namespace Quest2DTo3D
                     _authoredOceanReflection,
                     new Vector3(_authoredOceanSunDir.x, _authoredOceanSunDir.y, _authoredOceanSunDir.z),
                     new Vector3(_authoredOceanMoonDir.x, _authoredOceanMoonDir.y, _authoredOceanMoonDir.z));
+            }
+            if (_hasAuthoredShipwreckDefaults && shipwreckMaterial != null && shipwreckMaterial.HasProperty(BaseColorId))
+            {
+                shipwreckMaterial.SetColor(BaseColorId, _authoredShipwreckBaseColor);
             }
 #endif
         }
@@ -400,7 +418,7 @@ namespace Quest2DTo3D
             if (!_isBeachActive)
                 return;
 
-            // Throttle slow organic campfire/lantern flicker to 30 Hz (saves CPU + RenderThread MPB churn at 72-90 Hz)
+            // Throttle slow organic campfire flicker to 30 Hz (saves CPU + RenderThread MPB churn at 72-90 Hz)
             _flickerAccumTime += Time.unscaledDeltaTime;
             if (_flickerAccumTime < FlickerUpdateInterval)
                 return;
@@ -427,35 +445,6 @@ namespace Quest2DTo3D
                 _mpb.SetColor(BaseColorId, emberCol);
                 _mpb.SetColor(ColorId, emberCol);
                 campfireEmberRenderer.SetPropertyBlock(_mpb);
-            }
-
-            // Gentle cozy candlelight shimmer inside coastal wooden lanterns (skip when lanterns are dimmed off in daylight)
-            if (_lanternScale > 0.01f && lanternLights != null && _baseLanternIntensities != null)
-            {
-                for (int i = 0; i < lanternLights.Length; i++)
-                {
-                    if (lanternLights[i] == null || !lanternLights[i].enabled) continue;
-                    float ph = i * 2.13f;
-                    float glow = 0.93f + 0.07f * Mathf.Sin(t * 3.8f + ph) * Mathf.Cos(t * 2.1f + ph);
-                    lanternLights[i].intensity = _baseLanternIntensities[i] * _lanternScale * glow;
-                }
-            }
-
-            if (_lanternScale > 0.01f && lanternCandleRenderers != null)
-            {
-                float nightBoost = sunElevationDegrees < 4f ? 1.45f : 1.0f;
-                for (int i = 0; i < lanternCandleRenderers.Length; i++)
-                {
-                    var r = lanternCandleRenderers[i];
-                    if (r == null || !r.enabled) continue;
-                    float ph = i * 1.77f;
-                    float glow = (0.90f + 0.10f * Mathf.Sin(t * 4.4f + ph)) * nightBoost;
-                    Color c = new Color(1.0f * glow, 0.74f * glow, 0.36f * glow, 1f);
-                    r.GetPropertyBlock(_mpb);
-                    _mpb.SetColor(BaseColorId, c);
-                    _mpb.SetColor(ColorId, c);
-                    r.SetPropertyBlock(_mpb);
-                }
             }
         }
 
@@ -805,6 +794,7 @@ namespace Quest2DTo3D
                     sandMaterial = _activeBeachBindings.sandMaterial;
                     mountainMaterial = _activeBeachBindings.mountainMaterial;
                     foliageMaterials = _activeBeachBindings.foliageMaterials;
+                    shipwreckMaterial = _activeBeachBindings.shipwreckMaterial;
 
                     if (beachRoot != null)
                         beachRoot.SetActive(true);
@@ -825,6 +815,7 @@ namespace Quest2DTo3D
                     }
 
                     CaptureAuthoredOceanMaterialDefaults();
+                    CaptureAuthoredShipwreckDefaults();
 
 #if UNITY_ANDROID && !UNITY_EDITOR
                     if (postProcessVolume != null)
@@ -1001,7 +992,7 @@ namespace Quest2DTo3D
                 if (enableCampfireLight)
                 {
                     campfireLight.intensity = _activeCampfireIntensity;
-                    campfireLight.range = Mathf.Lerp(14.0f, 19.0f, nightWeight);
+                    campfireLight.range = 2.48f;
                 }
             }
 
@@ -1022,6 +1013,24 @@ namespace Quest2DTo3D
                         ? _baseLanternIntensities[i] : 1.9f;
                     lanternLights[i].intensity = baseInt * _lanternScale;
                     lanternLights[i].range = Mathf.Lerp(9.0f, 12.5f, nightWeight);
+                }
+            }
+
+            // Keep terrace lantern candle glows steady (no flicker/fluctuation)
+            if (_lanternScale > 0.01f && lanternCandleRenderers != null)
+            {
+                if (_mpb == null) _mpb = new MaterialPropertyBlock();
+                float nightBoost = sunElevationDegrees < 4f ? 1.45f : 1.0f;
+                float glow = 0.90f * nightBoost;
+                Color c = new Color(1.0f * glow, 0.74f * glow, 0.36f * glow, 1f);
+                for (int i = 0; i < lanternCandleRenderers.Length; i++)
+                {
+                    var r = lanternCandleRenderers[i];
+                    if (r == null || !r.enabled) continue;
+                    r.GetPropertyBlock(_mpb);
+                    _mpb.SetColor(BaseColorId, c);
+                    _mpb.SetColor(ColorId, c);
+                    r.SetPropertyBlock(_mpb);
                 }
             }
 
@@ -1067,6 +1076,22 @@ namespace Quest2DTo3D
                     if (foliageMaterials[i] != null && foliageMaterials[i].HasProperty(HorizonFogColorId))
                         foliageMaterials[i].SetColor(HorizonFogColorId, fogCol);
                 }
+            }
+
+            // 6b. Dynamic day/sunset/night/midnight shading for distant ocean shipwreck
+            if (shipwreckMaterial != null && shipwreckMaterial.HasProperty(BaseColorId))
+            {
+                CaptureAuthoredShipwreckDefaults();
+                Color shipNightTint = Color.Lerp(new Color(0.28f, 0.36f, 0.54f, 1f), new Color(0.11f, 0.15f, 0.25f, 1f), midnightWeight);
+                Color shipSunsetTint = new Color(1.06f, 0.72f, 0.54f, 1f);
+                Color shipTint = Color.Lerp(shipNightTint, Color.white, dayWeight);
+                shipTint = Color.Lerp(shipTint, shipSunsetTint, sunsetBell * 0.85f);
+                Color finalShipCol = new Color(
+                    _authoredShipwreckBaseColor.r * shipTint.r,
+                    _authoredShipwreckBaseColor.g * shipTint.g,
+                    _authoredShipwreckBaseColor.b * shipTint.b,
+                    _authoredShipwreckBaseColor.a);
+                shipwreckMaterial.SetColor(BaseColorId, finalShipCol);
             }
 
             // 7. Global RenderSettings

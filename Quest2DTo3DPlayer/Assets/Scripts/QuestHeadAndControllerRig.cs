@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 using UnityEngine.XR;
 #if ENABLE_INPUT_SYSTEM
@@ -145,6 +146,7 @@ namespace Quest2DTo3D
             public readonly CachedInputControls PhysicalCache = new CachedInputControls();
             public readonly CachedInputControls HandCache = new CachedInputControls();
 #endif
+            public float LastSliderTickNorm = -1f;
             [System.NonSerialized] public Collider LastHitCollider;
             [System.NonSerialized] public ScreenCornerGrips CachedHitScreenGrips;
             [System.NonSerialized] public HudDragHandle CachedHitHudHandle;
@@ -157,6 +159,7 @@ namespace Quest2DTo3D
         private ControllerHand _rightHand;
         private CinemaHudController _cinemaHud;
 #if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
+        private Button _editorHoveredButton;
         private bool _editorMouseDownOnBrowser;
         private Vector2 _editorLastBrowserUv;
         private Slider _editorActiveSlider;
@@ -204,18 +207,43 @@ namespace Quest2DTo3D
             }
         }
 
+        private static Material CreateTransparentPointerMaterial(Color color, int renderQueue)
+        {
+            Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            var mat = new Material(shader);
+            mat.color = color;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_SrcBlendAlpha")) mat.SetInt("_SrcBlendAlpha", (int)BlendMode.One);
+            if (mat.HasProperty("_DstBlendAlpha")) mat.SetInt("_DstBlendAlpha", (int)BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+            if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = renderQueue;
+            return mat;
+        }
+
         private ControllerHand CreateHand(XRNode node, bool isLeft, string name, Color color)
         {
             var go = new GameObject(name);
             go.transform.SetParent(transform, false);
+
+            // Render pointer ray & dots in the Transparent queue AFTER glass UI so URP's _CameraOpaqueTexture
+            // never captures the blue ray or pointer dot into UI glass refraction/blur calculations.
+            int pointerQueue = (int)RenderQueue.Transparent + 100;
 
             var line = go.AddComponent<LineRenderer>();
             line.useWorldSpace = true;
             line.positionCount = 2;
             line.startWidth = 0.0036f;
             line.endWidth = 0.0018f;
-            line.material = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
-            line.material.color = color;
+            line.shadowCastingMode = ShadowCastingMode.Off;
+            line.receiveShadows = false;
+            line.material = CreateTransparentPointerMaterial(color, pointerQueue);
             line.startColor = color;
             line.endColor = new Color(color.r, color.g, color.b, 0.35f);
 
@@ -223,18 +251,20 @@ namespace Quest2DTo3D
             dot.name = name + "_Dot";
             Destroy(dot.GetComponent<Collider>());
             dot.transform.localScale = Vector3.one * 0.016f;
-            var dotMat = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
-            dotMat.color = Color.white;
-            dot.GetComponent<MeshRenderer>().sharedMaterial = dotMat;
+            var dotMr = dot.GetComponent<MeshRenderer>();
+            dotMr.shadowCastingMode = ShadowCastingMode.Off;
+            dotMr.receiveShadows = false;
+            dotMr.sharedMaterial = CreateTransparentPointerMaterial(Color.white, pointerQueue + 1);
             dot.SetActive(false);
 
             var originDot = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             originDot.name = name + "_HandPinchOrb";
             Destroy(originDot.GetComponent<Collider>());
             originDot.transform.localScale = Vector3.one * 0.018f;
-            var orbMat = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
-            orbMat.color = new Color(0.62f, 0.90f, 1.0f, 0.92f);
-            originDot.GetComponent<MeshRenderer>().sharedMaterial = orbMat;
+            var orbMr = originDot.GetComponent<MeshRenderer>();
+            orbMr.shadowCastingMode = ShadowCastingMode.Off;
+            orbMr.receiveShadows = false;
+            orbMr.sharedMaterial = CreateTransparentPointerMaterial(new Color(0.62f, 0.90f, 1.0f, 0.92f), pointerQueue + 1);
             originDot.SetActive(false);
 
             var hand = new ControllerHand
@@ -925,7 +955,12 @@ namespace Quest2DTo3D
 
                                     SetHoveredButton(hand, buttonActive ? button : null);
                                     if (buttonActive && triggerJustPressed)
+                                    {
+                                        button.GetComponent<SpatialUiInteractable>()?.TriggerPress();
+                                        SpatialUiAudio.PlayClick(hit.point);
+                                        SpatialUiAudio.SendHaptic(hand.Node, 0.24f, 0.032f);
                                         button.onClick?.Invoke();
+                                    }
                                 }
                             }
                             else if (movableHud != null)
@@ -998,7 +1033,9 @@ namespace Quest2DTo3D
             }
 
             if (hasHitPoint)
+            {
                 UpdatePointerDot(hand, lastHitPoint, dir, hitInteractable, minPullback: 0.005f);
+            }
 
             if (!hitBrowserScreen && hand.IsBrowserPointerDown)
             {
@@ -1016,10 +1053,24 @@ namespace Quest2DTo3D
             if (hand.ActiveSlider != null && triggerDown)
             {
                 NotifyHudPointerActive();
+                float prevNorm = hand.ActiveSlider.normalizedValue;
                 UpdateSliderFromRay(hand.ActiveSlider, handRay);
+                float nextNorm = hand.ActiveSlider.normalizedValue;
+                if (hand.LastSliderTickNorm < 0f || Mathf.Abs(nextNorm - hand.LastSliderTickNorm) >= 0.05f)
+                {
+                    hand.LastSliderTickNorm = nextNorm;
+                    if (Mathf.Abs(nextNorm - prevNorm) > 0.001f)
+                    {
+                        SpatialUiAudio.PlaySliderTick(hand.ActiveSlider.transform.position);
+                        SpatialUiAudio.SendHaptic(hand.Node, 0.06f, 0.012f);
+                    }
+                }
             }
             if (triggerJustReleased)
+            {
                 hand.ActiveSlider = null;
+                hand.LastSliderTickNorm = -1f;
+            }
 
             hand.Line.SetPosition(0, origin);
             hand.Line.SetPosition(1, endPoint);
@@ -1080,12 +1131,23 @@ namespace Quest2DTo3D
                 bool otherHandHovering = (_leftHand != null && _leftHand != hand && _leftHand.HoveredButton == hand.HoveredButton) ||
                                          (_rightHand != null && _rightHand != hand && _rightHand.HoveredButton == hand.HoveredButton);
                 if (!otherHandHovering)
-                    hand.HoveredButton.transform.localScale = Vector3.one;
+                {
+                    var oldSpatial = hand.HoveredButton.GetComponent<SpatialUiInteractable>();
+                    if (oldSpatial != null) oldSpatial.SetHovered(false);
+                    else hand.HoveredButton.transform.localScale = Vector3.one;
+                }
             }
 
             hand.HoveredButton = newHovered;
             if (newHovered != null)
-                newHovered.transform.localScale = Vector3.one * 1.045f;
+            {
+                var newSpatial = newHovered.GetComponent<SpatialUiInteractable>();
+                if (newSpatial != null) newSpatial.SetHovered(true);
+                else newHovered.transform.localScale = Vector3.one * 1.045f;
+
+                SpatialUiAudio.PlayHover(newHovered.transform.position);
+                SpatialUiAudio.SendHaptic(hand.Node, 0.08f, 0.018f);
+            }
         }
 
         private void SetHoveredHudHandle(ControllerHand hand, HudDragHandle newHovered)
@@ -1346,12 +1408,36 @@ namespace Quest2DTo3D
 
                 var slider = hit.collider.GetComponentInParent<Slider>();
                 var button = hit.collider.GetComponentInParent<Button>();
+
+                Button nextEditorHover = (button != null && button.interactable) ? button : null;
+                if (_editorHoveredButton != nextEditorHover)
+                {
+                    if (_editorHoveredButton != null)
+                    {
+                        var oldSpatial = _editorHoveredButton.GetComponent<SpatialUiInteractable>();
+                        if (oldSpatial != null) oldSpatial.SetHovered(false);
+                        else _editorHoveredButton.transform.localScale = Vector3.one;
+                    }
+                    _editorHoveredButton = nextEditorHover;
+                    if (_editorHoveredButton != null)
+                    {
+                        var newSpatial = _editorHoveredButton.GetComponent<SpatialUiInteractable>();
+                        if (newSpatial != null) newSpatial.SetHovered(true);
+                        else _editorHoveredButton.transform.localScale = Vector3.one * 1.045f;
+                        SpatialUiAudio.PlayHover(_editorHoveredButton.transform.position);
+                    }
+                }
+
                 if (slider != null || button != null)
                 {
                     if (slider != null && slider.interactable && leftPressed)
                         _editorActiveSlider = slider;
                     if (button != null && button.interactable && leftPressed)
+                    {
+                        button.GetComponent<SpatialUiInteractable>()?.TriggerPress();
+                        SpatialUiAudio.PlayClick(hit.point);
                         button.onClick?.Invoke();
+                    }
                 }
                 else if (movableHud != null && leftPressed)
                 {
@@ -1386,6 +1472,13 @@ namespace Quest2DTo3D
             }
             else
             {
+                if (_editorHoveredButton != null)
+                {
+                    var oldSpatial = _editorHoveredButton.GetComponent<SpatialUiInteractable>();
+                    if (oldSpatial != null) oldSpatial.SetHovered(false);
+                    else _editorHoveredButton.transform.localScale = Vector3.one;
+                    _editorHoveredButton = null;
+                }
                 if (_editorHoveredHudHandle != null)
                 {
                     _editorHoveredHudHandle.SetHovered(false);

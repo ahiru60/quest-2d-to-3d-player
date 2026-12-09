@@ -42,9 +42,9 @@ namespace Quest2DTo3D.Editor
 
         public static void ApplyAppIcons(bool silent = false)
         {
-            ConfigureIconImporter(MainIconPath);
-            ConfigureIconImporter(AdaptiveIconPath);
-            ConfigureIconImporter(BackgroundIconPath);
+            ConfigureIconImporter(MainIconPath, alphaIsTransparency: false);
+            ConfigureIconImporter(AdaptiveIconPath, alphaIsTransparency: true);
+            ConfigureIconImporter(BackgroundIconPath, alphaIsTransparency: false);
 
             Texture2D mainIcon = AssetDatabase.LoadAssetAtPath<Texture2D>(MainIconPath);
             Texture2D adaptiveIcon = AssetDatabase.LoadAssetAtPath<Texture2D>(AdaptiveIconPath);
@@ -92,7 +92,7 @@ namespace Quest2DTo3D.Editor
             Debug.Log("[Stage3DAppIconSetup] Applied Stage3D app icons to Default Icon and Android (Adaptive, Round, Legacy) Player Settings.");
         }
 
-        private static void ConfigureIconImporter(string assetPath)
+        private static void ConfigureIconImporter(string assetPath, bool alphaIsTransparency = false)
         {
             if (AssetImporter.GetAtPath(assetPath) is not TextureImporter importer)
                 return;
@@ -107,6 +107,11 @@ namespace Quest2DTo3D.Editor
             if (!importer.sRGBTexture)
             {
                 importer.sRGBTexture = true;
+                changed = true;
+            }
+            if (importer.alphaIsTransparency != alphaIsTransparency)
+            {
+                importer.alphaIsTransparency = alphaIsTransparency;
                 changed = true;
             }
             if (importer.mipmapEnabled)

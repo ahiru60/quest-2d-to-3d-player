@@ -560,9 +560,10 @@ namespace Quest2DTo3D
             _isCornerResizing = false;
             _grabStartedWhileSnapped = false;
 
-            // Place flat screen flush against the theater wall facing toward the user (+wallNormal)
+            // Place flat screen flush against the theater wall matching its exact pitch/yaw/roll angle
+            Vector3 wallUp = wall.WallUp.sqrMagnitude > 0.001f ? wall.WallUp.normalized : Vector3.up;
             transform.localScale = Vector3.one;
-            transform.rotation = Quaternion.LookRotation(-_snappedWallNormal, Vector3.up);
+            transform.rotation = Quaternion.LookRotation(-_snappedWallNormal, wallUp);
             transform.position = _snappedWallCenter + _snappedWallNormal * radius;
 
             _currentScale = 1.0f;
@@ -692,14 +693,17 @@ namespace Quest2DTo3D
             if (!TheaterWallTarget.TryFindActiveTheaterWall(out TheaterWallInfo wall))
                 return false;
 
+            Vector3 wallRight = wall.WallRight.sqrMagnitude > 0.001f ? wall.WallRight.normalized : Vector3.right;
+            Vector3 wallUp = wall.WallUp.sqrMagnitude > 0.001f ? wall.WallUp.normalized : Vector3.up;
+
             Vector3 screenCenter = GetScreenCenterWorld();
             Vector3 toScreen = screenCenter - wall.SurfaceCenter;
             float normalDist = Vector3.Dot(toScreen, wall.FacingNormal);
             Vector3 planar = toScreen - wall.FacingNormal * normalDist;
 
             bool withinWallFootprint =
-                Mathf.Abs(planar.x) <= wall.Width * 0.5f + wall.EdgeMargin &&
-                Mathf.Abs(planar.y) <= wall.Height * 0.5f + wall.EdgeMargin;
+                Mathf.Abs(Vector3.Dot(planar, wallRight)) <= wall.Width * 0.5f + wall.EdgeMargin &&
+                Mathf.Abs(Vector3.Dot(planar, wallUp)) <= wall.Height * 0.5f + wall.EdgeMargin;
 
             // Check if user pushed screen close to the theater wall OR aimed directly at the theater wall while pushing toward it
             bool closeToWall = withinWallFootprint && normalDist >= -1.2f && normalDist <= wall.SnapTriggerDistance;
@@ -712,8 +716,8 @@ namespace Quest2DTo3D
                 {
                     Vector3 projectedHit = headTransform.position + _currentAim * planeEnter;
                     Vector3 hitOffset = projectedHit - wall.SurfaceCenter;
-                    if (Mathf.Abs(hitOffset.x) <= wall.Width * 0.5f + wall.EdgeMargin * 0.6f &&
-                        Mathf.Abs(hitOffset.y) <= wall.Height * 0.5f + wall.EdgeMargin * 0.6f &&
+                    if (Mathf.Abs(Vector3.Dot(hitOffset, wallRight)) <= wall.Width * 0.5f + wall.EdgeMargin * 0.6f &&
+                        Mathf.Abs(Vector3.Dot(hitOffset, wallUp)) <= wall.Height * 0.5f + wall.EdgeMargin * 0.6f &&
                         _targetDistance >= planeEnter - wall.SnapTriggerDistance * 0.85f)
                     {
                         pushingIntoWall = true;

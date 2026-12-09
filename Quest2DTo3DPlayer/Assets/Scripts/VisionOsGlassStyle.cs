@@ -5,44 +5,75 @@ using UnityEngine;
 
 namespace Quest2DTo3D
 {
+    public enum SpatialIcon
+    {
+        Play,
+        Pause,
+        Stop,
+        Rewind15,
+        Forward15,
+        Home,
+        Library,
+        Depth3D,
+        Settings,
+        Browser,
+        Theater,
+        Back,
+        Forward,
+        Reload,
+        Close,
+        Keyboard,
+        Expand,
+        Sound,
+        ThreeDots,
+        Bookmarks
+    }
+
     /// <summary>
-    /// Shared STAGE3D Spatial Cinema dark glassmorphism palette, material factory,
-    /// procedural radial ring sprite generator, and crisp SDF typography helper
-    /// for Cinema HUD, Browser UI, and Movable HUD panels.
-    /// Tokens derived directly from Stitch project "STAGE3D — Design System".
+    /// Low-tint Apple visionOS Spatial Glass design system for STAGE3D VR Cinema.
+    /// Features airy translucent neutral-smoked glass, view-reactive dynamic refractive rims,
+    /// 20 procedural anti-aliased SDF vector icons (zero font glyph dependency), soft depth shadows,
+    /// radial progress rings, and razor-sharp VR SDF typography.
     /// </summary>
     public static class VisionOsGlassStyle
     {
         public const string ShaderName = "Quest2DTo3D/VisionOsGlassUI";
 
-        // ==================== STAGE3D Design System Tokens ====================
-        // Surfaces (deep midnight slate — avoids #000000 halation in VR)
-        public static readonly Color SurfaceBg                  = Hex(0x0D1320, 0.94f); // #0D1320
-        public static readonly Color SurfaceContainerLowestBg   = Hex(0x080E1B, 0.88f); // #080E1B (Left rail, badges)
-        public static readonly Color SurfaceContainerLowBg      = Hex(0x161B29, 0.92f); // #161B29 (Main spatial window)
-        public static readonly Color SurfaceContainerBg         = Hex(0x1A1F2D, 0.90f); // #1A1F2D (Cards, dock, status pill)
-        public static readonly Color SurfaceContainerHighBg     = Hex(0x242A38, 0.94f); // #242A38 (Secondary buttons, play ring)
-        public static readonly Color SurfaceContainerHighestBg  = Hex(0x2F3543, 0.96f); // #2F3543 (Toggle off track, hover)
-        public static readonly Color SurfaceBrightBg            = Hex(0x333948, 0.96f); // #333948
+        // ==================== Apple visionOS Ultra-Light Translucent Glass Palette ====================
+        // Clear, neutral frosted silver-mist glass (original airy clarity, no darkening)
+        public static readonly Color SurfaceBg                  = Hex(0x2E3440, 0.30f); // Airy clear frosted glass
+        public static readonly Color SurfaceContainerLowestBg   = Hex(0x262C37, 0.34f); // Floating nav pill / input well
+        public static readonly Color SurfaceContainerLowBg      = Hex(0x303744, 0.28f); // Floating window / modal
+        public static readonly Color SurfaceContainerBg         = Hex(0x38404F, 0.32f); // Floating cards & playback capsule
+        public static readonly Color SurfaceContainerHighBg     = Hex(0x495366, 0.38f); // Elevated pills & buttons
+        public static readonly Color SurfaceContainerHighestBg  = Hex(0x5B677C, 0.46f); // Hover / hero ring glass
+        public static readonly Color SurfaceBrightBg            = Hex(0x6E7B92, 0.52f); // Focused highlight glass
 
-        // Brand Accents: Luminous Cyan & Champagne Gold
-        public static readonly Color PrimaryCyan                = Hex(0x8AEBFF, 1.00f); // #8AEBFF (Active text/icons/thumb)
-        public static readonly Color PrimaryContainerCyan       = Hex(0x22D3EE, 0.98f); // #22D3EE (Primary CTA, progress arc)
-        public static readonly Color OnPrimaryContainer         = Hex(0x00363E, 1.00f); // #00363E (Dark text on cyan CTA)
-        public static readonly Color PrimaryTintBg              = Hex(0x123242, 0.88f); // ~primary-container/18 over slate
-        public static readonly Color SecondaryGold              = Hex(0xDFC390, 0.98f); // #DFC390 (Champagne gold rings/badges)
-        public static readonly Color SecondaryContainerGold     = Hex(0x57441C, 0.90f); // #57441C
-        public static readonly Color TertiaryAmber              = Hex(0xFFB13B, 0.95f); // #FFB13B
-        public static readonly Color ErrorRed                   = Hex(0xFFB4AB, 1.00f); // #FFB4AB
-        public static readonly Color ErrorContainerRed          = Hex(0x93000A, 0.92f); // #93000A
+        // visionOS Dynamic Refractive Edge Rims
+        public static readonly Color GlassRimIce                = new Color(0.96f, 0.98f, 1.00f, 1.00f); // Pure visionOS crystal-white rim
+        public static readonly Color GlassRimSoft               = new Color(0.88f, 0.92f, 0.98f, 1.00f); // Subtle clear glass rim
+        public static readonly Color GlassRimCyan               = new Color(0.62f, 0.94f, 1.00f, 1.00f); // Calm spatial 3D rim
+        public static readonly Color GlassRimGold               = new Color(0.96f, 0.88f, 0.72f, 1.00f); // Champagne cinema rim
+        public static readonly Color SoftShadowTint             = new Color(0.01f, 0.02f, 0.04f, 0.16f); // Feather-light stereo shadow
+
+        // Calm Spatial Accents: Crisp Ice-Cyan & Champagne Gold
+        public static readonly Color PrimaryCyan                = Hex(0xAEF0FF, 1.00f); // Crisp luminous ice-cyan
+        public static readonly Color PrimaryContainerCyan       = Hex(0x38BDF8, 0.72f); // Active pill / primary CTA
+        public static readonly Color OnPrimaryContainer         = Hex(0x041E2B, 1.00f); // High-contrast dark ink on cyan
+        public static readonly Color PrimaryTintBg              = Hex(0x23526E, 0.44f); // Light frosted cyan glass
+        public static readonly Color SecondaryGold              = Hex(0xF5E3B8, 0.98f); // Champagne gold cinema accent
+        public static readonly Color SecondaryContainerGold     = Hex(0x6B562B, 0.44f); // Light smoked gold glass
+        public static readonly Color TertiaryAmber              = Hex(0xFBBF24, 0.88f); // Sunset / warm highlight
+        public static readonly Color ErrorRed                   = Hex(0xFFB4B4, 1.00f); // Soft coral red text
+        public static readonly Color ErrorContainerRed          = Hex(0x912828, 0.44f); // Light smoked crimson glass
 
         // Typography & Outlines
-        public static readonly Color OnSurfaceText              = Hex(0xDDE2F5, 1.00f); // #DDE2F5
-        public static readonly Color OnSurfaceVariantText       = Hex(0xBBC9CD, 0.96f); // #BBC9CD
-        public static readonly Color OutlineColor               = Hex(0x859397, 0.80f); // #859397
-        public static readonly Color OutlineVariantColor        = Hex(0x3C494C, 0.92f); // #3C494C
+        public static readonly Color OnSurfaceText              = Hex(0xFFFFFF, 1.00f); // Pure crisp visionOS white text
+        public static readonly Color OnSurfaceVariantText       = Hex(0xDCE5F2, 0.96f); // Bright silver secondary text
+        public static readonly Color OutlineColor               = Hex(0xB4C2D6, 0.68f); // Subtle glass divider
+        public static readonly Color OutlineVariantColor        = Hex(0x8A99B0, 0.70f); // Subtle border
 
-        // ==================== Legacy / Shared Aliases (keeps BrowserHud & MovableHud synced) ====================
+        // ==================== Shared Aliases (BrowserHud, MovableHud, CinemaHud) ====================
         public static readonly Color PanelGlassBg        = SurfaceContainerLowBg;
         public static readonly Color StatusCapsuleBg     = SurfaceContainerLowestBg;
         public static readonly Color PillNeutralBg       = SurfaceContainerHighBg;
@@ -51,17 +82,17 @@ namespace Quest2DTo3D
         public static readonly Color PillInactiveDarkBg  = SurfaceContainerBg;
         public static readonly Color PillDangerBg        = ErrorContainerRed;
         public static readonly Color PillAmberBg         = SecondaryContainerGold;
-        public static readonly Color PillDawnRoseBg      = new Color(0.520f, 0.255f, 0.310f, 0.92f);
-        public static readonly Color PillNightIndigoBg   = new Color(0.115f, 0.195f, 0.440f, 0.92f);
-        public static readonly Color PillLateNightBg     = new Color(0.165f, 0.115f, 0.340f, 0.92f);
+        public static readonly Color PillDawnRoseBg      = new Color(0.520f, 0.275f, 0.340f, 0.66f);
+        public static readonly Color PillNightIndigoBg   = new Color(0.140f, 0.220f, 0.460f, 0.66f);
+        public static readonly Color PillLateNightBg     = new Color(0.190f, 0.140f, 0.360f, 0.66f);
         public static readonly Color AddressBarBg        = SurfaceContainerLowestBg;
         public static readonly Color SliderTrackBg       = SurfaceContainerHighBg;
         public static readonly Color SliderFillBg        = PrimaryContainerCyan;
-        public static readonly Color SliderKnobBg        = PrimaryCyan;
-        public static readonly Color GrabBarIdleBg       = Hex(0x22D3EE, 0.72f); // Stitch Spatial Anchor Bar
-        public static readonly Color GrabBarHoverBg      = PrimaryCyan;
-        public static readonly Color GrabBarActiveBg     = SecondaryGold;
-        public static readonly Color DividerLineColor    = Hex(0x3C494C, 0.55f);
+        public static readonly Color SliderKnobBg        = OnSurfaceText;
+        public static readonly Color GrabBarIdleBg       = new Color(0.92f, 0.95f, 1.00f, 0.48f); // Apple visionOS frosted white pill
+        public static readonly Color GrabBarHoverBg      = new Color(0.98f, 0.99f, 1.00f, 0.88f);
+        public static readonly Color GrabBarActiveBg     = PrimaryCyan;
+        public static readonly Color DividerLineColor    = new Color(0.84f, 0.90f, 0.98f, 0.16f);
         public static readonly Color PrimaryTextColor    = OnSurfaceText;
         public static readonly Color SecondaryTextColor  = OnSurfaceVariantText;
 
@@ -71,54 +102,51 @@ namespace Quest2DTo3D
         private static readonly int RefractParamsId = Shader.PropertyToID("_RefractParams");
         private static readonly int GlassOpticsId = Shader.PropertyToID("_GlassOptics");
 
-        // TMP SDF sharpening shader properties
+        // TMP SDF sharpening + adaptive-contrast shader properties (no drop shadow / no outline)
+        private const string AdaptiveTmpShaderResourcePath = "Shaders/VisionOsAdaptiveTMP_SDF";
+        private const string AdaptiveTmpShaderName = "Quest2DTo3D/VisionOsAdaptiveTMP_SDF";
         private static readonly int FaceDilateId = Shader.PropertyToID("_FaceDilate");
-        private static readonly int OutlineSoftnessId = Shader.PropertyToID("_OutlineSoftness");
-        private static readonly int UnderlayColorId = Shader.PropertyToID("_UnderlayColor");
-        private static readonly int UnderlayOffsetXId = Shader.PropertyToID("_UnderlayOffsetX");
-        private static readonly int UnderlayOffsetYId = Shader.PropertyToID("_UnderlayOffsetY");
-        private static readonly int UnderlayDilateId = Shader.PropertyToID("_UnderlayDilate");
-        private static readonly int UnderlaySoftnessId = Shader.PropertyToID("_UnderlaySoftness");
+        private static readonly int AdaptiveBgThresholdId = Shader.PropertyToID("_AdaptiveBgThreshold");
+        private static readonly int DarkInkColorId = Shader.PropertyToID("_DarkInkColor");
 
-        private readonly struct MaterialCacheKey : IEquatable<MaterialCacheKey>
+        private readonly struct RuntimeMaterialKey : IEquatable<RuntimeMaterialKey>
         {
-            private readonly int _qw, _qh, _qr, _qb, _riKey, _rKey;
+            public readonly int W;
+            public readonly int H;
+            public readonly int R;
+            public readonly int B;
+            public readonly int Ri;
+            public readonly int ColorKey;
 
-            public MaterialCacheKey(int qw, int qh, int qr, int qb, int riKey, int rKey)
+            public RuntimeMaterialKey(int w, int h, int r, int b, int ri, int colorKey)
             {
-                _qw = qw;
-                _qh = qh;
-                _qr = qr;
-                _qb = qb;
-                _riKey = riKey;
-                _rKey = rKey;
+                W = w; H = h; R = r; B = b; Ri = ri; ColorKey = colorKey;
             }
 
-            public bool Equals(MaterialCacheKey other) =>
-                _qw == other._qw && _qh == other._qh && _qr == other._qr &&
-                _qb == other._qb && _riKey == other._riKey && _rKey == other._rKey;
+            public bool Equals(RuntimeMaterialKey other) =>
+                W == other.W && H == other.H && R == other.R && B == other.B && Ri == other.Ri && ColorKey == other.ColorKey;
 
-            public override bool Equals(object obj) => obj is MaterialCacheKey other && Equals(other);
+            public override bool Equals(object obj) => obj is RuntimeMaterialKey other && Equals(other);
 
             public override int GetHashCode()
             {
                 unchecked
                 {
-                    int hash = _qw;
-                    hash = (hash * 397) ^ _qh;
-                    hash = (hash * 397) ^ _qr;
-                    hash = (hash * 397) ^ _qb;
-                    hash = (hash * 397) ^ _riKey;
-                    hash = (hash * 397) ^ _rKey;
+                    int hash = W;
+                    hash = (hash * 397) ^ H;
+                    hash = (hash * 397) ^ R;
+                    hash = (hash * 397) ^ B;
+                    hash = (hash * 397) ^ Ri;
+                    hash = (hash * 397) ^ ColorKey;
                     return hash;
                 }
             }
         }
 
-        private static readonly Dictionary<MaterialCacheKey, Material> RuntimeMaterialCache = new Dictionary<MaterialCacheKey, Material>();
+        private static readonly Dictionary<RuntimeMaterialKey, Material> RuntimeMaterialCache = new Dictionary<RuntimeMaterialKey, Material>();
         private static readonly Dictionary<string, Sprite> RuntimeRingSpriteCache = new Dictionary<string, Sprite>();
-        private static Sprite _playIconSprite;
-        private static Sprite _pauseIconSprite;
+        private static readonly Dictionary<SpatialIcon, Sprite> RuntimeIconCache = new Dictionary<SpatialIcon, Sprite>();
+        private static Sprite _softShadowSprite;
         private static Material _crispTmpFontMaterial;
 
         public static Color Hex(uint rgb, float alpha = 1f)
@@ -134,19 +162,19 @@ namespace Quest2DTo3D
             float width,
             float height,
             float cornerRadius,
-            float borderPx = 1.35f,
-            float rimIntensity = 0.58f,
-            float sheenIntensity = 0.10f,
-            float frostAmount = 0.008f,
-            float innerGlow = 0.08f,
-            float refractThickness = 0.22f,
+            float borderPx = 1.25f,
+            float rimIntensity = 0.68f,
+            float sheenIntensity = 0.14f,
+            float frostAmount = 0.010f,
+            float innerGlow = 0.10f,
+            float refractThickness = 0.18f,
             float bevelSlope = 1.55f,
-            float blurRadius = 0.0048f,
-            float dispersion = 0.22f,
-            float ior = 1.50f,
-            float envReflect = 0.16f,
-            float vibrancy = 1.08f,
-            float backdropBlend = 0.88f,
+            float blurRadius = 0.0038f,
+            float dispersion = 0.28f,
+            float ior = 1.48f,
+            float envReflect = 0.28f,
+            float vibrancy = 1.06f,
+            float backdropBlend = 0.72f,
             Color? rimColor = null)
         {
             if (shader == null)
@@ -168,25 +196,25 @@ namespace Quest2DTo3D
             float width,
             float height,
             float cornerRadius,
-            float borderPx = 1.35f,
-            float rimIntensity = 0.58f,
-            float sheenIntensity = 0.10f,
-            float frostAmount = 0.008f,
-            float innerGlow = 0.08f,
-            float refractThickness = 0.22f,
+            float borderPx = 1.25f,
+            float rimIntensity = 0.68f,
+            float sheenIntensity = 0.14f,
+            float frostAmount = 0.010f,
+            float innerGlow = 0.10f,
+            float refractThickness = 0.18f,
             float bevelSlope = 1.55f,
-            float blurRadius = 0.0048f,
-            float dispersion = 0.22f,
-            float ior = 1.50f,
-            float envReflect = 0.16f,
-            float vibrancy = 1.08f,
-            float backdropBlend = 0.88f,
+            float blurRadius = 0.0038f,
+            float dispersion = 0.28f,
+            float ior = 1.48f,
+            float envReflect = 0.28f,
+            float vibrancy = 1.06f,
+            float backdropBlend = 0.72f,
             Color? rimColor = null)
         {
             if (mat == null)
                 return;
 
-            Color resolvedRim = rimColor ?? new Color(0.55f, 0.72f, 0.78f, 1.0f);
+            Color resolvedRim = rimColor ?? GlassRimIce;
             mat.SetVector(RectParamsId, new Vector4(width, height, cornerRadius, borderPx));
             mat.SetVector(GlassParamsId, new Vector4(rimIntensity, sheenIntensity, frostAmount, innerGlow));
             mat.SetColor(RimColorId, resolvedRim);
@@ -194,60 +222,101 @@ namespace Quest2DTo3D
             mat.SetVector(GlassOpticsId, new Vector4(ior, envReflect, vibrancy, backdropBlend));
         }
 
-        /// <summary>
-        /// Gets or creates a cached runtime STAGE3D dark glass material for dynamic UI,
-        /// supporting custom Stitch rim colors (outline-variant, luminous cyan, champagne gold).
-        /// </summary>
         public static Material GetOrCreateRuntimeMaterial(
             Shader shader,
             float width,
             float height,
             float cornerRadius,
-            float borderPx = 1.35f,
-            float rimIntensity = 0.58f,
-            float sheenIntensity = 0.08f,
-            float frostAmount = 0.006f,
-            float innerGlow = 0.06f,
+            float borderPx = 1.25f,
+            float rimIntensity = 0.68f,
+            float sheenIntensity = 0.14f,
+            float frostAmount = 0.010f,
+            float innerGlow = 0.10f,
             Color? rimColor = null)
         {
             int qw = Mathf.RoundToInt(width);
             int qh = Mathf.RoundToInt(height);
             int qr = Mathf.RoundToInt(cornerRadius * 10f);
             int qb = Mathf.RoundToInt(borderPx * 10f);
-            Color rc = rimColor ?? new Color(0.55f, 0.72f, 0.78f, 1.0f);
+            Color rc = rimColor ?? GlassRimIce;
             int rKey = (Mathf.RoundToInt(rc.r * 31f) << 10) | (Mathf.RoundToInt(rc.g * 31f) << 5) | Mathf.RoundToInt(rc.b * 31f);
             int riKey = Mathf.RoundToInt(rimIntensity * 100f);
-            var key = new MaterialCacheKey(qw, qh, qr, qb, riKey, rKey);
+            var key = new RuntimeMaterialKey(qw, qh, qr, qb, riKey, rKey);
 
             if (RuntimeMaterialCache.TryGetValue(key, out Material cached) && cached != null)
                 return cached;
 
-            bool isLargePanel = width >= 500f && height >= 100f;
+            bool isLargePanel = width >= 360f && height >= 80f;
+            // Tiny/thin widgets (slider tracks, handles, toggle thumbs, small badges) use the 1-tap shader fast-path
+            // because URP's _4xBox _CameraOpaqueTexture is already 4x4 pre-blurred in hardware!
+            bool isTinyWidget = Mathf.Min(width, height) <= 28f;
             Material mat = CreateMaterial(
                 shader, width, height, cornerRadius, borderPx,
                 rimIntensity, sheenIntensity, frostAmount, innerGlow,
-                refractThickness: isLargePanel ? 0.20f : 0.12f,
-                bevelSlope: isLargePanel ? 1.55f : 1.30f,
-                blurRadius: isLargePanel ? 0.0048f : 0.0032f,
-                dispersion: isLargePanel ? 0.16f : 0.12f,
+                refractThickness: isTinyWidget ? 0.08f : (isLargePanel ? 0.17f : 0.13f),
+                bevelSlope: isLargePanel ? 1.50f : 1.35f,
+                blurRadius: isTinyWidget ? 0.0f : (isLargePanel ? 0.0028f : 0.0022f),
+                dispersion: isTinyWidget ? 0.0f : (isLargePanel ? 0.24f : 0.18f),
                 ior: 1.48f,
-                envReflect: isLargePanel ? 0.14f : 0.16f,
+                envReflect: isLargePanel ? 0.24f : 0.20f,
                 vibrancy: 1.06f,
-                backdropBlend: isLargePanel ? 0.86f : 0.76f,
+                backdropBlend: isLargePanel ? 0.72f : 0.66f,
                 rimColor: rc);
 
             if (mat != null)
             {
-                mat.name = $"Stage3DGlass_{key}";
+                mat.name = $"VisionOsDynGlass_{qw}x{qh}";
                 RuntimeMaterialCache[key] = mat;
             }
             return mat;
         }
 
-        /// <summary>
-        /// Generates a crisp anti-aliased ring Sprite for radial progress arcs and dual-tone rings
-        /// (pairs cleanly with Image.Type.Filled + FillMethod.Radial360).
-        /// </summary>
+        public static Sprite GetOrCreateSoftShadowSprite(int sizePx = 128)
+        {
+            if (_softShadowSprite != null)
+                return _softShadowSprite;
+
+            var tex = new Texture2D(sizePx, sizePx, TextureFormat.RGBA32, false)
+            {
+                name = "VisionOsSoftShadow",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            Color32[] pixels = new Color32[sizePx * sizePx];
+            Vector2 halfBox = new Vector2(0.28f, 0.28f);
+            float cornerR = 0.10f;
+            float spread = 0.22f;
+
+            for (int y = 0; y < sizePx; y++)
+            {
+                float py = ((y + 0.5f) / sizePx) - 0.5f;
+                int row = y * sizePx;
+                for (int x = 0; x < sizePx; x++)
+                {
+                    float px = ((x + 0.5f) / sizePx) - 0.5f;
+                    float d = SdRoundedBox(new Vector2(px, py), halfBox, cornerR);
+                    float t = Mathf.Clamp01(1f - Mathf.Max(0f, d) / spread);
+                    float alpha = t * t * (3f - 2f * t);
+                    pixels[row + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply(false, true);
+            float border = sizePx * 0.36f;
+            _softShadowSprite = Sprite.Create(
+                tex,
+                new Rect(0, 0, sizePx, sizePx),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0,
+                SpriteMeshType.FullRect,
+                new Vector4(border, border, border, border));
+            _softShadowSprite.name = "VisionOsSoftShadowSprite";
+            return _softShadowSprite;
+        }
+
         public static Sprite GetOrCreateRingSprite(int sizePx = 128, float innerRadiusNorm = 0.78f, float outerRadiusNorm = 0.96f)
         {
             int ir = Mathf.RoundToInt(innerRadiusNorm * 1000f);
@@ -292,27 +361,23 @@ namespace Quest2DTo3D
             return sprite;
         }
 
-        /// <summary>
-        /// Generates a crisp anti-aliased right-pointing Play triangle Sprite (zero font glyph dependency).
-        /// </summary>
-        public static Sprite GetOrCreatePlayIconSprite(int sizePx = 64)
+        public static Sprite GetOrCreatePlayIconSprite(int sizePx = 64) => GetIconSprite(SpatialIcon.Play, sizePx);
+        public static Sprite GetOrCreatePauseIconSprite(int sizePx = 64) => GetIconSprite(SpatialIcon.Pause, sizePx);
+
+        public static Sprite GetIconSprite(SpatialIcon icon, int sizePx = 64)
         {
-            if (_playIconSprite != null)
-                return _playIconSprite;
+            if (RuntimeIconCache.TryGetValue(icon, out Sprite cached) && cached != null)
+                return cached;
 
             var tex = new Texture2D(sizePx, sizePx, TextureFormat.RGBA32, false)
             {
-                name = "Stage3DPlayIcon",
+                name = $"VisionOsIcon_{icon}",
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp
             };
 
             Color32[] pixels = new Color32[sizePx * sizePx];
-            // Right-pointing equilateral-ish triangle centered slightly right for visual balance
-            Vector2 a = new Vector2(0.28f, 0.18f);
-            Vector2 b = new Vector2(0.82f, 0.50f);
-            Vector2 c = new Vector2(0.28f, 0.82f);
-            float feather = 1.6f / sizePx;
+            float feather = 1.8f / sizePx;
 
             for (int y = 0; y < sizePx; y++)
             {
@@ -321,8 +386,7 @@ namespace Quest2DTo3D
                 for (int x = 0; x < sizePx; x++)
                 {
                     float px = (x + 0.5f) / sizePx;
-                    Vector2 p = new Vector2(px, py);
-                    float d = SdTriangle(p, a, b, c);
+                    float d = EvaluateIconSdf(icon, new Vector2(px, py));
                     float alpha = Mathf.Clamp01((-d + feather * 0.5f) / feather);
                     pixels[row + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
                 }
@@ -330,53 +394,207 @@ namespace Quest2DTo3D
 
             tex.SetPixels32(pixels);
             tex.Apply(false, true);
-            _playIconSprite = Sprite.Create(tex, new Rect(0, 0, sizePx, sizePx), new Vector2(0.5f, 0.5f), 100f);
-            return _playIconSprite;
+            Sprite sprite = Sprite.Create(tex, new Rect(0, 0, sizePx, sizePx), new Vector2(0.5f, 0.5f), 100f);
+            sprite.name = $"VisionOsIconSprite_{icon}";
+            RuntimeIconCache[icon] = sprite;
+            return sprite;
         }
 
-        /// <summary>
-        /// Generates a crisp anti-aliased dual-bar Pause icon Sprite.
-        /// </summary>
-        public static Sprite GetOrCreatePauseIconSprite(int sizePx = 64)
+        private static float EvaluateIconSdf(SpatialIcon icon, Vector2 p)
         {
-            if (_pauseIconSprite != null)
-                return _pauseIconSprite;
-
-            var tex = new Texture2D(sizePx, sizePx, TextureFormat.RGBA32, false)
+            Vector2 c = p - new Vector2(0.5f, 0.5f);
+            switch (icon)
             {
-                name = "Stage3DPauseIcon",
-                filterMode = FilterMode.Bilinear,
-                wrapMode = TextureWrapMode.Clamp
-            };
+                case SpatialIcon.Play:
+                    return SdTriangle(p, new Vector2(0.30f, 0.18f), new Vector2(0.82f, 0.50f), new Vector2(0.30f, 0.82f));
 
-            Color32[] pixels = new Color32[sizePx * sizePx];
-            float feather = 1.6f / sizePx;
-
-            for (int y = 0; y < sizePx; y++)
-            {
-                float py = (y + 0.5f) / sizePx;
-                int row = y * sizePx;
-                for (int x = 0; x < sizePx; x++)
+                case SpatialIcon.Pause:
                 {
-                    float px = (x + 0.5f) / sizePx;
-                    float dLeft = SdBox(new Vector2(px - 0.34f, py - 0.50f), new Vector2(0.095f, 0.28f));
-                    float dRight = SdBox(new Vector2(px - 0.66f, py - 0.50f), new Vector2(0.095f, 0.28f));
-                    float d = Mathf.Min(dLeft, dRight);
-                    float alpha = Mathf.Clamp01((-d + feather * 0.5f) / feather);
-                    pixels[row + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+                    float l = SdRoundedBox(p - new Vector2(0.34f, 0.50f), new Vector2(0.09f, 0.28f), 0.03f);
+                    float r = SdRoundedBox(p - new Vector2(0.66f, 0.50f), new Vector2(0.09f, 0.28f), 0.03f);
+                    return Mathf.Min(l, r);
                 }
-            }
 
-            tex.SetPixels32(pixels);
-            tex.Apply(false, true);
-            _pauseIconSprite = Sprite.Create(tex, new Rect(0, 0, sizePx, sizePx), new Vector2(0.5f, 0.5f), 100f);
-            return _pauseIconSprite;
+                case SpatialIcon.Stop:
+                    return SdRoundedBox(c, new Vector2(0.24f, 0.24f), 0.06f);
+
+                case SpatialIcon.Rewind15:
+                {
+                    float t1 = SdTriangle(p, new Vector2(0.48f, 0.24f), new Vector2(0.18f, 0.50f), new Vector2(0.48f, 0.76f));
+                    float t2 = SdTriangle(p, new Vector2(0.80f, 0.24f), new Vector2(0.50f, 0.50f), new Vector2(0.80f, 0.76f));
+                    return Mathf.Min(t1, t2);
+                }
+
+                case SpatialIcon.Forward15:
+                {
+                    float t1 = SdTriangle(p, new Vector2(0.20f, 0.24f), new Vector2(0.50f, 0.50f), new Vector2(0.20f, 0.76f));
+                    float t2 = SdTriangle(p, new Vector2(0.52f, 0.24f), new Vector2(0.82f, 0.50f), new Vector2(0.52f, 0.76f));
+                    return Mathf.Min(t1, t2);
+                }
+
+                case SpatialIcon.Home:
+                {
+                    float roofL = SdSegment(p, new Vector2(0.16f, 0.48f), new Vector2(0.50f, 0.80f)) - 0.045f;
+                    float roofR = SdSegment(p, new Vector2(0.50f, 0.80f), new Vector2(0.84f, 0.48f)) - 0.045f;
+                    float bodyOuter = SdRoundedBox(p - new Vector2(0.50f, 0.36f), new Vector2(0.24f, 0.19f), 0.04f);
+                    float bodyInner = SdRoundedBox(p - new Vector2(0.50f, 0.34f), new Vector2(0.16f, 0.12f), 0.02f);
+                    float body = Mathf.Max(bodyOuter, -bodyInner);
+                    return Mathf.Min(Mathf.Min(roofL, roofR), body);
+                }
+
+                case SpatialIcon.Library:
+                {
+                    float b1 = SdRoundedBox(p - new Vector2(0.32f, 0.68f), new Vector2(0.12f, 0.12f), 0.035f);
+                    float b2 = SdRoundedBox(p - new Vector2(0.68f, 0.68f), new Vector2(0.12f, 0.12f), 0.035f);
+                    float b3 = SdRoundedBox(p - new Vector2(0.32f, 0.32f), new Vector2(0.12f, 0.12f), 0.035f);
+                    float b4 = SdRoundedBox(p - new Vector2(0.68f, 0.32f), new Vector2(0.12f, 0.12f), 0.035f);
+                    return Mathf.Min(Mathf.Min(b1, b2), Mathf.Min(b3, b4));
+                }
+
+                case SpatialIcon.Depth3D:
+                {
+                    Vector2 top = new Vector2(0.50f, 0.82f);
+                    Vector2 right = new Vector2(0.78f, 0.66f);
+                    Vector2 botRight = new Vector2(0.78f, 0.34f);
+                    Vector2 bot = new Vector2(0.50f, 0.18f);
+                    Vector2 botLeft = new Vector2(0.22f, 0.34f);
+                    Vector2 left = new Vector2(0.22f, 0.66f);
+                    Vector2 mid = new Vector2(0.50f, 0.50f);
+                    float w = 0.036f;
+                    float d = SdSegment(p, top, right) - w;
+                    d = Mathf.Min(d, SdSegment(p, right, botRight) - w);
+                    d = Mathf.Min(d, SdSegment(p, botRight, bot) - w);
+                    d = Mathf.Min(d, SdSegment(p, bot, botLeft) - w);
+                    d = Mathf.Min(d, SdSegment(p, botLeft, left) - w);
+                    d = Mathf.Min(d, SdSegment(p, left, top) - w);
+                    d = Mathf.Min(d, SdSegment(p, left, mid) - w * 0.85f);
+                    d = Mathf.Min(d, SdSegment(p, right, mid) - w * 0.85f);
+                    d = Mathf.Min(d, SdSegment(p, mid, bot) - w * 0.85f);
+                    return d;
+                }
+
+                case SpatialIcon.Settings:
+                {
+                    float t1 = SdSegment(p, new Vector2(0.18f, 0.72f), new Vector2(0.82f, 0.72f)) - 0.032f;
+                    float t2 = SdSegment(p, new Vector2(0.18f, 0.50f), new Vector2(0.82f, 0.50f)) - 0.032f;
+                    float t3 = SdSegment(p, new Vector2(0.18f, 0.28f), new Vector2(0.82f, 0.28f)) - 0.032f;
+                    float k1 = Vector2.Distance(p, new Vector2(0.36f, 0.72f)) - 0.075f;
+                    float k2 = Vector2.Distance(p, new Vector2(0.66f, 0.50f)) - 0.075f;
+                    float k3 = Vector2.Distance(p, new Vector2(0.42f, 0.28f)) - 0.075f;
+                    return Mathf.Min(Mathf.Min(t1, t2), Mathf.Min(t3, Mathf.Min(k1, Mathf.Min(k2, k3))));
+                }
+
+                case SpatialIcon.Browser:
+                {
+                    float ring = Mathf.Abs(c.magnitude - 0.30f) - 0.036f;
+                    float eq = Mathf.Max(Mathf.Abs(c.y) - 0.028f, c.magnitude - 0.30f);
+                    float mer = Mathf.Abs(new Vector2(c.x * 1.9f, c.y).magnitude - 0.30f) - 0.032f;
+                    mer = Mathf.Max(mer, c.magnitude - 0.31f);
+                    return Mathf.Min(ring, Mathf.Min(eq, mer));
+                }
+
+                case SpatialIcon.Theater:
+                {
+                    float outer = SdRoundedBox(p - new Vector2(0.50f, 0.54f), new Vector2(0.34f, 0.21f), 0.055f);
+                    float inner = SdRoundedBox(p - new Vector2(0.50f, 0.54f), new Vector2(0.26f, 0.135f), 0.025f);
+                    float frame = Mathf.Max(outer, -inner);
+                    float stand = SdRoundedBox(p - new Vector2(0.50f, 0.24f), new Vector2(0.16f, 0.032f), 0.015f);
+                    return Mathf.Min(frame, stand);
+                }
+
+                case SpatialIcon.Back:
+                {
+                    float u = SdSegment(p, new Vector2(0.62f, 0.78f), new Vector2(0.34f, 0.50f)) - 0.048f;
+                    float l = SdSegment(p, new Vector2(0.34f, 0.50f), new Vector2(0.62f, 0.22f)) - 0.048f;
+                    return Mathf.Min(u, l);
+                }
+
+                case SpatialIcon.Forward:
+                {
+                    float u = SdSegment(p, new Vector2(0.38f, 0.78f), new Vector2(0.66f, 0.50f)) - 0.048f;
+                    float l = SdSegment(p, new Vector2(0.66f, 0.50f), new Vector2(0.38f, 0.22f)) - 0.048f;
+                    return Mathf.Min(u, l);
+                }
+
+                case SpatialIcon.Reload:
+                {
+                    float ang = Mathf.Atan2(c.y, c.x);
+                    float ring = Mathf.Abs(c.magnitude - 0.27f) - 0.042f;
+                    if (ang > 0.15f && ang < 1.15f)
+                        ring = 0.2f;
+                    float arrow = SdTriangle(p, new Vector2(0.76f, 0.64f), new Vector2(0.58f, 0.80f), new Vector2(0.84f, 0.82f));
+                    return Mathf.Min(ring, arrow);
+                }
+
+                case SpatialIcon.Close:
+                {
+                    float d1 = SdSegment(p, new Vector2(0.26f, 0.26f), new Vector2(0.74f, 0.74f)) - 0.048f;
+                    float d2 = SdSegment(p, new Vector2(0.26f, 0.74f), new Vector2(0.74f, 0.26f)) - 0.048f;
+                    return Mathf.Min(d1, d2);
+                }
+
+                case SpatialIcon.Keyboard:
+                {
+                    float outer = SdRoundedBox(c, new Vector2(0.36f, 0.22f), 0.05f);
+                    float inner = SdRoundedBox(c, new Vector2(0.29f, 0.15f), 0.025f);
+                    float frame = Mathf.Max(outer, -inner);
+                    float keys = SdRoundedBox(p - new Vector2(0.50f, 0.43f), new Vector2(0.18f, 0.032f), 0.014f);
+                    float dot1 = SdRoundedBox(p - new Vector2(0.36f, 0.56f), new Vector2(0.05f, 0.032f), 0.012f);
+                    float dot2 = SdRoundedBox(p - new Vector2(0.50f, 0.56f), new Vector2(0.05f, 0.032f), 0.012f);
+                    float dot3 = SdRoundedBox(p - new Vector2(0.64f, 0.56f), new Vector2(0.05f, 0.032f), 0.012f);
+                    return Mathf.Min(frame, Mathf.Min(keys, Mathf.Min(dot1, Mathf.Min(dot2, dot3))));
+                }
+
+                case SpatialIcon.Expand:
+                {
+                    float b1 = SdSegment(p, new Vector2(0.22f, 0.62f), new Vector2(0.22f, 0.78f)) - 0.042f;
+                    float b2 = SdSegment(p, new Vector2(0.22f, 0.78f), new Vector2(0.38f, 0.78f)) - 0.042f;
+                    float b3 = SdSegment(p, new Vector2(0.78f, 0.38f), new Vector2(0.78f, 0.22f)) - 0.042f;
+                    float b4 = SdSegment(p, new Vector2(0.78f, 0.22f), new Vector2(0.62f, 0.22f)) - 0.042f;
+                    return Mathf.Min(Mathf.Min(b1, b2), Mathf.Min(b3, b4));
+                }
+
+                case SpatialIcon.Sound:
+                {
+                    float body = SdRoundedBox(p - new Vector2(0.28f, 0.50f), new Vector2(0.08f, 0.10f), 0.02f);
+                    float cone = SdTriangle(p, new Vector2(0.28f, 0.50f), new Vector2(0.52f, 0.74f), new Vector2(0.52f, 0.26f));
+                    float wave = Mathf.Abs(Vector2.Distance(p, new Vector2(0.54f, 0.50f)) - 0.16f) - 0.032f;
+                    if (p.x < 0.60f || Mathf.Abs(p.y - 0.50f) > 0.15f) wave = 0.2f;
+                    return Mathf.Min(Mathf.Min(body, cone), wave);
+                }
+
+                case SpatialIcon.ThreeDots:
+                {
+                    float d1 = Vector2.Distance(p, new Vector2(0.24f, 0.50f)) - 0.078f;
+                    float d2 = Vector2.Distance(p, new Vector2(0.50f, 0.50f)) - 0.078f;
+                    float d3 = Vector2.Distance(p, new Vector2(0.76f, 0.50f)) - 0.078f;
+                    return Mathf.Min(d1, Mathf.Min(d2, d3));
+                }
+
+                case SpatialIcon.Bookmarks:
+                {
+                    float body = SdRoundedBox(p - new Vector2(0.50f, 0.52f), new Vector2(0.22f, 0.30f), 0.05f);
+                    float notch = SdTriangle(p, new Vector2(0.28f, 0.18f), new Vector2(0.50f, 0.38f), new Vector2(0.72f, 0.18f));
+                    return Mathf.Max(body, -notch);
+                }
+
+                default:
+                    return c.magnitude - 0.25f;
+            }
         }
 
-        private static float SdBox(Vector2 p, Vector2 b)
+        private static float SdRoundedBox(Vector2 p, Vector2 b, float r)
         {
-            Vector2 d = new Vector2(Mathf.Abs(p.x) - b.x, Mathf.Abs(p.y) - b.y);
-            return new Vector2(Mathf.Max(d.x, 0f), Mathf.Max(d.y, 0f)).magnitude + Mathf.Min(Mathf.Max(d.x, d.y), 0f);
+            Vector2 q = new Vector2(Mathf.Abs(p.x) - (b.x - r), Mathf.Abs(p.y) - (b.y - r));
+            return new Vector2(Mathf.Max(q.x, 0f), Mathf.Max(q.y, 0f)).magnitude + Mathf.Min(Mathf.Max(q.x, q.y), 0f) - r;
+        }
+
+        private static float SdSegment(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 pa = p - a;
+            Vector2 ba = b - a;
+            float h = Mathf.Clamp01(Vector2.Dot(pa, ba) / Mathf.Max(1e-5f, Vector2.Dot(ba, ba)));
+            return (pa - ba * h).magnitude;
         }
 
         private static float SdTriangle(Vector2 p, Vector2 p0, Vector2 p1, Vector2 p2)
@@ -396,8 +614,8 @@ namespace Quest2DTo3D
         }
 
         /// <summary>
-        /// Configures TextMeshPro SDF labels for maximum VR sharpness, crisp stroke weight,
-        /// and a subtle dark drop-shadow underlay so text reads cleanly over any background.
+        /// Configures TextMeshPro SDF labels for razor-sharp VR legibility over clear translucent glass:
+        /// no drop-shadow or outline, automatically switching white text to crisp black over high-white-contrast areas.
         /// </summary>
         public static void ApplyCrispTypography(TMP_Text tmp)
         {
@@ -406,29 +624,28 @@ namespace Quest2DTo3D
 
             tmp.extraPadding = true;
             tmp.fontStyle = FontStyles.Normal;
-            tmp.characterSpacing = 0.4f;
+            tmp.characterSpacing = 0.35f;
 
             if (tmp.font != null && tmp.font.material != null)
             {
                 if (_crispTmpFontMaterial == null || _crispTmpFontMaterial.mainTexture != tmp.font.material.mainTexture)
                 {
-                    _crispTmpFontMaterial = new Material(tmp.font.material) { name = "VisionOsCrispSDF_Mat" };
-                    if (_crispTmpFontMaterial.HasProperty(FaceDilateId))
-                        _crispTmpFontMaterial.SetFloat(FaceDilateId, 0.0f);
-                    if (_crispTmpFontMaterial.HasProperty(OutlineSoftnessId))
-                        _crispTmpFontMaterial.SetFloat(OutlineSoftnessId, 0.0f);
+                    _crispTmpFontMaterial = new Material(tmp.font.material) { name = "VisionOsAdaptiveSDF_Mat" };
 
-                    _crispTmpFontMaterial.EnableKeyword("UNDERLAY_ON");
-                    if (_crispTmpFontMaterial.HasProperty(UnderlayColorId))
-                        _crispTmpFontMaterial.SetColor(UnderlayColorId, new Color(0f, 0f, 0f, 0.78f));
-                    if (_crispTmpFontMaterial.HasProperty(UnderlayOffsetXId))
-                        _crispTmpFontMaterial.SetFloat(UnderlayOffsetXId, 0f);
-                    if (_crispTmpFontMaterial.HasProperty(UnderlayOffsetYId))
-                        _crispTmpFontMaterial.SetFloat(UnderlayOffsetYId, -0.32f);
-                    if (_crispTmpFontMaterial.HasProperty(UnderlayDilateId))
-                        _crispTmpFontMaterial.SetFloat(UnderlayDilateId, 0.18f);
-                    if (_crispTmpFontMaterial.HasProperty(UnderlaySoftnessId))
-                        _crispTmpFontMaterial.SetFloat(UnderlaySoftnessId, 0.22f);
+                    Shader adaptiveShader = Resources.Load<Shader>(AdaptiveTmpShaderResourcePath) ?? Shader.Find(AdaptiveTmpShaderName);
+                    if (adaptiveShader != null)
+                        _crispTmpFontMaterial.shader = adaptiveShader;
+
+                    _crispTmpFontMaterial.DisableKeyword("OUTLINE_ON");
+                    _crispTmpFontMaterial.DisableKeyword("UNDERLAY_ON");
+                    _crispTmpFontMaterial.DisableKeyword("UNDERLAY_INNER");
+
+                    if (_crispTmpFontMaterial.HasProperty(FaceDilateId))
+                        _crispTmpFontMaterial.SetFloat(FaceDilateId, 0.01f);
+                    if (_crispTmpFontMaterial.HasProperty(AdaptiveBgThresholdId))
+                        _crispTmpFontMaterial.SetVector(AdaptiveBgThresholdId, new Vector4(0.64f, 0.74f, 0f, 0f));
+                    if (_crispTmpFontMaterial.HasProperty(DarkInkColorId))
+                        _crispTmpFontMaterial.SetColor(DarkInkColorId, new Color(0.03f, 0.035f, 0.05f, 1.0f));
                 }
 
                 tmp.fontSharedMaterial = _crispTmpFontMaterial;

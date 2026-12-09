@@ -28,6 +28,8 @@ namespace Quest2DTo3D
             if (_isHovered == hovered)
                 return;
             _isHovered = hovered;
+            if (hovered)
+                SpatialUiAudio.PlayHover(transform.position);
             ApplyVisualState();
         }
 
@@ -36,6 +38,7 @@ namespace Quest2DTo3D
             if (_isDragging == dragging)
                 return;
             _isDragging = dragging;
+            SpatialUiAudio.PlayClick(transform.position);
             ApplyVisualState();
         }
 
@@ -60,14 +63,17 @@ namespace Quest2DTo3D
     public class MovableHudPanel : MonoBehaviour
     {
         [Header("Movable HUD Settings")]
-        [SerializeField] private float minDistance = 0.50f;
-        [SerializeField] private float maxDistance = 4.20f;
+        [SerializeField] private float minDistance = 0.85f;
+        [SerializeField] private float maxDistance = 3.20f;
         [SerializeField] private float pitchTiltDegrees = 0f;
-        [SerializeField] private float smoothTime = 0.045f;
-        [SerializeField] private float distanceAdjustSpeed = 2.6f;
+        [SerializeField] private float smoothTime = 0.068f;
+        [SerializeField] private float distanceAdjustSpeed = 2.0f;
+        [SerializeField] private float handDepthSensitivity = 2.2f;
+        [SerializeField] private bool enableDistanceAdaptiveScale = true;
+        [SerializeField] private float referenceDistance = 1.42f;
         [SerializeField] private bool createBottomGrabBar = true;
-        [SerializeField] private float grabBarYOffset = -20f;
-        [SerializeField] private Vector2 grabBarSize = new Vector2(144f, 8f);
+        [SerializeField] private float grabBarYOffset = -24f;
+        [SerializeField] private Vector2 grabBarSize = new Vector2(196f, 11f);
 
         public bool IsBeingMoved => _isGrabbed;
         public HudDragHandle GrabHandle => _grabHandle;
@@ -78,9 +84,15 @@ namespace Quest2DTo3D
         private Quaternion _grabAimOffset = Quaternion.identity;
         private Vector3 _currentAim = Vector3.forward;
         private Vector3 _targetAim = Vector3.forward;
-        private float _currentDistance = 1.05f;
-        private float _targetDistance = 1.05f;
+        private float _currentDistance = 1.42f;
+        private float _targetDistance = 1.42f;
         private float _grabLastHandDepth;
+
+        private bool _isGliding;
+        private Vector3 _glideTargetPos;
+        private Quaternion _glideTargetRot = Quaternion.identity;
+        private float _baseScaleMagnitude;
+        private bool _hasCapturedBaseScale;
 
         private void Awake()
         {
@@ -90,6 +102,56 @@ namespace Quest2DTo3D
             _collisionResolver = GetComponent<HudCollisionResolver>();
             if (_collisionResolver == null)
                 _collisionResolver = gameObject.AddComponent<HudCollisionResolver>();
+        }
+
+        public void SetBaseScale(float uniformScale)
+        {
+            _baseScaleMagnitude = Mathf.Max(0.0001f, uniformScale);
+            _hasCapturedBaseScale = true;
+        }
+
+        public void SmoothGlideTo(Vector3 targetPosition, Quaternion targetRotation)
+        {
+            _glideTargetPos = targetPosition;
+            _glideTargetRot = targetRotation;
+            _isGliding = true;
+        }
+
+        private void Update()
+        {
+            if (!_isGliding || _isGrabbed)
+                return;
+
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+            float t = 1f - Mathf.Exp(-11f * dt);
+            transform.position = Vector3.Lerp(transform.position, _glideTargetPos, t);
+            transform.rotation = Quaternion.Slerp(transform.rotation, _glideTargetRot, t);
+
+            if (Camera.main != null)
+                ApplyDistanceAdaptiveScale(Vector3.Distance(Camera.main.transform.position, transform.position));
+
+            if ((transform.position - _glideTargetPos).sqrMagnitude < 0.00008f &&
+                Quaternion.Angle(transform.rotation, _glideTargetRot) < 0.25f)
+            {
+                transform.position = _glideTargetPos;
+                transform.rotation = _glideTargetRot;
+                _isGliding = false;
+            }
+        }
+
+        private void ApplyDistanceAdaptiveScale(float currentDist)
+        {
+            if (!enableDistanceAdaptiveScale)
+                return;
+            if (!_hasCapturedBaseScale)
+            {
+                _baseScaleMagnitude = Mathf.Max(0.0001f, transform.localScale.x);
+                _hasCapturedBaseScale = true;
+            }
+
+            float ratio = Mathf.Clamp(currentDist / Mathf.Max(0.4f, referenceDistance), 0.72f, 1.85f);
+            float compensated = Mathf.Lerp(1f, ratio, 0.52f);
+            transform.localScale = Vector3.one * (_baseScaleMagnitude * compensated);
         }
 
         public bool ResolveCollisions(Transform headTransform, bool isSceneTransition = false)
@@ -165,8 +227,8 @@ namespace Quest2DTo3D
                 }
 
                 var col = go.AddComponent<BoxCollider>();
-                // Generous touch/ray hitbox so grabbing the visionOS pill bar feels effortless
-                col.size = new Vector3(grabBarSize.x + 60f, grabBarSize.y + 30f, 10f);
+                // Generous touch/ray hitbox so grabbing the visionOS pill bar feels effortless in VR
+                col.size = new Vector3(grabBarSize.x + 100f, grabBarSize.y + 42f, 12f);
                 col.center = Vector3.zero;
             }
 
@@ -195,6 +257,7 @@ namespace Quest2DTo3D
             _targetDistance = _currentDistance;
             _grabAimOffset = Quaternion.FromToRotation(pointerRay.direction.normalized, _currentAim);
             _grabLastHandDepth = Vector3.Dot(pointerRay.origin - headPos, _currentAim);
+            _isGliding = false;
             _isGrabbed = true;
             _grabHandle?.SetDragging(true);
         }
@@ -216,13 +279,13 @@ namespace Quest2DTo3D
                 _targetAim = new Vector3(horiz.x * cosPitch, sinPitch, horiz.z * cosPitch).normalized;
             }
 
-            // Natural hand push/pull depth motion
+            // Natural, comfortably damped hand push/pull depth motion
             float curHandDepth = Vector3.Dot(pointerRay.origin - headTransform.position, _currentAim);
             float handDelta = curHandDepth - _grabLastHandDepth;
             _grabLastHandDepth = curHandDepth;
-            if (Mathf.Abs(handDelta) > 0.0005f)
+            if (Mathf.Abs(handDelta) > 0.0006f)
             {
-                _targetDistance = Mathf.Clamp(_targetDistance + handDelta * 3.8f, minDistance, maxDistance);
+                _targetDistance = Mathf.Clamp(_targetDistance + handDelta * handDepthSensitivity, minDistance, maxDistance);
             }
 
             if (Mathf.Abs(thumbstickOrScroll.y) > 0.10f)
@@ -264,6 +327,8 @@ namespace Quest2DTo3D
                     flatAim = Vector3.forward;
                 transform.rotation = Quaternion.LookRotation(flatAim.normalized, Vector3.up);
             }
+
+            ApplyDistanceAdaptiveScale(_currentDistance);
         }
 
         public void EndGrab()

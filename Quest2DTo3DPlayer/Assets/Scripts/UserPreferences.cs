@@ -103,6 +103,65 @@ namespace Quest2DTo3D
         public static bool TryGetLoungeMusicEnabled(out bool value) => TryGetBool(KeyLoungeMusicEnabled, out value);
         public static void SetLoungeMusicEnabled(bool value) => SetBool(KeyLoungeMusicEnabled, value);
 
+        // ==================== Custom Browser Bookmarks (9 Persistent Slots) ====================
+
+        public const int CustomBookmarkSlotCount = 9;
+        private const string KeyCustomBookmarkLabelPrefix = Prefix + "CustomBmLabel_";
+        private const string KeyCustomBookmarkUrlPrefix = Prefix + "CustomBmUrl_";
+
+        public static bool TryGetCustomBookmark(int slotIndex, out string label, out string url)
+        {
+            label = null;
+            url = null;
+            if (slotIndex < 0 || slotIndex >= CustomBookmarkSlotCount)
+                return false;
+
+            string urlKey = KeyCustomBookmarkUrlPrefix + slotIndex;
+            if (!PlayerPrefs.HasKey(urlKey))
+                return false;
+
+            url = PlayerPrefs.GetString(urlKey, "");
+            if (string.IsNullOrWhiteSpace(url))
+                return false;
+
+            string labelKey = KeyCustomBookmarkLabelPrefix + slotIndex;
+            label = PlayerPrefs.GetString(labelKey, "");
+            return true;
+        }
+
+        public static void SetCustomBookmark(int slotIndex, string label, string url)
+        {
+            if (slotIndex < 0 || slotIndex >= CustomBookmarkSlotCount)
+                return;
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                ClearCustomBookmark(slotIndex);
+                return;
+            }
+
+            PlayerPrefs.SetString(KeyCustomBookmarkLabelPrefix + slotIndex, label ?? "");
+            PlayerPrefs.SetString(KeyCustomBookmarkUrlPrefix + slotIndex, url.Trim());
+            MarkDirty();
+            PlayerPrefs.Save();
+        }
+
+        public static void ClearCustomBookmark(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= CustomBookmarkSlotCount)
+                return;
+
+            string labelKey = KeyCustomBookmarkLabelPrefix + slotIndex;
+            string urlKey = KeyCustomBookmarkUrlPrefix + slotIndex;
+            bool changed = false;
+            if (PlayerPrefs.HasKey(labelKey)) { PlayerPrefs.DeleteKey(labelKey); changed = true; }
+            if (PlayerPrefs.HasKey(urlKey)) { PlayerPrefs.DeleteKey(urlKey); changed = true; }
+            if (changed)
+            {
+                MarkDirty();
+                PlayerPrefs.Save();
+            }
+        }
+
         public static void ClearScreenGeometry()
         {
             bool changed = false;

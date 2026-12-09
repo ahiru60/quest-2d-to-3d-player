@@ -545,7 +545,7 @@ namespace Quest2DTo3D.Editor
             }
 
             Light campfireLight = CreatePointLight("CampfirePointLight", root.transform,
-                firePos + new Vector3(0f, 0.62f, 0f), new Color(1.0f, 0.48f, 0.14f, 1f), 3.6f, 14.5f);
+                firePos + new Vector3(0f, 0.62f, 0f), new Color(1.0f, 0.48f, 0.14f, 1f), 3.6f, 2.48f);
 
             // ================================================================
             // 7. HERO SCULPTED COCONUT PALM GROVE (10 Palms Framing the Cove!)

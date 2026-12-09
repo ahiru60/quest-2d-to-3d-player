@@ -33,11 +33,11 @@ namespace Quest2DTo3D
         [SerializeField, Range(0.5f, 2.5f)] private float nightMultiplier = 1.45f;
         [SerializeField, Range(0.5f, 2.5f)] private float darkTheaterMultiplier = 1.35f;
 
-        [Header("Placement & Front-Only Cutoff")]
-        [SerializeField, Range(0.01f, 0.5f)] private float forwardOffsetMeters = 0.05f;
-        [SerializeField, Range(-1.0f, 1.0f)] private float verticalOffsetMeters = 0.0f;
-        [SerializeField, Range(90f, 172f)] private float outerSpotAngle = 156f;
-        [SerializeField, Range(30f, 140f)] private float innerSpotAngle = 86f;
+        [Header("Placement & Curvature-Matched Cone")]
+        [SerializeField, Range(0.01f, 0.35f)] private float forwardOffsetMeters = 0.05f;
+        [SerializeField, Range(110f, 170f)] private float flatOuterSpotAngle = 156f;
+        [SerializeField, Range(70f, 140f)] private float curvedOuterSpotAngle = 108f;
+        [SerializeField, Range(0.35f, 0.72f)] private float innerToOuterAngleRatio = 0.56f;
 
         [Header("Ocean & Bezel Glow")]
         [SerializeField, Range(0f, 2.5f)] private float waterReflectionStrength = 1.15f;
@@ -72,12 +72,12 @@ namespace Quest2DTo3D
         private Color _smoothedColor = new Color(0.55f, 0.68f, 0.92f, 1f);
         private float _targetBrightness = 0.55f;
         private float _smoothedBrightness = 0.55f;
-        private float _cachedLocalZ = float.NaN;
-        private float _cachedVertOffset = float.NaN;
+        private Vector3 _cachedLocalPos = new Vector3(float.NaN, 0f, 0f);
         private bool _hasSetLightRotation;
         private Color _lastAppliedColor = new Color(-1f, -1f, -1f, -1f);
         private float _lastAppliedBrightness = -1f;
-        private float _lastAppliedScale = -1f;
+        private float _lastAppliedArea = -1f;
+        private float _lastAppliedCurvature = -1f;
         private float _lastAppliedEnvMult = -1f;
         private Vector3 _lastAppliedLightPos = new Vector3(float.NaN, 0f, 0f);
 
@@ -102,6 +102,9 @@ namespace Quest2DTo3D
 
         private void OnEnable()
         {
+            if (_screen == null) _screen = GetComponent<CurvedCinemaScreen>();
+            if (_screen != null)
+                _screen.OnMeshRebuilt += HandleScreenGeometryChanged;
             EnsureLightCreated();
             UpdateLightPlacement();
             ApplyLightStateImmediate();
@@ -109,9 +112,17 @@ namespace Quest2DTo3D
 
         private void OnDisable()
         {
+            if (_screen != null)
+                _screen.OnMeshRebuilt -= HandleScreenGeometryChanged;
             if (_screenLight != null)
                 _screenLight.enabled = false;
             Shader.SetGlobalVector(GlobalScreenLightColorId, Vector4.zero);
+        }
+
+        private void HandleScreenGeometryChanged()
+        {
+            UpdateLightPlacement();
+            ApplyLightStateImmediate();
         }
 
         private void OnDestroy()
@@ -147,11 +158,12 @@ namespace Quest2DTo3D
             if (_screenLight == null)
                 _screenLight = lightGo.AddComponent<Light>();
 
-            // Use a wide forward-facing Spot Light anchored on the screen plane so light ONLY emits
-            // from the front side of the screen with a clean cutoff plane (zero emission behind the screen!).
+            // Wide forward-facing Spot Light anchored dead-center on the screen surface,
+            // dynamically narrowing its cone as the screen curves inward.
             _screenLight.type = LightType.Spot;
-            _screenLight.spotAngle = Mathf.Clamp(outerSpotAngle, 90f, 172f);
-            _screenLight.innerSpotAngle = Mathf.Clamp(innerSpotAngle, 30f, _screenLight.spotAngle - 8f);
+            float initOuter = Mathf.Clamp(flatOuterSpotAngle, 90f, 170f);
+            _screenLight.spotAngle = initOuter;
+            _screenLight.innerSpotAngle = Mathf.Clamp(initOuter * innerToOuterAngleRatio, 28f, initOuter - 14f);
             _screenLight.shadows = LightShadows.None;
             _screenLight.renderMode = LightRenderMode.ForcePixel;
             _screenLight.range = baseRange;
@@ -208,22 +220,28 @@ namespace Quest2DTo3D
             _smoothedColor = Color.Lerp(_smoothedColor, _targetColor, factor);
             _smoothedBrightness = Mathf.Lerp(_smoothedBrightness, _targetBrightness, factor);
 
-            // 3. Apply environment-aware intensity & publish global uniforms only when state meaningfully changed
-            float curScale = _screen != null ? Mathf.Max(0.5f, _screen.CurrentScale) : 1.0f;
+            // 3. Apply environment-aware, size-scaled & curvature-shaped light only when state meaningfully changed
+            float curScale = _screen != null ? Mathf.Max(0.35f, _screen.CurrentScale) : 1.0f;
+            float curArea = _screen != null
+                ? (_screen.BaseWidth * curScale) * (_screen.BaseHeight * curScale)
+                : 11.9f;
+            float curCurvature = _screen != null ? Mathf.Clamp01(_screen.Curvature) : 0f;
             float curEnv = ComputeEnvironmentMultiplier();
             Vector3 curPos = _screen != null ? _screen.GetScreenCenterWorld() : (_screenLight != null ? _screenLight.transform.position : Vector3.zero);
             bool changed = Mathf.Abs(_smoothedBrightness - _lastAppliedBrightness) > 0.0015f ||
                            Mathf.Abs(_smoothedColor.r - _lastAppliedColor.r) > 0.002f ||
                            Mathf.Abs(_smoothedColor.g - _lastAppliedColor.g) > 0.002f ||
                            Mathf.Abs(_smoothedColor.b - _lastAppliedColor.b) > 0.002f ||
-                           Mathf.Abs(curScale - _lastAppliedScale) > 0.002f ||
+                           Mathf.Abs(curArea - _lastAppliedArea) > 0.05f ||
+                           Mathf.Abs(curCurvature - _lastAppliedCurvature) > 0.004f ||
                            Mathf.Abs(curEnv - _lastAppliedEnvMult) > 0.002f ||
                            (curPos - _lastAppliedLightPos).sqrMagnitude > 0.0001f;
             if (changed)
             {
                 _lastAppliedColor = _smoothedColor;
                 _lastAppliedBrightness = _smoothedBrightness;
-                _lastAppliedScale = curScale;
+                _lastAppliedArea = curArea;
+                _lastAppliedCurvature = curCurvature;
                 _lastAppliedEnvMult = curEnv;
                 _lastAppliedLightPos = curPos;
                 ApplyLightStateImmediate();
@@ -239,20 +257,25 @@ namespace Quest2DTo3D
             if (_screen == null)
                 return;
 
-            // Screen mesh sits at local Z = BaseRadius and faces toward -Z (viewer).
-            // Place the wide Spot Light right on the front plane of the screen facing strictly along -Z
-            // so everything in front of the screen receives realistic bounce light while everything
-            // behind the screen plane receives zero emission.
-            float clampedForwardOffset = Mathf.Clamp(forwardOffsetMeters, 0.01f, 0.35f);
-            float localZ = Mathf.Max(0.10f, _screen.BaseRadius - clampedForwardOffset);
-            if (!_hasSetLightRotation || Mathf.Abs(localZ - _cachedLocalZ) > 0.0005f || Mathf.Abs(verticalOffsetMeters - _cachedVertOffset) > 0.0005f)
+            // Anchor strictly at the geometric dead center (u=0.5, v=0.5) of the screen surface,
+            // pointing straight along the screen's forward facing normal (toward the viewer).
+            _screen.EvaluateSurfacePointLocal(0.5f, 0.5f, out Vector3 centerLocal, out _, out Vector3 frontNormalLocal);
+            if (frontNormalLocal.sqrMagnitude < 0.0001f)
+                frontNormalLocal = Vector3.back;
+            frontNormalLocal.Normalize();
+
+            float clampedForwardOffset = Mathf.Clamp(forwardOffsetMeters, 0.01f, 0.25f);
+            Vector3 targetLocalPos = centerLocal + frontNormalLocal * clampedForwardOffset;
+            Quaternion targetLocalRot = Quaternion.LookRotation(frontNormalLocal, Vector3.up);
+
+            if (!_hasSetLightRotation || (targetLocalPos - _cachedLocalPos).sqrMagnitude > 0.000001f)
             {
-                _cachedLocalZ = localZ;
-                _cachedVertOffset = verticalOffsetMeters;
+                _cachedLocalPos = targetLocalPos;
                 _hasSetLightRotation = true;
-                _screenLight.transform.localPosition = new Vector3(0f, verticalOffsetMeters, localZ);
-                _screenLight.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+                _screenLight.transform.localPosition = targetLocalPos;
+                _screenLight.transform.localRotation = targetLocalRot;
             }
+            _screenLight.transform.localScale = Vector3.one;
         }
 
         private void ApplyLightStateImmediate()
@@ -267,18 +290,34 @@ namespace Quest2DTo3D
                 return;
             }
 
-            float scale = _screen != null ? Mathf.Max(0.5f, _screen.CurrentScale) : 1.0f;
+            float scale = _screen != null ? Mathf.Max(0.35f, _screen.CurrentScale) : 1.0f;
+            float physW = _screen != null ? _screen.BaseWidth * scale : 4.6f;
+            float physH = _screen != null ? _screen.BaseHeight * scale : 2.59f;
+            float physArea = Mathf.Max(0.5f, physW * physH);
+            // Reference standard home-cinema screen (~4.6m x 2.59m ≈ 11.9 m²)
+            const float referenceScreenArea = 11.9f;
+            float linearSizeRatio = Mathf.Sqrt(physArea / referenceScreenArea);
+
+            float curvature = _screen != null ? Mathf.Clamp01(_screen.Curvature) : 0f;
             float envMult = ComputeEnvironmentMultiplier();
 
-            // Nonlinear brightness curve keeps dark movie scenes moody while making bright/colorful scenes glow richly
+            // Physically grounded cinema bounce scaling:
+            // - Range scales naturally with screen diagonal (small personal screen ~10m, standard ~22m, giant IMAX wall ~50m)
+            // - Intensity scales sub-linearly with screen area + subtle concave curvature focus, capped to stay photorealistic
             float lumResponse = Mathf.Pow(Mathf.Clamp(_smoothedBrightness, 0.04f, 1.0f), 0.78f);
-            float finalIntensity = baseIntensity * 1.28f * lumResponse * envMult * Mathf.Lerp(0.85f, 1.45f, Mathf.InverseLerp(0.5f, 3.0f, scale));
-            float finalRange = baseRange * Mathf.Lerp(0.75f, 1.85f, Mathf.InverseLerp(0.5f, 3.5f, scale));
+            float sizeIntensityMult = Mathf.Pow(Mathf.Clamp(linearSizeRatio, 0.35f, 3.6f), 0.75f);
+            float curveFocusMult = Mathf.Lerp(1.0f, 1.18f, curvature);
+            float finalIntensity = Mathf.Clamp(baseIntensity * lumResponse * envMult * sizeIntensityMult * curveFocusMult, 0f, 28f);
 
+            float sizeRangeMult = Mathf.Lerp(0.45f, 2.55f, Mathf.InverseLerp(0.35f, 3.20f, linearSizeRatio));
+            float finalRange = Mathf.Clamp(baseRange * sizeRangeMult, 6f, 58f);
+
+            // Match Spot Light cone shape dynamically to screen curvature:
+            // Flat screen radiates a broad diffuse hemisphere (~156°); curved concave screen focuses inward (~108°)
             if (_screenLight.type != LightType.Spot)
                 _screenLight.type = LightType.Spot;
-            float outerAngle = Mathf.Clamp(outerSpotAngle, 90f, 172f);
-            float innerAngle = Mathf.Clamp(innerSpotAngle, 30f, outerAngle - 8f);
+            float outerAngle = Mathf.Clamp(Mathf.Lerp(flatOuterSpotAngle, curvedOuterSpotAngle, curvature), 70f, 170f);
+            float innerAngle = Mathf.Clamp(outerAngle * innerToOuterAngleRatio, 28f, outerAngle - 14f);
             if (Mathf.Abs(_screenLight.spotAngle - outerAngle) > 0.05f)
                 _screenLight.spotAngle = outerAngle;
             if (Mathf.Abs(_screenLight.innerSpotAngle - innerAngle) > 0.05f)

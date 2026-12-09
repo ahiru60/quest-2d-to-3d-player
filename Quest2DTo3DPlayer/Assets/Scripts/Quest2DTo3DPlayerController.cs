@@ -484,6 +484,31 @@ namespace Quest2DTo3D
             return _beachEnvironment != null && _beachEnvironment.IsBeachActive;
         }
 
+        private bool IsBeachOrLoungeEnvironmentActive()
+        {
+            if (_beachEnvironment == null)
+                _beachEnvironment = FindAnyObjectByType<BeachEnvironmentController>();
+            return _beachEnvironment != null && (_beachEnvironment.IsBeachActive || _beachEnvironment.IsLoungeActive);
+        }
+
+        public bool IsWebModelRestrictedToFastAndTurbo =>
+            _isBrowserMode && IsBeachOrLoungeEnvironmentActive();
+
+        private void EnforceWebDepthModelLimitIfNeeded()
+        {
+            if (!IsWebModelRestrictedToFastAndTurbo || _depthEstimator == null)
+                return;
+
+            if (_depthEstimator.ActivePreset == DepthModelPreset.MiDaS224x128_Balanced)
+            {
+                _preferredHighResPreset = DepthModelPreset.MiDaS224x128_Balanced;
+                _browserUsingLowResFallback = true;
+                _temporalFilter?.ResetHistory();
+                _depthEstimator.SwitchModel(DepthModelPreset.MiDaS160x96_Turbo);
+                Debug.Log("[Quest2DTo3D] Beach/Lounge web content: restricted depth model to MiDaS 160x96 Turbo (only Fast & Turbo allowed for web).");
+            }
+        }
+
         private float GetEffectiveVrEyeResolutionScale()
         {
             float raw = IsBeachEnvironmentActive() ? beachEyeResolutionScale : vrEyeResolutionScale;
@@ -502,6 +527,7 @@ namespace Quest2DTo3D
         {
             ApplyFoveatedRenderingLevel();
             UpdateSpaceWarpState(isBeachActive);
+            EnforceWebDepthModelLimitIfNeeded();
         }
 
         private void UpdateSpaceWarpState(bool isBeachActive)
@@ -2094,6 +2120,8 @@ namespace Quest2DTo3D
         {
             if (!_browserUsingLowResFallback)
                 return;
+            if (IsWebModelRestrictedToFastAndTurbo && _preferredHighResPreset == DepthModelPreset.MiDaS224x128_Balanced)
+                return;
             _browserUsingLowResFallback = false;
             if (_depthEstimator != null && _depthEstimator.ActivePreset != _preferredHighResPreset)
             {
@@ -3106,6 +3134,7 @@ namespace Quest2DTo3D
             if (stereoMaterial != null)
                 stereoMaterial.SetTexture(MainTexId, _videoRT);
 
+            EnforceWebDepthModelLimitIfNeeded();
             UpdateDisplayRefreshRateForCurrentState();
 
             CurrentSourceName = "Web: " + (string.IsNullOrWhiteSpace(_browserBackend.PageTitle) ? "Browser" : _browserBackend.PageTitle);
@@ -3177,9 +3206,9 @@ namespace Quest2DTo3D
             if (!_isBrowserMode)
                 return;
 
+            _isBrowserMode = false;
             CancelBrowserFullscreenCaching(restoreVideoIfBursted: true);
             _wasBrowserFullscreen = false;
-            _isBrowserMode = false;
             _browserNeedsDepth = false;
             _browserBackend?.SetPaused(true);
 
@@ -3874,8 +3903,18 @@ namespace Quest2DTo3D
         public void SetModelPreset(int presetIndex)
         {
             DepthModelPreset target = (DepthModelPreset)Mathf.Clamp(presetIndex, 0, 2);
-            _preferredHighResPreset = target;
-            _browserUsingLowResFallback = false;
+            if (IsWebModelRestrictedToFastAndTurbo && target == DepthModelPreset.MiDaS224x128_Balanced)
+            {
+                if (_depthEstimator != null && _depthEstimator.ActivePreset != DepthModelPreset.MiDaS224x128_Balanced)
+                    return;
+                target = DepthModelPreset.MiDaS160x96_Turbo;
+            }
+
+            if (!(IsWebModelRestrictedToFastAndTurbo && _browserUsingLowResFallback && _preferredHighResPreset == DepthModelPreset.MiDaS224x128_Balanced))
+            {
+                _preferredHighResPreset = target;
+                _browserUsingLowResFallback = false;
+            }
             _temporalFilter.ResetHistory();
             _depthEstimator.SwitchModel(target);
 

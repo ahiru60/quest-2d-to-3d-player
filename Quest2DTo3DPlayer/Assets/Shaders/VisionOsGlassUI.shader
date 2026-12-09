@@ -5,10 +5,10 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
         [PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
         _Color ("Tint", Color) = (1, 1, 1, 1)
         _RectParams ("Rect Size (X=W, Y=H, Z=CornerRadius, W=BorderPx)", Vector) = (200, 60, 20, 1.35)
-        _GlassParams ("X=RimIntensity, Y=SheenIntensity, Z=FrostAmount, W=InnerGlow", Vector) = (0.58, 0.10, 0.008, 0.08)
-        _RimColor ("Specular Rim Color", Color) = (0.86, 0.92, 1.0, 1.0)
-        _RefractParams ("X=RefractThickness, Y=BevelSlope, Z=BlurRadius, W=ChromaticDispersion", Vector) = (0.24, 1.65, 0.0052, 0.24)
-        _GlassOptics ("X=IOR, Y=EnvReflect, Z=Vibrancy, W=BackdropRefractBlend", Vector) = (1.50, 0.16, 1.08, 0.88)
+        _GlassParams ("X=RimIntensity, Y=SheenIntensity, Z=FrostAmount, W=InnerGlow", Vector) = (0.68, 0.14, 0.010, 0.10)
+        _RimColor ("Specular Rim Color", Color) = (0.94, 0.97, 1.0, 1.0)
+        _RefractParams ("X=RefractThickness, Y=BevelSlope, Z=BlurRadius, W=ChromaticDispersion", Vector) = (0.18, 1.50, 0.0028, 0.24)
+        _GlassOptics ("X=IOR, Y=EnvReflect, Z=Vibrancy, W=BackdropRefractBlend", Vector) = (1.48, 0.24, 1.06, 0.72)
 
         // Standard Unity UI masking / stencil support
         _StencilComp ("Stencil Comparison", Float) = 8
@@ -49,14 +49,14 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
 
         Pass
         {
-            Name "VisionOsSmokedDarkGlass"
+            Name "VisionOsTranslucentBlurredGlass"
             HLSLPROGRAM
+            #pragma target 3.0
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile_instancing
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             struct Attributes
@@ -73,15 +73,20 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 half4 color : COLOR;
                 float2 uv : TEXCOORD0;
                 float4 screenPos : TEXCOORD1;
-                float3 worldPos : TEXCOORD2;
-                float3 worldNormal : TEXCOORD3;
-                float3 worldRight : TEXCOORD4;
-                float3 worldUp : TEXCOORD5;
+                half4 viewData : TEXCOORD2;        // xy = viewTangent, zw = dynLightDir
+                half4 cinemaAndExtra : TEXCOORD3;  // xy = cinema tangent dir, z = base NdotV, w = invAspect
+                half2 upYAndFaceY : TEXCOORD4;     // x = upWS.y, y = faceN.y (for artifact-free hemisphere env sheen)
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
+
+            // Global uniforms driven at zero extra draw-call cost
+            // (Blue pointer ray & pointer dot are excluded from refraction and caustics)
+            float4 _CinemaScreenLightPos;     // xyz = cinema screen center world pos
+            float4 _CinemaScreenLightColor;   // rgb = live smoothed movie color, a = brightness
+            float  _VisionOsHasOpaqueTex;     // 1 when camera opaque texture is active, 0 fallback
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _Color;
@@ -98,59 +103,69 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 UNITY_SETUP_INSTANCE_ID(IN);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
 
-                OUT.worldPos = TransformObjectToWorld(IN.positionOS.xyz);
-                OUT.positionHCS = TransformWorldToHClip(OUT.worldPos);
+                float3 worldPos = TransformObjectToWorld(IN.positionOS.xyz);
+                OUT.positionHCS = TransformWorldToHClip(worldPos);
                 OUT.screenPos = ComputeScreenPos(OUT.positionHCS);
 
-                OUT.worldRight = normalize(TransformObjectToWorldDir(float3(1.0, 0.0, 0.0)));
-                OUT.worldUp = normalize(TransformObjectToWorldDir(float3(0.0, 1.0, 0.0)));
-                OUT.worldNormal = normalize(TransformObjectToWorldDir(float3(0.0, 0.0, -1.0)));
+                // Compute panel tangent basis, view parallax & cinema light direction per-vertex
+                float3 rightWS = normalize(TransformObjectToWorldDir(float3(1.0, 0.0, 0.0)));
+                float3 upWS = normalize(TransformObjectToWorldDir(float3(0.0, 1.0, 0.0)));
+                float3 faceN = normalize(TransformObjectToWorldDir(float3(0.0, 0.0, -1.0)));
+
+                float3 viewDirWS = normalize(_WorldSpaceCameraPos.xyz - worldPos);
+                float ndvSigned = dot(faceN, viewDirWS);
+                if (ndvSigned < 0.0)
+                {
+                    faceN = -faceN;
+                    ndvSigned = -ndvSigned;
+                }
+
+                half2 viewTangent = half2((half)dot(viewDirWS, rightWS), (half)dot(viewDirWS, upWS));
+                half2 dynLightDir = normalize(viewTangent + half2(-0.18h, 0.34h));
+                OUT.viewData = half4(viewTangent, dynLightDir);
+
+                half2 screenTangent = half2(0.0h, 1.0h);
+                if (_CinemaScreenLightColor.a > 0.01)
+                {
+                    float3 toScreen = normalize(_CinemaScreenLightPos.xyz - worldPos);
+                    half2 rawScreenT = half2((half)dot(toScreen, rightWS), (half)dot(toScreen, upWS));
+                    screenTangent = normalize(rawScreenT + half2(1e-4h, 1e-4h));
+                }
+
+                half invAspect = (half)(_ScreenParams.y / max(_ScreenParams.x, 1.0));
+                OUT.cinemaAndExtra = half4(screenTangent, (half)saturate(ndvSigned), invAspect);
+                OUT.upYAndFaceY = half2((half)upWS.y, (half)faceN.y);
 
                 OUT.uv = IN.uv;
-                OUT.color = IN.color * _Color;
+                OUT.color = (half4)(IN.color * _Color);
                 return OUT;
             }
 
-            inline float SdRoundedBox(float2 p, float2 halfExtents, float radius)
+            // Artifact-free 3-tap equilateral triangle frosted blur on URP's 1/4-res (_4xBox) _CameraOpaqueTexture.
+            // 25% fewer texture fetches than 4-tap Kawase with complete isotropic 2D overlap (zero double-image
+            // ghosting or directional banding) + zero-extra-tap chromatic edge dispersion.
+            inline half3 SampleBlurredRefractedGlass3(float2 uv, float2 blurStep, float2 dispShift, half dispWeight)
             {
-                float2 q = abs(p) - (halfExtents - radius);
-                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-            }
+                float2 uv0 = clamp(uv + float2(0.0, blurStep.y) + dispShift, 0.002, 0.998);
+                float2 uv1 = clamp(uv + float2( blurStep.x * 0.866025, -blurStep.y * 0.5), 0.002, 0.998);
+                float2 uv2 = clamp(uv + float2(-blurStep.x * 0.866025, -blurStep.y * 0.5) - dispShift, 0.002, 0.998);
 
-            inline float2 SdRoundedBoxNormal(float2 p, float2 halfExtents, float radius)
-            {
-                float2 b = halfExtents - radius;
-                float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-                float2 q = abs(p) - b;
+                half3 c0 = (half3)SampleSceneColor(uv0);
+                half3 c1 = (half3)SampleSceneColor(uv1);
+                half3 c2 = (half3)SampleSceneColor(uv2);
 
-                float2 m = max(q, 0.0);
-                float mLen = length(m);
-                if (mLen > 1e-4)
-                    return (m / mLen) * s;
-
-                float edgeBlend = smoothstep(-6.0, 6.0, q.x - q.y);
-                float2 g = float2(s.x * edgeBlend, s.y * (1.0 - edgeBlend));
-                return normalize(g + float2(1e-5, 1e-5));
-            }
-
-            // Ultra-fast 5-tap frosted backdrop blur (pairs cleanly with URP downsampled OpaqueTexture for 72+ FPS!)
-            inline half3 SampleFrostedBackdrop5(float2 uv, float radius, float aspect)
-            {
-                if (radius <= 0.0002)
-                    return (half3)SampleSceneColor(uv);
-
-                float2 r = float2(radius / max(aspect, 0.5), radius) * 0.72;
-                half3 sum = (half3)SampleSceneColor(uv) * 0.36h;
-                sum += (half3)SampleSceneColor(saturate(uv + float2( r.x,  r.y))) * 0.16h;
-                sum += (half3)SampleSceneColor(saturate(uv + float2(-r.x,  r.y))) * 0.16h;
-                sum += (half3)SampleSceneColor(saturate(uv + float2( r.x, -r.y))) * 0.16h;
-                sum += (half3)SampleSceneColor(saturate(uv + float2(-r.x, -r.y))) * 0.16h;
-                return sum;
+                half3 blurred = (c0 + c1 + c2) * 0.333333h;
+                blurred.r = lerp(blurred.r, c0.r, dispWeight);
+                blurred.b = lerp(blurred.b, c2.b, dispWeight);
+                return blurred;
             }
 
             half4 Frag(Varyings IN) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
+
+                if (IN.color.a <= 0.002h)
+                    discard;
 
                 float2 rectSize = max(_RectParams.xy, float2(2.0, 2.0));
                 float2 halfExtents = rectSize * 0.5;
@@ -158,124 +173,140 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 float cornerRadius = clamp(_RectParams.z, 0.0, maxRadius);
                 float borderPx = max(_RectParams.w, 0.5);
 
+                // Single-pass FP32 rounded-box SDF (reuses q, m, mSq cleanly without FP16 overflow/NaNs)
                 float2 localPos = (IN.uv - 0.5) * rectSize;
-                float sdf = SdRoundedBox(localPos, halfExtents, cornerRadius);
+                float2 q = abs(localPos) - (halfExtents - cornerRadius);
+                float2 m = max(q, 0.0);
+                float mSq = dot(m, m);
+                float sdf = sqrt(mSq) + min(max(q.x, q.y), 0.0) - cornerRadius;
 
-                // Razor-sharp fwidth() anti-aliased rounded glass silhouette (zero blurry fringe!)
+                // Razor-sharp fwidth() anti-aliased rounded glass silhouette
                 float aa = max(fwidth(sdf), 0.42);
-                float shapeMask = 1.0 - smoothstep(-aa * 0.75, aa * 0.75, sdf);
-                if (shapeMask <= 0.002)
+                half shapeMask = (half)(1.0 - smoothstep(-aa * 0.75, aa * 0.75, sdf));
+                if (shapeMask <= 0.002h)
                     discard;
 
-                float3 viewDirWS = normalize(_WorldSpaceCameraPos.xyz - IN.worldPos);
-                float3 faceN = normalize(IN.worldNormal);
-                if (dot(faceN, viewDirWS) < 0.0)
-                    faceN = -faceN;
-                float3 rightWS = normalize(IN.worldRight);
-                float3 upWS = normalize(IN.worldUp);
+                // 1. FP32-Safe Curved Bevel Normal (zero NaN/overflow on large rounded pills or panels)
+                float edgeDistF = max(-sdf, 0.0);
+                float bevelWidth = clamp(max(cornerRadius * 0.85, borderPx * 12.0), 6.0, maxRadius * 0.82);
+                half bevelT = (half)(1.0 - saturate(edgeDistF / max(bevelWidth, 1.0)));
+                half rimSteepness = bevelT * bevelT;
 
-                // 1. Refined optical curved edge bevel normal
-                float edgeDist = max(-sdf, 0.0);
-                float bevelWidth = clamp(max(cornerRadius * 0.90, borderPx * 12.0), 6.0, maxRadius * 0.85);
-                float bevelT = 1.0 - saturate(edgeDist / max(bevelWidth, 1.0));
-                float rimSteepness = pow(bevelT, 1.45);
+                float2 signP = float2(localPos.x >= 0.0 ? 1.0 : -1.0, localPos.y >= 0.0 ? 1.0 : -1.0);
+                float2 cornerN = m * rsqrt(max(mSq, 1e-6));
+                float edgeBlend = smoothstep(-6.0, 6.0, q.x - q.y);
+                float2 edgeG = float2(edgeBlend, 1.0 - edgeBlend);
+                float2 edgeN = edgeG * rsqrt(max(dot(edgeG, edgeG), 1e-6));
+                half2 sdfOutward = (half2)((mSq > 1e-5 ? cornerN : edgeN) * signP);
 
-                float2 sdfOutward = SdRoundedBoxNormal(localPos, halfExtents, cornerRadius);
-                float2 domeSlope = (IN.uv - 0.5) * 0.22;
-                float2 lensTilt = sdfOutward * (rimSteepness * _RefractParams.y) + domeSlope;
-                float3 glassNormalWS = normalize(faceN + rightWS * lensTilt.x + upWS * lensTilt.y);
+                // 2. Optimized Curved Glass Refraction + Frosted Blur
+                // (3-tap isotropic triangle on panels/buttons, 1-tap fast path on tiny widgets)
+                float2 screenUV = IN.screenPos.xy / max(IN.screenPos.w, 1e-5);
+                half2 centeredUv = (half2)(IN.uv - 0.5);
+                half2 viewTangent = IN.viewData.xy;
+                half2 dynLightDir = IN.viewData.zw;
+                half invAspect = IN.cinemaAndExtra.w;
 
-                // 2. Optical Glass Backdrop:
-                // On mobile Quest, skip _CameraOpaqueTexture sampling (avoids full-res stereo framebuffer resolve/copy!)
-                // and blend sleek translucent smoked obsidian glass directly via hardware alpha blending!
-                float3 glassBody;
-                float topCatch = smoothstep(0.0, 1.0, IN.uv.y);
-                float3 tintCol = IN.color.rgb * lerp(0.88, 1.10, topCatch);
-                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                half2 refractOffset = (sdfOutward * (rimSteepness * 0.022h + bevelT * 0.004h)
+                                     + centeredUv * 0.005h - viewTangent * 0.004h) * ((half)_RefractParams.x * 4.2h);
+                refractOffset = clamp(refractOffset, half2(-0.030h, -0.030h), half2(0.030h, 0.030h));
+                float2 aspectOffset = float2((float)(refractOffset.x * invAspect), (float)refractOffset.y);
+                float2 refractedUv = clamp(screenUV + aspectOffset, 0.002, 0.998);
+
+                half3 refractedBg;
+                if (_RefractParams.z > 0.0005)
                 {
-                    glassBody = tintCol;
+                    // Tight overlap-guaranteed blur radius on 1/4-res _4xBox prevents any ghosting/doubling
+                    half blurScale = min((half)_RefractParams.z, 0.0030h) * lerp(1.15h, 0.55h, rimSteepness);
+                    float2 blurStep = float2((float)(blurScale * invAspect), (float)blurScale);
+                    float2 dispShift = aspectOffset * (float)((half)_RefractParams.w * 0.42h * rimSteepness);
+                    half dispWeight = saturate(rimSteepness * (half)_RefractParams.w * 1.25h);
+                    refractedBg = SampleBlurredRefractedGlass3(refractedUv, blurStep, dispShift, dispWeight);
                 }
-                #else
+                else
                 {
-                    float2 screenUV = IN.screenPos.xy / max(IN.screenPos.w, 1e-5);
-                    float ior = max(_GlassOptics.x, 1.05);
-                    float3 incidentWS = -viewDirWS;
-                    float3 refractedWS = refract(incidentWS, glassNormalWS, 1.0 / ior);
-
-                    float thickness = _RefractParams.x * lerp(0.50, 1.05, bevelT);
-                    float3 refractedPosWS = IN.worldPos + (refractedWS - incidentWS) * thickness;
-                    float4 refractedHCS = TransformWorldToHClip(refractedPosWS);
-                    float4 refractedSP = ComputeScreenPos(refractedHCS);
-                    float2 refractUV = refractedSP.xy / max(refractedSP.w, 1e-5);
-
-                    float2 uvOffset = clamp(refractUV - screenUV, float2(-0.08, -0.08), float2(0.08, 0.08));
-                    float aspect = max(_ScreenParams.x / max(_ScreenParams.y, 1.0), 0.5);
-                    float blurRadius = _RefractParams.z * lerp(0.22, 1.0, smoothstep(0.0, 0.55, 1.0 - bevelT));
-
-                    float2 uvCenter = saturate(screenUV + uvOffset);
-                    half3 refractedBg = SampleFrostedBackdrop5(uvCenter, blurRadius, aspect);
-
-                    float dispStrength = _RefractParams.w * rimSteepness;
-                    if (dispStrength > 0.015)
-                    {
-                        half rSplit = (half)SampleSceneColor(saturate(screenUV + uvOffset * (1.0 + dispStrength))).r;
-                        half bSplit = (half)SampleSceneColor(saturate(screenUV + uvOffset * (1.0 - dispStrength))).b;
-                        half dispBlend = (half)saturate(rimSteepness * 0.65);
-                        refractedBg.r = lerp(refractedBg.r, rSplit, dispBlend);
-                        refractedBg.b = lerp(refractedBg.b, bSplit, dispBlend);
-                    }
-
-                    float bgLum = dot((float3)refractedBg, float3(0.2126, 0.7152, 0.0722));
-                    float3 vibrantBg = lerp(float3(bgLum, bgLum, bgLum), (float3)refractedBg, _GlassOptics.z);
-                    float smokedAtten = 0.34 / (1.0 + bgLum * 1.35);
-                    vibrantBg *= lerp(smokedAtten, smokedAtten * 1.45, rimSteepness * 0.55);
-
-                    float colorSat = max(IN.color.r, max(IN.color.g, IN.color.b)) - min(IN.color.r, min(IN.color.g, IN.color.b));
-                    float baseTintWeight = lerp(0.68, 0.84, saturate(colorSat * 2.2));
-                    float tintOpacity = saturate(IN.color.a * lerp(0.92, baseTintWeight, _GlassOptics.w));
-                    glassBody = lerp(vibrantBg, tintCol, tintOpacity);
+                    refractedBg = (half3)SampleSceneColor(refractedUv);
                 }
-                #endif
 
-                // Subtle controlled Fresnel reflection (kept dark & clean so UI never washes white!)
-                float ndv = saturate(dot(glassNormalWS, viewDirWS));
-                float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 3.8);
-                float3 reflDir = reflect(-viewDirWS, glassNormalWS);
-                half4 envSample = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, reflDir, 2.6);
-                float3 envRefl = min(DecodeHDREnvironment(envSample, unity_SpecCube0_HDR), float3(0.75, 0.75, 0.75));
-                glassBody += envRefl * (fresnel * 0.32 + rimSteepness * 0.22) * _GlassOptics.y;
+                half bgLum = dot(refractedBg, half3(0.2126h, 0.7152h, 0.0722h));
 
-                // Refined subtle diagonal satin sheen (low-intensity, crisp dark-glass polish)
-                float diagCoord = IN.uv.x * 0.55 + (1.0 - IN.uv.y) * 0.86;
-                float sheenBand = exp(-pow((diagCoord - 0.32) * 5.2, 2.0)) * 0.42;
-                float topEdgeSheen = smoothstep(0.76, 1.0, IN.uv.y) * 0.22;
-                glassBody += _RimColor.rgb * ((sheenBand + topEdgeSheen) * _GlassParams.y);
+                // Detect whether _CameraOpaqueTexture contains live scene data (never render solid grey if empty)
+                half hasOpaque = (half)_VisionOsHasOpaqueTex;
+                half hasValidBackdrop = saturate(hasOpaque + step(0.002h, bgLum))
+                                      * step(0.0005h, bgLum + 0.0001h * hasOpaque);
 
-                // Subtle internal bevel depth + dark inner-edge crisp contrast hairline
-                float innerBevel = (1.0 - smoothstep(0.0, max(borderPx * 5.0, 7.0), edgeDist)) * _GlassParams.w;
-                float topLeftBias = saturate(dot(sdfOutward, normalize(float2(-0.50, 0.86))) * 0.5 + 0.5);
-                glassBody += _RimColor.rgb * (innerBevel * lerp(0.18, 0.72, topLeftBias));
+                // 3. Airy Translucent visionOS Glass Body (original light, clear frosted look)
+                half topCatch = (half)IN.uv.y;
+                half3 tintCol = IN.color.rgb * lerp(0.96h, 1.12h, topCatch);
+                half colorSat = max(IN.color.r, max(IN.color.g, IN.color.b)) - min(IN.color.r, min(IN.color.g, IN.color.b));
 
-                float darkEdgeLine = (1.0 - smoothstep(0.0, borderPx * 1.15, abs(edgeDist - borderPx * 2.1))) * 0.35 * shapeMask;
-                glassBody *= (1.0 - darkEdgeLine);
+                half3 frostedBg = lerp(bgLum.xxx, refractedBg, (half)_GlassOptics.z) * (0.98h / (1.0h + bgLum * 0.10h));
+                frostedBg += half3(0.045h, 0.055h, 0.068h) * (0.55h + topCatch * 0.45h);
 
-                // Razor-sharp 1px anti-aliased outer specular rim
-                float rimMask = (1.0 - smoothstep(0.0, borderPx * 0.78 + aa, abs(sdf + borderPx * 0.40))) * shapeMask;
-                float rimLightDir = lerp(0.30, 0.95, smoothstep(-0.35, 0.85, dot(sdfOutward, normalize(float2(-0.45, 0.90)))));
-                float rimCounter = pow(saturate(dot(sdfOutward, normalize(float2(0.45, -0.90)))), 2.8) * 0.42;
-                float rimStrength = rimMask * _GlassParams.x * saturate(rimLightDir + rimCounter);
+                half tintWeight = saturate(IN.color.a * lerp(0.28h, 0.58h, saturate(colorSat * 2.4h)));
+                half3 glassWithBackdrop = lerp(frostedBg, tintCol, tintWeight);
+                half3 glassFallback = tintCol + half3(0.08h, 0.10h, 0.13h) * (0.40h + topCatch * 0.35h);
+                half3 glassBody = lerp(glassFallback, glassWithBackdrop, hasValidBackdrop);
 
-                float3 finalRgb = lerp(glassBody, _RimColor.rgb * 0.92, saturate(rimStrength * 0.78));
+                // 4. Zero-Fetch Smooth Ambient Hemisphere Reflection (0 cubemap fetches, 0 CanvasRenderer artifacts)
+                half ndv = saturate(IN.cinemaAndExtra.z - rimSteepness * 0.36h);
+                half om = 1.0h - ndv;
+                half fresnel = 0.05h + 0.95h * (om * om * om);
+                half viewTiltMag = saturate((abs(viewTangent.x) + abs(viewTangent.y)) * 1.45h);
 
-                // Keep UI below HDR bloom threshold (~1.05) so Bloom NEVER hazes UI edges or washes out white text!
-                finalRgb = min(finalRgb, float3(0.96, 0.97, 0.99));
+                half reflY = saturate((IN.upYAndFaceY.y + sdfOutward.y * rimSteepness * IN.upYAndFaceY.x) * 0.5h + 0.5h);
+                half3 skyRefl = min((half3)unity_AmbientSky.rgb, half3(0.85h, 0.85h, 0.85h));
+                half3 gndRefl = min((half3)unity_AmbientGround.rgb, half3(0.65h, 0.65h, 0.65h));
+                half3 envRefl = lerp(gndRefl, skyRefl, reflY);
+                glassBody += envRefl * (fresnel * 0.24h + rimSteepness * (0.20h + viewTiltMag * 0.16h)) * (half)_GlassOptics.y;
 
-                if (IN.color.a <= 0.002)
-                    discard;
+                // 5. Dynamic Cinema Screen Ambient Light (uses vertex-computed tangent direction)
+                half cinemaIntensity = saturate((half)_CinemaScreenLightColor.a * 0.45h);
+                half cinemaEdgeBoost = 0.0h;
+                if (cinemaIntensity > 0.005h)
+                {
+                    half screenEdgeAlign = saturate(dot(sdfOutward, IN.cinemaAndExtra.xy) * 0.5h + 0.5h);
+                    cinemaEdgeBoost = screenEdgeAlign * rimSteepness * cinemaIntensity;
+                    half3 cinemaTint = min((half3)_CinemaScreenLightColor.rgb, half3(1.0h, 1.0h, 1.0h));
+                    glassBody += cinemaTint * (0.025h * cinemaIntensity + cinemaEdgeBoost * 0.12h);
+                }
 
-                float groupFade = smoothstep(0.0, 0.25, IN.color.a);
-                float fallbackAlpha = saturate(IN.color.a * shapeMask + rimStrength * 0.55 * groupFade);
-                float finalAlpha = lerp(fallbackAlpha, saturate(IN.color.a + 0.16 * groupFade), saturate(_GlassOptics.w)) * shapeMask;
+                // Head-tracked parallax satin sheen (smoothstep bell curve: 0 exp, 0 pow)
+                half2 shiftedUv = (half2)IN.uv + viewTangent * 0.16h;
+                half diagCoord = shiftedUv.x * 0.52h + (1.0h - shiftedUv.y) * 0.85h;
+                half sheenD = saturate(1.0h - abs(diagCoord - 0.36h) * 2.5h);
+                half sheenBand = sheenD * sheenD * (3.0h - 2.0h * sheenD) * 0.22h;
+                glassBody += (half3)_RimColor.rgb * (sheenBand * (half)_GlassParams.y);
+
+                // 6. Optimized Pure-FP16 Dynamic Refractive Edge Caustics (0 pow, 0 sin, no pointer ray/dot)
+                half edgeAlign = dot(sdfOutward, dynLightDir);
+                half c1 = saturate(edgeAlign * 0.65h + 0.35h);
+                half causticPrimary = c1 * c1;
+                half c2 = saturate(-edgeAlign * 0.72h + 0.28h);
+                half causticCounter = (c2 * c2 * c2) * 0.55h;
+                half dynamicCaustic = saturate(causticPrimary + causticCounter + cinemaEdgeBoost * 0.58h);
+
+                half prismShift = edgeAlign * (half)_RefractParams.w;
+                half3 prismTint = half3(
+                    0.98h + 0.07h * prismShift,
+                    0.99h + 0.02h * (1.0h - abs(prismShift)),
+                    1.00h - 0.08h * prismShift);
+                half3 dynamicEdgeColor = (half3)_RimColor.rgb * lerp(half3(1.0h, 1.0h, 1.0h), prismTint, saturate(rimSteepness * (0.50h + viewTiltMag * 0.40h)));
+
+                half innerBevel = (1.0h - (half)smoothstep(0.0, max(borderPx * 5.6, 8.0), edgeDistF)) * (half)_GlassParams.w;
+                glassBody += dynamicEdgeColor * (innerBevel * (0.26h + dynamicCaustic * 0.80h));
+
+                half rimMask = (1.0h - (half)smoothstep(0.0, borderPx * 0.82 + aa, abs(sdf + borderPx * 0.42))) * shapeMask;
+                half rimStrength = rimMask * (half)_GlassParams.x * lerp(0.28h, 1.10h, dynamicCaustic);
+
+                half3 finalRgb = lerp(glassBody, dynamicEdgeColor * 0.96h, saturate(rimStrength * 0.84h));
+                finalRgb = min(finalRgb, half3(0.96h, 0.97h, 0.99h));
+
+                // Airy glass translucency (original clear alpha profile)
+                half groupFade = saturate(IN.color.a * 4.0h);
+                half fallbackAlpha = saturate(IN.color.a * 0.82h + rimStrength * 0.58h * groupFade + innerBevel * 0.16h * groupFade);
+                half backdropAlpha = saturate(lerp(0.66h, 0.82h, saturate(rimSteepness * 0.75h + colorSat * 0.60h)) * groupFade + rimStrength * 0.32h * groupFade);
+                half finalAlpha = lerp(fallbackAlpha, backdropAlpha, hasValidBackdrop) * shapeMask;
 
                 return half4(finalRgb, finalAlpha);
             }

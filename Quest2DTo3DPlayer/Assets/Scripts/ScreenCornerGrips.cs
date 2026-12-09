@@ -22,10 +22,15 @@ namespace Quest2DTo3D
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static readonly int RimColorId = Shader.PropertyToID("_RimColor");
 
-        private static readonly Color IdleColor = new Color(0.92f, 0.96f, 1.00f, 0.86f);
-        private static readonly Color HoverColor = new Color(0.48f, 0.92f, 1.00f, 1.00f);
-        private static readonly Color ActiveColor = new Color(1.00f, 0.86f, 0.35f, 1.00f);
+        private static readonly Color IdleColor = VisionOsGlassStyle.SurfaceContainerHighBg;
+        private static readonly Color HoverColor = VisionOsGlassStyle.PrimaryTintBg;
+        private static readonly Color ActiveColor = VisionOsGlassStyle.SecondaryContainerGold;
+
+        private static readonly Color IdleRim = VisionOsGlassStyle.GlassRimIce;
+        private static readonly Color HoverRim = VisionOsGlassStyle.GlassRimCyan;
+        private static readonly Color ActiveRim = VisionOsGlassStyle.GlassRimGold;
 
         public void Initialize(CurvedCinemaScreen screen, int cornerIndex, MeshRenderer renderer)
         {
@@ -59,6 +64,8 @@ namespace Quest2DTo3D
             if (_isHovered == hovered)
                 return;
             _isHovered = hovered;
+            if (hovered)
+                SpatialUiAudio.PlayHover(transform.position);
             ApplyVisualState();
         }
 
@@ -67,14 +74,16 @@ namespace Quest2DTo3D
             if (_isDragging == dragging)
                 return;
             _isDragging = dragging;
+            SpatialUiAudio.PlayClick(transform.position);
             ApplyVisualState();
         }
 
         private void ApplyVisualState()
         {
             Color targetCol = _isDragging ? ActiveColor : (_isHovered ? HoverColor : IdleColor);
+            Color targetRim = _isDragging ? ActiveRim : (_isHovered ? HoverRim : IdleRim);
             targetCol.a *= _visibilityAlpha;
-            float scaleMult = _isDragging ? 1.28f : (_isHovered ? 1.16f : 1.0f);
+            float scaleMult = _isDragging ? 1.24f : (_isHovered ? 1.14f : 1.0f);
             transform.localScale = _baseScale * scaleMult;
 
             if (_renderer != null)
@@ -87,6 +96,7 @@ namespace Quest2DTo3D
                     _renderer.GetPropertyBlock(_mpb);
                     _mpb.SetColor(BaseColorId, targetCol);
                     _mpb.SetColor(ColorId, targetCol);
+                    _mpb.SetColor(RimColorId, targetRim);
                     _renderer.SetPropertyBlock(_mpb);
                 }
             }
@@ -112,10 +122,15 @@ namespace Quest2DTo3D
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static readonly int RimColorId = Shader.PropertyToID("_RimColor");
 
-        private static readonly Color IdleColor = new Color(0.92f, 0.96f, 1.00f, 0.72f);
-        private static readonly Color HoverColor = new Color(0.52f, 0.94f, 1.00f, 0.98f);
-        private static readonly Color ActiveColor = new Color(1.00f, 0.86f, 0.35f, 1.00f);
+        private static readonly Color IdleColor = VisionOsGlassStyle.SurfaceContainerHighBg;
+        private static readonly Color HoverColor = VisionOsGlassStyle.PrimaryTintBg;
+        private static readonly Color ActiveColor = VisionOsGlassStyle.SecondaryContainerGold;
+
+        private static readonly Color IdleRim = VisionOsGlassStyle.GlassRimIce;
+        private static readonly Color HoverRim = VisionOsGlassStyle.GlassRimCyan;
+        private static readonly Color ActiveRim = VisionOsGlassStyle.GlassRimGold;
 
         public void Initialize(CurvedCinemaScreen screen, MeshRenderer renderer)
         {
@@ -148,6 +163,8 @@ namespace Quest2DTo3D
             if (_isHovered == hovered)
                 return;
             _isHovered = hovered;
+            if (hovered)
+                SpatialUiAudio.PlayHover(transform.position);
             ApplyVisualState();
         }
 
@@ -156,12 +173,14 @@ namespace Quest2DTo3D
             if (_isDragging == dragging)
                 return;
             _isDragging = dragging;
+            SpatialUiAudio.PlayClick(transform.position);
             ApplyVisualState();
         }
 
         private void ApplyVisualState()
         {
             Color targetCol = _isDragging ? ActiveColor : (_isHovered ? HoverColor : IdleColor);
+            Color targetRim = _isDragging ? ActiveRim : (_isHovered ? HoverRim : IdleRim);
             targetCol.a *= _visibilityAlpha;
             float scaleMult = _isDragging ? 1.12f : (_isHovered ? 1.07f : 1.0f);
             transform.localScale = _baseScale * scaleMult;
@@ -176,6 +195,7 @@ namespace Quest2DTo3D
                     _renderer.GetPropertyBlock(_mpb);
                     _mpb.SetColor(BaseColorId, targetCol);
                     _mpb.SetColor(ColorId, targetCol);
+                    _mpb.SetColor(RimColorId, targetRim);
                     _renderer.SetPropertyBlock(_mpb);
                 }
             }
@@ -211,6 +231,7 @@ namespace Quest2DTo3D
         private Mesh _bracketMesh;
         private Mesh _moveBarMesh;
         private Material _bracketMaterial;
+        private Material _moveBarMaterial;
         private bool _pointerOnScreenThisFrame;
         private float _timeSincePointerLeft = 999f;
         private float _currentVisibilityAlpha = 0f;
@@ -231,6 +252,8 @@ namespace Quest2DTo3D
             UpdateGripTransforms();
             ApplyVisibilityToHandles(_currentVisibilityAlpha);
         }
+
+        public bool IsVisible => _currentVisibilityAlpha > 0.005f;
 
         public void NotifyPointerOnScreen()
         {
@@ -326,6 +349,7 @@ namespace Quest2DTo3D
             if (_bracketMesh != null) Destroy(_bracketMesh);
             if (_moveBarMesh != null) Destroy(_moveBarMesh);
             if (_bracketMaterial != null) Destroy(_bracketMaterial);
+            if (_moveBarMaterial != null) Destroy(_moveBarMaterial);
         }
 
         private void EnsureGripsCreated()
@@ -335,20 +359,80 @@ namespace Quest2DTo3D
             if (_moveBarMesh == null)
                 _moveBarMesh = BuildRoundedPillBarMesh(moveBarWidth, moveBarHeight, 8);
 
-            if (_bracketMaterial == null)
+            if (_bracketMaterial == null || _moveBarMaterial == null)
             {
-                Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
-                if (unlit == null) unlit = Shader.Find("Sprites/Default");
-                _bracketMaterial = new Material(unlit) { name = "ScreenCornerGripMat" };
-                _bracketMaterial.SetColor("_BaseColor", new Color(0.92f, 0.96f, 1.00f, 0.86f));
-                _bracketMaterial.SetFloat("_Cull", 0f); // Double-sided so corner grips are ALWAYS clearly visible!
-                _bracketMaterial.SetFloat("_Surface", 1f);
-                _bracketMaterial.SetFloat("_Blend", 0f);
-                _bracketMaterial.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
-                _bracketMaterial.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
-                _bracketMaterial.SetInt("_ZWrite", 0);
-                _bracketMaterial.renderQueue = (int)RenderQueue.Transparent + 10;
-                _bracketMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                Shader glassShader = Shader.Find(VisionOsGlassStyle.ShaderName);
+                if (glassShader != null)
+                {
+                    if (_bracketMaterial == null)
+                    {
+                        _bracketMaterial = VisionOsGlassStyle.CreateMaterial(
+                            glassShader,
+                            width: 120f,
+                            height: 18f,
+                            cornerRadius: 9f,
+                            borderPx: 1.5f,
+                            rimIntensity: 0.90f,
+                            sheenIntensity: 0.18f,
+                            frostAmount: 0.012f,
+                            innerGlow: 0.14f,
+                            refractThickness: 0.22f,
+                            bevelSlope: 1.60f,
+                            blurRadius: 0.0038f,
+                            dispersion: 0.30f,
+                            ior: 1.48f,
+                            envReflect: 0.30f,
+                            vibrancy: 1.06f,
+                            backdropBlend: 0.72f,
+                            rimColor: VisionOsGlassStyle.GlassRimIce);
+                        _bracketMaterial.name = "VisionOsScreenCornerGlassMat";
+                        _bracketMaterial.renderQueue = (int)RenderQueue.Transparent + 12;
+                    }
+
+                    if (_moveBarMaterial == null)
+                    {
+                        float barAspect = Mathf.Clamp(moveBarWidth / Mathf.Max(0.01f, moveBarHeight), 4f, 32f);
+                        float virtualH = 18f;
+                        float virtualW = virtualH * barAspect;
+                        _moveBarMaterial = VisionOsGlassStyle.CreateMaterial(
+                            glassShader,
+                            width: virtualW,
+                            height: virtualH,
+                            cornerRadius: virtualH * 0.5f,
+                            borderPx: 1.5f,
+                            rimIntensity: 0.90f,
+                            sheenIntensity: 0.18f,
+                            frostAmount: 0.012f,
+                            innerGlow: 0.14f,
+                            refractThickness: 0.22f,
+                            bevelSlope: 1.60f,
+                            blurRadius: 0.0038f,
+                            dispersion: 0.30f,
+                            ior: 1.48f,
+                            envReflect: 0.30f,
+                            vibrancy: 1.06f,
+                            backdropBlend: 0.72f,
+                            rimColor: VisionOsGlassStyle.GlassRimIce);
+                        _moveBarMaterial.name = "VisionOsScreenMoveBarGlassMat";
+                        _moveBarMaterial.renderQueue = (int)RenderQueue.Transparent + 12;
+                    }
+                }
+                else
+                {
+                    Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
+                    if (unlit == null) unlit = Shader.Find("Sprites/Default");
+                    _bracketMaterial = new Material(unlit) { name = "ScreenCornerGripMat" };
+                    _bracketMaterial.SetColor("_BaseColor", new Color(0.92f, 0.96f, 1.00f, 0.86f));
+                    _bracketMaterial.SetFloat("_Cull", 0f);
+                    _bracketMaterial.SetFloat("_Surface", 1f);
+                    _bracketMaterial.SetFloat("_Blend", 0f);
+                    _bracketMaterial.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                    _bracketMaterial.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                    _bracketMaterial.SetInt("_ZWrite", 0);
+                    _bracketMaterial.renderQueue = (int)RenderQueue.Transparent + 10;
+                    _bracketMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                    _moveBarMaterial = new Material(_bracketMaterial) { name = "ScreenMoveBarMat" };
+                }
             }
 
             for (int i = 0; i < 4; i++)
@@ -394,7 +478,7 @@ namespace Quest2DTo3D
 
                 var barMr = barGo.GetComponent<MeshRenderer>();
                 if (barMr == null) barMr = barGo.AddComponent<MeshRenderer>();
-                barMr.sharedMaterial = _bracketMaterial;
+                barMr.sharedMaterial = _moveBarMaterial;
                 barMr.shadowCastingMode = ShadowCastingMode.Off;
                 barMr.receiveShadows = false;
 
@@ -527,6 +611,9 @@ namespace Quest2DTo3D
             var mesh = new Mesh { name = "VisionOsScreenMoveBarMesh" };
             mesh.vertices = verts;
             mesh.uv = uvs;
+            var colors = new Color[verts.Length];
+            for (int i = 0; i < colors.Length; i++) colors[i] = Color.white;
+            mesh.colors = colors;
             mesh.triangles = tris;
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
@@ -589,6 +676,9 @@ namespace Quest2DTo3D
             var mesh = new Mesh { name = "VisionOsCornerBracketMesh" };
             mesh.vertices = verts;
             mesh.uv = uvs;
+            var colors = new Color[verts.Length];
+            for (int i = 0; i < colors.Length; i++) colors[i] = Color.white;
+            mesh.colors = colors;
             mesh.triangles = tris;
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();

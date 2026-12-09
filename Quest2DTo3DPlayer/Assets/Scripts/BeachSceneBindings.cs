@@ -25,5 +25,6 @@ namespace Quest2DTo3D
         public Material sandMaterial;
         public Material mountainMaterial;
         public Material[] foliageMaterials;
+        public Material shipwreckMaterial;
     }
 }
