@@ -34,7 +34,7 @@ namespace Quest2DTo3D
         public static QuestDisplayRefreshRateFeature Instance { get; private set; }
 
         [SerializeField, Range(60f, 90f)]
-        private float preferredRefreshRate = 90f;
+        private float preferredRefreshRate = 72f;
 
         public float ActiveTargetRefreshRate { get; private set; } = 72f;
         public bool IsExtensionAvailable { get; private set; }
@@ -129,14 +129,14 @@ namespace Quest2DTo3D
         }
 
         /// <summary>
-        /// Targets 72 Hz or 90 Hz (never 120 Hz) so Meta Quest keeps an 11.1–13.8 ms GPU frame budget
-        /// instead of an 8.3 ms 120 Hz budget:
-        ///   - Active 3D playback on <= 36 fps video (24/25/30 fps movies & YouTube) -> 72 Hz (13.88 ms budget, 3:1 cadence for 24 fps).
-        ///   - 50/60 fps video, 2D browsing, or idle UI -> 90 Hz (11.11 ms budget).
+        /// Targets a steady 72 Hz (13.88 ms GPU budget) on Meta Quest for Cinema Lounge, Beach, and video playback.
+        /// Running 90 Hz (11.11 ms) alongside 1.37x 4x MSAA + dual OpenXR underlay layers + AI depth causes
+        /// GPU deadline misses that trigger Quest ASW reprojection artifacts on the theater walls/floor.
+        /// 72 Hz gives +25% GPU headroom, exact 3:1 cadence for 24 fps films, and silky-locked 72 FPS!
         /// </summary>
         public void RequestRefreshRateForVideoFps(float videoFps, bool is3DActive = false)
         {
-            float targetHz = (is3DActive && videoFps > 1f && videoFps <= 36f) ? 72f : 90f;
+            const float targetHz = 72f;
 
             if (Mathf.Abs(ActiveTargetRefreshRate - targetHz) > 1f)
                 RequestRefreshRate(targetHz);

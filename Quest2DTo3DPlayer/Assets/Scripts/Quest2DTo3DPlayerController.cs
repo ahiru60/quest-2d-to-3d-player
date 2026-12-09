@@ -88,6 +88,9 @@ namespace Quest2DTo3D
         [Header("Handheld Camera Motion Smoothing")]
         [SerializeField] private bool enableHandheldMotionSmoothing = true;
 
+        [Header("Smooth Video Playback (Frame-Drop Interpolation)")]
+        [SerializeField] private bool enableSmoothMotionPlayback = true;
+
         [Header("VR Display Clarity & Comfort (Meta Quest 72-90 FPS)")]
         [SerializeField, Range(0.85f, 1.6f)] private float vrEyeResolutionScale = 1.37f;
         [SerializeField, Range(0.85f, 1.5f)] private float beachEyeResolutionScale = 1.37f;
@@ -138,6 +141,7 @@ namespace Quest2DTo3D
         public bool AutoDepthStrengthEnabled => enableAutoDepthStrength;
         public bool IsDepthInverted => invertDepth;
         public bool HandheldMotionSmoothingEnabled => enableHandheldMotionSmoothing;
+        public bool SmoothPlaybackEnabled => enableSmoothMotionPlayback && (_frameSmoother == null || _frameSmoother.EnableMotionSmoothing);
         public float CameraMotionLevel => _smoothedCameraMotion;
         public StereoViewMode CurrentViewMode => viewMode;
         public bool IsDevDebugEnabled => enableDevDebug;
@@ -292,6 +296,7 @@ namespace Quest2DTo3D
         private RenderTexture _frozenBrowserRT;
         private Material _demoMaterial;
         private CinemaCompositionLayerController _compositionLayer;
+        private VideoFrameSmoother _frameSmoother;
         private long _lastProcessedFrame = -1;
 
         private enum BrowserFullscreenCacheMode
@@ -399,7 +404,11 @@ namespace Quest2DTo3D
             AudioListener.pause = false;
             AudioListener.volume = 1f;
             Application.quitting += HandleApplicationQuitting;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            Application.targetFrameRate = 72;
+#else
             Application.targetFrameRate = 90;
+#endif
             QualitySettings.vSyncCount = 0;
 #if UNITY_ANDROID && !UNITY_EDITOR
             Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
@@ -464,6 +473,11 @@ namespace Quest2DTo3D
             _compositionLayer = GetComponent<CinemaCompositionLayerController>();
             if (_compositionLayer == null)
                 _compositionLayer = gameObject.AddComponent<CinemaCompositionLayerController>();
+            _frameSmoother = GetComponent<VideoFrameSmoother>();
+            if (_frameSmoother == null)
+                _frameSmoother = gameObject.AddComponent<VideoFrameSmoother>();
+            _frameSmoother.EnableMotionSmoothing = enableSmoothMotionPlayback;
+            _compositionLayer.SetFrameSmoother(_frameSmoother);
             _compositionLayer.Initialize(_curvedScreen, screenRenderer, stereoMaterial);
 
             if (demoSceneShader == null)
@@ -1038,6 +1052,7 @@ namespace Quest2DTo3D
         {
             _mainPrepared = true;
             _lastProcessedFrame = -1;
+            _compositionLayer?.ResetSmoothingHistory();
 
             // Full 1080p video RenderTexture on Quest & PC preserving aspect ratio for crisp OpenXR Composition Layers
             int srcW = Mathf.Max(320, _mainBackend.Width);
@@ -1559,7 +1574,27 @@ namespace Quest2DTo3D
                 ApplyFoveatedRenderingLevel();
 
             if (_isIdleBlackScreen)
+            {
+                if (_frameSmoother != null)
+                    _frameSmoother.IsActiveForPlayback = false;
                 return;
+            }
+
+            // Advance motion-compensated frame smoother phase & VR GPU budget monitor once per VR frame
+            if (_frameSmoother != null)
+            {
+                float targetDisplayHz = QuestDisplayRefreshRateFeature.Instance != null
+                    ? QuestDisplayRefreshRateFeature.Instance.ActiveTargetRefreshRate
+                    : 72f;
+                bool activeVideoPlayback =
+                    (!_isBrowserMode && !_isDemoMode && !_isPreparingVideo && !_isBufferingDepth && _mainBackend != null && _mainBackend.IsPlaying)
+                    || (_isBrowserMode && _browserBackend != null && _browserBackend.IsFullscreenVideo && !_browserBackend.IsVideoPaused);
+                _frameSmoother.EnableMotionSmoothing = enableSmoothMotionPlayback;
+                _frameSmoother.IsActiveForPlayback = activeVideoPlayback;
+                _frameSmoother.AdvanceVrFrame(Time.unscaledDeltaTime, targetDisplayHz);
+                if (_compositionLayer != null && _compositionLayer.IsHardwareLayerActive)
+                    _frameSmoother.ReleaseFallbackResources();
+            }
 
             UpdateMediaSpatialAudio();
 
@@ -1583,7 +1618,11 @@ namespace Quest2DTo3D
                 if (mainUploaded)
                 {
                     _videoFrameCounter++;
-                    _compositionLayer?.MarkContentDirty();
+                    float vidFps = _mainBackend != null && _mainBackend.FrameRate > 1f ? _mainBackend.FrameRate : 30f;
+                    if (!_isPreparingVideo && !_isBufferingDepth && _mainBackend != null && _mainBackend.IsPlaying)
+                        _compositionLayer?.MarkVideoFrameDirty(vidFps, _pendingSceneCutSnap);
+                    else
+                        _compositionLayer?.MarkContentDirty();
                 }
                 if (_prebakeBackend != null && ((_isPreparingVideo && enableLookaheadPrebuffer) || (IsPrebufferActive && !_prebakeReachedEnd)))
                 {
@@ -1593,6 +1632,29 @@ namespace Quest2DTo3D
 
             if (_isPreparingVideo)
                 return;
+
+            // Non-hardware-layer fallback (Unity Editor / Desktop MeshRenderer): smooth video frames directly
+            bool useFallbackSmoother = _frameSmoother != null
+                && _frameSmoother.EnableMotionSmoothing
+                && _frameSmoother.IsActiveForPlayback
+                && (_compositionLayer == null || !_compositionLayer.IsHardwareLayerActive);
+            if (useFallbackSmoother && !_isDemoMode && _mainBackend != null)
+            {
+                Texture rawTex = _mainBackend.DisplayTexture != null ? _mainBackend.DisplayTexture : _videoRT;
+                if (rawTex != null && stereoMaterial != null)
+                {
+                    float vidFps = _mainBackend.FrameRate > 1f ? _mainBackend.FrameRate : 30f;
+                    bool isNewFallbackFrame = mainUploaded;
+#if !UNITY_ANDROID || UNITY_EDITOR
+                    long fallbackFrame = _mainBackend.Frame;
+                    if (fallbackFrame >= 0 && fallbackFrame != _lastProcessedFrame)
+                        isNewFallbackFrame = true;
+#endif
+                    RenderTexture smoothedFallback = _frameSmoother.CaptureAndInterpolateFallback(rawTex, isNewFallbackFrame, vidFps, _pendingSceneCutSnap);
+                    if (smoothedFallback != null)
+                        stereoMaterial.SetTexture(MainTexId, smoothedFallback);
+                }
+            }
 
             if (_isDemoMode)
             {
@@ -1612,7 +1674,7 @@ namespace Quest2DTo3D
 
             if (IsDepthBypassed)
             {
-                if (mainUploaded && stereoMaterial != null && _mainBackend != null && _mainBackend.DisplayTexture != null)
+                if (!useFallbackSmoother && mainUploaded && stereoMaterial != null && _mainBackend != null && _mainBackend.DisplayTexture != null)
                     stereoMaterial.SetTexture(MainTexId, _mainBackend.DisplayTexture);
                 return;
             }
@@ -1624,7 +1686,7 @@ namespace Quest2DTo3D
             else if (_mainBackend != null && (_mainBackend.IsPlaying || _mainBackend.HasPairedDepthThisTick))
             {
                 Texture displayTex = _mainBackend.DisplayTexture != null ? _mainBackend.DisplayTexture : _videoRT;
-                if (mainUploaded && stereoMaterial != null && displayTex != null)
+                if (!useFallbackSmoother && mainUploaded && stereoMaterial != null && displayTex != null)
                     stereoMaterial.SetTexture(MainTexId, displayTex);
 
                 long curFrame = _mainBackend.Frame;
@@ -1651,7 +1713,9 @@ namespace Quest2DTo3D
                     if (mainUploaded)
                     {
                         _lastProcessedFrame = curFrame;
-                        if (_mainBackend.PairedDepthTexture != null && displayTex != null && stereoMaterial != null)
+                        // Under VR GPU pressure, skip redundant RGB-only depth reprojection to keep video smooth
+                        bool allowExtraDepthPass = _frameSmoother == null || !_frameSmoother.IsGpuThrottled;
+                        if (allowExtraDepthPass && _mainBackend.PairedDepthTexture != null && displayTex != null && stereoMaterial != null)
                         {
                             RenderTexture smoothed = _temporalFilter.Process(_mainBackend.PairedDepthTexture, displayTex);
                             stereoMaterial.SetTexture(DepthTexId, smoothed);
@@ -1685,7 +1749,10 @@ namespace Quest2DTo3D
             if (browserUploaded)
             {
                 _browserNeedsDepth = true;
-                _compositionLayer?.MarkContentDirty();
+                if (_browserBackend.IsFullscreenVideo && !_browserBackend.IsVideoPaused)
+                    _compositionLayer?.MarkVideoFrameDirty(_browserVideoFps);
+                else
+                    _compositionLayer?.MarkContentDirty();
                 _videoFrameCounter++;
             }
 
@@ -1707,6 +1774,7 @@ namespace Quest2DTo3D
             {
                 _wasBrowserFullscreen = true;
                 _browserManualStereoOverride = false;
+                _compositionLayer?.ResetSmoothingHistory();
                 if (viewMode == StereoViewMode.VR_Flat_2D)
                 {
                     viewMode = StereoViewMode.VR_Stereo;
@@ -1721,6 +1789,7 @@ namespace Quest2DTo3D
             {
                 _wasBrowserFullscreen = false;
                 _browserManualStereoOverride = false;
+                _compositionLayer?.ResetSmoothingHistory();
                 CancelBrowserFullscreenCaching(restoreVideoIfBursted: true);
                 if (viewMode != StereoViewMode.VR_Flat_2D)
                 {
@@ -3387,12 +3456,24 @@ namespace Quest2DTo3D
             {
                 _userPaused = true;
                 _mainBackend.Pause();
+                _compositionLayer?.ResetSmoothingHistory();
             }
             else
             {
                 _userPaused = false;
+                _compositionLayer?.ResetSmoothingHistory();
                 _mainBackend.Play();
             }
+        }
+
+        public void SetSmoothPlaybackEnabled(bool enabled)
+        {
+            enableSmoothMotionPlayback = enabled;
+            if (_frameSmoother != null)
+                _frameSmoother.EnableMotionSmoothing = enabled;
+            if (!enabled)
+                _compositionLayer?.ResetSmoothingHistory();
+            _compositionLayer?.MarkContentDirty();
         }
 
         public void SeekLocalMediaSeconds(double targetSeconds)
@@ -3407,6 +3488,7 @@ namespace Quest2DTo3D
             _lastProcessedFrame = -1;
             _pendingSceneCutSnap = true;
             _temporalFilter?.ResetHistory();
+            _compositionLayer?.ResetSmoothingHistory();
             _depthEstimator?.ResetPendingInference();
 
             if (IsPrebufferActive && _prebakeBackend != null && _prebakePrepared)

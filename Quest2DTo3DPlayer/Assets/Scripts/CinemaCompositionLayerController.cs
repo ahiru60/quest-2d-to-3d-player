@@ -60,7 +60,15 @@ namespace Quest2DTo3D
 
         private RenderTexture _leftEyeRT;
         private RenderTexture _rightEyeRT;
+        private RenderTexture _prevLeftEyeRT;
+        private RenderTexture _currLeftEyeRT;
+        private RenderTexture _prevRightEyeRT;
+        private RenderTexture _currRightEyeRT;
+        private VideoFrameSmoother _frameSmoother;
         private bool _contentDirty = true;
+        private bool _newVideoFramePending;
+        private float _pendingVideoFps = 30f;
+        private bool _pendingSceneCut;
         private bool _geometryDirty = true;
         private bool _lastLayerWasFlat = true;
         private float _activationRetryTimer;
@@ -101,13 +109,40 @@ namespace Quest2DTo3D
             _contentDirty = true;
         }
 
+        public void SetFrameSmoother(VideoFrameSmoother smoother)
+        {
+            _frameSmoother = smoother;
+        }
+
         /// <summary>
         /// Marks the offscreen L/R stereo layer textures dirty so they are re-synthesized on the next LateUpdate.
-        /// Call whenever a new video frame, depth frame, browser frame, or stereo slider parameter updates.
+        /// Call whenever a depth frame, browser UI repaint, or stereo slider parameter updates.
         /// </summary>
         public void MarkContentDirty()
         {
             _contentDirty = true;
+        }
+
+        /// <summary>
+        /// Marks a NEW decoded video RGB frame ready for stereo synthesis + motion-compensated frame smoothing.
+        /// </summary>
+        public void MarkVideoFrameDirty(float nominalVideoFps, bool forceSceneCut = false)
+        {
+            _newVideoFramePending = true;
+            _pendingVideoFps = nominalVideoFps > 1f ? nominalVideoFps : 30f;
+            if (forceSceneCut)
+                _pendingSceneCut = true;
+            _contentDirty = true;
+        }
+
+        /// <summary>
+        /// Resets ping-pong motion history (call on video switch, seek, pause, or browse mode).
+        /// </summary>
+        public void ResetSmoothingHistory()
+        {
+            _newVideoFramePending = false;
+            _pendingSceneCut = true;
+            _frameSmoother?.ResetHistory();
         }
 
         /// <summary>
@@ -371,6 +406,40 @@ namespace Quest2DTo3D
                 Destroy(_rightEyeRT);
                 _rightEyeRT = null;
             }
+            ReleaseSmoothingEyeRenderTextures();
+        }
+
+        private void EnsureSmoothingEyeRenderTextures(int width, int height)
+        {
+            if (_prevLeftEyeRT != null && _currLeftEyeRT != null &&
+                _prevRightEyeRT != null && _currRightEyeRT != null &&
+                _currLeftEyeRT.width == width && _currLeftEyeRT.height == height)
+                return;
+
+            ReleaseSmoothingEyeRenderTextures();
+            _prevLeftEyeRT = CreateEyeRT(width, height, "CinemaLayerEye_L_Prev");
+            _currLeftEyeRT = CreateEyeRT(width, height, "CinemaLayerEye_L_Curr");
+            _prevRightEyeRT = CreateEyeRT(width, height, "CinemaLayerEye_R_Prev");
+            _currRightEyeRT = CreateEyeRT(width, height, "CinemaLayerEye_R_Curr");
+            _frameSmoother?.ResetHistory();
+        }
+
+        private void ReleaseSmoothingEyeRenderTextures()
+        {
+            ReleaseSingleEyeRT(ref _prevLeftEyeRT);
+            ReleaseSingleEyeRT(ref _currLeftEyeRT);
+            ReleaseSingleEyeRT(ref _prevRightEyeRT);
+            ReleaseSingleEyeRT(ref _currRightEyeRT);
+        }
+
+        private static void ReleaseSingleEyeRT(ref RenderTexture rt)
+        {
+            if (rt != null)
+            {
+                rt.Release();
+                Destroy(rt);
+                rt = null;
+            }
         }
 
         private void LateUpdate()
@@ -479,48 +548,148 @@ namespace Quest2DTo3D
 
         private void RenderOffscreenEyesIfNeeded()
         {
-            if (!_contentDirty || _stereoMaterial == null)
+            if (_stereoMaterial == null)
                 return;
 
-            _contentDirty = false;
+            int viewModeInt = Mathf.RoundToInt(_stereoMaterial.GetFloat(ViewModeId));
+            // Keep Depth_Debug (2) raw & unwarped so depth inspection is always exact
+            bool useSmoothing = _frameSmoother != null
+                && _frameSmoother.EnableMotionSmoothing
+                && _frameSmoother.IsActiveForPlayback
+                && viewModeInt != 2;
+
+            if (!useSmoothing)
+            {
+                if (!_contentDirty)
+                    return;
+
+                _contentDirty = false;
+                _newVideoFramePending = false;
+                _pendingSceneCut = false;
+
+                Texture directMainTex = _stereoMaterial.GetTexture(MainTexId);
+                if (directMainTex == null)
+                    return;
+
+                if (_leftEyeRT == null || _rightEyeRT == null)
+                    EnsureEyeRenderTextures(maxEyeTextureWidth, maxEyeTextureHeight);
+
+                SynthesizeIntoEyePair(directMainTex, _leftEyeRT, _rightEyeRT);
+                return;
+            }
+
+            // Motion-compensated smooth playback path:
+            //   1. New video frame -> swap Prev/Curr eye pair, synthesize into Curr, compute 128x72 MV, present interpolated.
+            //   2. Depth / slider update -> re-synthesize Curr only (preserve Prev + phase), present interpolated.
+            //   3. Intermediate VR frame (or dropped video frame) -> ultra-fast 3-tap warp blit only (no stereo raymarch!).
+            bool needNewVideo = _newVideoFramePending;
+            bool needContentRefresh = _contentDirty;
+            bool needIntermediate = !needNewVideo && !needContentRefresh && _frameSmoother.ShouldRenderIntermediateFrame();
+
+            if (!needNewVideo && !needContentRefresh && !needIntermediate)
+                return;
 
             Texture mainTex = _stereoMaterial.GetTexture(MainTexId);
             if (mainTex == null)
                 return;
 
+            if (_leftEyeRT == null || _rightEyeRT == null)
+                EnsureEyeRenderTextures(maxEyeTextureWidth, maxEyeTextureHeight);
+
+            EnsureSmoothingEyeRenderTextures(_leftEyeRT.width, _leftEyeRT.height);
+
+            bool isStereo = (viewModeInt == 0 || viewModeInt == 4 || viewModeInt == 5);
+            bool isNativePacked3D = (viewModeInt == 4 || viewModeInt == 5);
+
+            if (needNewVideo)
+            {
+                _newVideoFramePending = false;
+                _contentDirty = false;
+
+                (_prevLeftEyeRT, _currLeftEyeRT) = (_currLeftEyeRT, _prevLeftEyeRT);
+                (_prevRightEyeRT, _currRightEyeRT) = (_currRightEyeRT, _prevRightEyeRT);
+
+                SynthesizeIntoEyePair(mainTex, _currLeftEyeRT, _currRightEyeRT);
+                // Native SBS (4) / OU (5) pack two eyes into mainTex, so estimate motion in full-frame eye space (_currLeftEyeRT).
+                // AI 2D-to-3D VR_Stereo (0) uses center-eye mainTex so L/R warping stays symmetric with zero binocular rivalry.
+                Texture motionSourceTex = isNativePacked3D ? (Texture)_currLeftEyeRT : mainTex;
+                bool canInterpolate = _frameSmoother.OnNewVideoFrame(motionSourceTex, _pendingVideoFps, _pendingSceneCut);
+                _pendingSceneCut = false;
+
+                if (canInterpolate)
+                {
+                    PresentInterpolatedEyes(isStereo);
+                }
+                else
+                {
+                    Graphics.CopyTexture(_currLeftEyeRT, _leftEyeRT);
+                    Graphics.CopyTexture(_currRightEyeRT, _rightEyeRT);
+                }
+            }
+            else if (needContentRefresh)
+            {
+                _contentDirty = false;
+                SynthesizeIntoEyePair(mainTex, _currLeftEyeRT, _currRightEyeRT);
+
+                if (_frameSmoother.IsReady)
+                {
+                    PresentInterpolatedEyes(isStereo);
+                }
+                else
+                {
+                    Graphics.CopyTexture(_currLeftEyeRT, _leftEyeRT);
+                    Graphics.CopyTexture(_currRightEyeRT, _rightEyeRT);
+                }
+            }
+            else if (needIntermediate)
+            {
+                PresentInterpolatedEyes(isStereo);
+            }
+        }
+
+        private void SynthesizeIntoEyePair(Texture mainTex, RenderTexture leftTarget, RenderTexture rightTarget)
+        {
             int viewModeInt = Mathf.RoundToInt(_stereoMaterial.GetFloat(ViewModeId));
             // Modes 0 (VR_Stereo), 4 (VR_Native_SBS), 5 (VR_Native_OU) have distinct Left & Right eye images.
             // Modes 1 (SBS_Preview), 2 (Depth_Debug), 3 (Anaglyph), 6 (VR_Flat_2D) are identical for both eyes!
             bool isStereo = (viewModeInt == 0 || viewModeInt == 4 || viewModeInt == 5);
-
-            if (_leftEyeRT == null || _rightEyeRT == null)
-                EnsureEyeRenderTextures(maxEyeTextureWidth, maxEyeTextureHeight);
-
             int passIdx = _stereoMaterial.passCount > OffscreenEyeSynthesisPassIndex ? OffscreenEyeSynthesisPassIndex : 0;
 
             RenderTexture prevActive = RenderTexture.active;
             try
             {
                 _stereoMaterial.SetFloat(OffscreenEyeSignId, -1.0f);
-                Graphics.Blit(mainTex, _leftEyeRT, _stereoMaterial, passIdx);
+                Graphics.Blit(mainTex, leftTarget, _stereoMaterial, passIdx);
 
-                if (_rightEyeRT != null)
+                if (rightTarget != null)
                 {
                     if (isStereo)
                     {
                         _stereoMaterial.SetFloat(OffscreenEyeSignId, 1.0f);
-                        Graphics.Blit(mainTex, _rightEyeRT, _stereoMaterial, passIdx);
+                        Graphics.Blit(mainTex, rightTarget, _stereoMaterial, passIdx);
                     }
                     else
                     {
                         // Identical 2D / preview frame for both eyes via zero-render-pass GPU copy
-                        Graphics.CopyTexture(_leftEyeRT, _rightEyeRT);
+                        Graphics.CopyTexture(leftTarget, rightTarget);
                     }
                 }
             }
             finally
             {
                 RenderTexture.active = prevActive;
+            }
+        }
+
+        private void PresentInterpolatedEyes(bool isStereo)
+        {
+            _frameSmoother.RenderInterpolated(_prevLeftEyeRT, _currLeftEyeRT, _leftEyeRT);
+            if (_rightEyeRT != null)
+            {
+                if (isStereo)
+                    _frameSmoother.RenderInterpolated(_prevRightEyeRT, _currRightEyeRT, _rightEyeRT);
+                else
+                    Graphics.CopyTexture(_leftEyeRT, _rightEyeRT);
             }
         }
 

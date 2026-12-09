@@ -41,12 +41,12 @@ Material:
     - _WaveScale: 1.9
     - _XRMotionVectorsPass: 1
     m_Colors:
-    - _DeepColor: {r: 0.10587994, g: 0.3055921, b: 0.44313484, a: 1}
+    - _DeepColor: {r: 0.10587991, g: 0.30559206, b: 0.4431348, a: 1}
     - _FoamColor: {r: 0.95, g: 0.9, b: 0.87, a: 1}
-    - _HorizonFogColor: {r: 0.405225, g: 0.50181067, b: 0.5719187, a: 1}
+    - _HorizonFogColor: {r: 0.40522498, g: 0.50181067, b: 0.5719187, a: 1}
     - _MoonDir: {r: 0.80441165, g: 0.24192192, b: 0.5425825, a: 0}
     - _MoonGlowColor: {r: 0.76, g: 0.88, b: 1, a: 1}
-    - _SSSColor: {r: 0.22347566, g: 0.509434, b: 0.47180796, a: 1}
+    - _SSSColor: {r: 0.22347564, g: 0.509434, b: 0.47180796, a: 1}
     - _ShallowColor: {r: 0.56514776, g: 0.9433962, b: 0.89241916, a: 1}
     - _SunDir: {r: 0.28230107, g: 0.40673664, b: 0.86883336, a: 0}
     - _SunGlowColor: {r: 0.70384973, g: 0.6715586, b: 0.6280302, a: 1}

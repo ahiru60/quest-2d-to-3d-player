@@ -153,6 +153,7 @@ public class UniversalMedia3VideoPlayer {
     private volatile boolean _pboResetRequested = false;
     private long _pboPendingPosMs = -1L;
     private long _pboPendingDepthFrameId = -1L;
+    private final Runnable _pboFlushRunnable = this::flushPendingPboFrame;
     private int _depthFboId = 0;
     private int _depthFboTexId = 0;
     private int _depthFboWidth = 0;
@@ -585,6 +586,9 @@ public class UniversalMedia3VideoPlayer {
         _framePending.set(false);
         if (_released || _surfaceTexture == null) return;
         try {
+            if (_eglHandler != null) {
+                _eglHandler.removeCallbacks(_pboFlushRunnable);
+            }
             _surfaceTexture.updateTexImage();
             _surfaceTexture.getTransformMatrix(_stMatrix);
 
@@ -769,6 +773,14 @@ public class UniversalMedia3VideoPlayer {
                 _pboPendingDepthFrameId = submittedDepthFrameId;
                 _pboWriteIdx = readPbo;
                 _pboPrimed = true;
+
+                // Coalesced safety flush: if the next decoded frame is dropped, late, or paused,
+                // drain this ready PBO frame promptly instead of leaving it trapped for an extra frame period!
+                if (_pboHasUnflushedFrame && _eglHandler != null) {
+                    float fps = (_frameRate > 5f && _frameRate < 125f) ? _frameRate : 30f;
+                    long flushDelayMs = Math.max(22L, Math.min(52L, Math.round(1000.0 / fps) + 8L));
+                    _eglHandler.postDelayed(_pboFlushRunnable, flushDelayMs);
+                }
             } else {
                 targetBuf.clear();
                 GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
@@ -817,6 +829,120 @@ public class UniversalMedia3VideoPlayer {
             }
         } catch (Throwable t) {
             Log.e(TAG, "renderLatestFrame error", t);
+        }
+    }
+
+    /**
+     * Drains the primed GLES 3.0 PBO frame whenever a decoded video frame is dropped, late,
+     * or playback pauses, preventing the last decoded frame from stalling 1 frame behind in the PBO.
+     */
+    private void flushPendingPboFrame() {
+        if (_released || !_useGles3Pbo || !_pboPrimed || !_pboHasUnflushedFrame) return;
+        if (_pboIds[0] == 0 || _pboIds[1] == 0 || _fboWidth <= 0 || _fboHeight <= 0) return;
+
+        try {
+            ByteBuffer targetBuf;
+            ByteBuffer targetDepthBuf = null;
+            int currentWriteIdx;
+            synchronized (_frameLock) {
+                currentWriteIdx = pickWriteIndexLocked();
+                targetBuf = _buffers[currentWriteIdx];
+                if (_depthBuffers[currentWriteIdx] != null) {
+                    targetDepthBuf = _depthBuffers[currentWriteIdx];
+                }
+            }
+            if (targetBuf == null) return;
+
+            final int readPbo = 1 - _pboWriteIdx;
+            final int frameByteSize = _fboWidth * _fboHeight * 4;
+            boolean published = false;
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _pboIds[readPbo]);
+            java.nio.Buffer mapped = GLES30.glMapBufferRange(
+                    GLES30.GL_PIXEL_PACK_BUFFER, 0, frameByteSize, GLES30.GL_MAP_READ_BIT);
+            if (mapped instanceof ByteBuffer) {
+                ByteBuffer src = (ByteBuffer) mapped;
+                src.position(0);
+                src.limit(frameByteSize);
+                targetBuf.clear();
+                targetBuf.put(src);
+                targetBuf.flip();
+                published = true;
+            }
+            GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+            _pboHasUnflushedFrame = false;
+
+            long publishPosMs = _pboPendingPosMs >= 0L ? _pboPendingPosMs : _positionMs;
+            long publishDepthFrameId = _pboPendingDepthFrameId;
+
+            if (_depthPboPrimed && _depthPboHasUnflushedFrame && _depthPboIds[0] != 0 && _depthPboIds[1] != 0) {
+                int depthReadPbo = 1 - _depthPboWriteIdx;
+                int depthByteSize = _depthFboWidth * _depthFboHeight * 4;
+                QuestLiteRTDepthEngine flushDepthEngine = (!_muted && _pairedDepthEnabled)
+                        ? QuestLiteRTDepthEngine.getInstance()
+                        : null;
+                if (flushDepthEngine != null && flushDepthEngine.isInitialized()
+                        && depthByteSize > 0 && _depthInputRgba != null && _depthInputRgba.capacity() >= depthByteSize) {
+                    boolean drainedDepth = false;
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, _depthPboIds[depthReadPbo]);
+                    java.nio.Buffer depthMapped = GLES30.glMapBufferRange(
+                            GLES30.GL_PIXEL_PACK_BUFFER, 0, depthByteSize, GLES30.GL_MAP_READ_BIT);
+                    if (depthMapped instanceof ByteBuffer) {
+                        ByteBuffer dSrc = (ByteBuffer) depthMapped;
+                        dSrc.position(0);
+                        dSrc.limit(depthByteSize);
+                        _depthInputRgba.clear();
+                        _depthInputRgba.put(dSrc);
+                        _depthInputRgba.flip();
+                        drainedDepth = true;
+                    }
+                    GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                    _depthPboHasUnflushedFrame = false;
+                    if (drainedDepth) {
+                        flushDepthEngine.submitPairedRgbaPipelined(_depthInputRgba, _depthFboWidth, _depthFboHeight);
+                    }
+                } else {
+                    _depthPboHasUnflushedFrame = false;
+                }
+            }
+
+            if (!published) return;
+
+            boolean hasPairedDepth = false;
+            int depthW = 0;
+            int depthH = 0;
+            long minNewSeq = Math.max(_lastCopiedDepthSeq, _lastDeliveredDepthSeq);
+            long copiedSeq = minNewSeq;
+            QuestLiteRTDepthEngine depthEngine = (!_muted && _pairedDepthEnabled)
+                    ? QuestLiteRTDepthEngine.getInstance()
+                    : null;
+            if (depthEngine != null && depthEngine.isInitialized() && targetDepthBuf != null) {
+                depthW = depthEngine.getWidth();
+                depthH = depthEngine.getHeight();
+                if (depthW > 0 && depthH > 0) {
+                    long newSeq = depthEngine.copyMatchedPairedDepth(
+                            targetDepthBuf, depthW, depthH, publishDepthFrameId, minNewSeq);
+                    if (newSeq > minNewSeq) {
+                        _lastCopiedDepthSeq = newSeq;
+                        copiedSeq = newSeq;
+                        hasPairedDepth = true;
+                    }
+                }
+            }
+
+            synchronized (_frameLock) {
+                if (_bufferWidth == _fboWidth && _bufferHeight == _fboHeight) {
+                    _bufferPositionsMs[currentWriteIdx] = publishPosMs;
+                    _bufferHasDepth[currentWriteIdx] = hasPairedDepth && _depthBufferWidth == depthW && _depthBufferHeight == depthH;
+                    _bufferDepthSeqs[currentWriteIdx] = hasPairedDepth ? copiedSeq : 0L;
+                    _readyIndex = currentWriteIdx;
+                    _hasNewFrame = true;
+                    _frameCounter++;
+                }
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "flushPendingPboFrame error", t);
         }
     }
 
@@ -1473,6 +1599,7 @@ public class UniversalMedia3VideoPlayer {
         }
 
         if (_eglHandler != null) {
+            _eglHandler.removeCallbacks(_pboFlushRunnable);
             _eglHandler.post(() -> {
                 try {
                     if (_surface != null) {
