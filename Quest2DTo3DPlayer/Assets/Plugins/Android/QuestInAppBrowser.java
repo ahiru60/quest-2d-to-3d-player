@@ -112,8 +112,10 @@ public class QuestInAppBrowser {
             "    gl_FragColor = texture2D(uTex, vTex);\n" +
             "}\n";
 
-    // Allow smooth 60 FPS browser/YouTube capture (8ms min interval prevents timer quantization jitter)
-    private static final long MIN_CAPTURE_INTERVAL_MS = 8L;
+    // Fullscreen video: 60 FPS capture (8ms min interval prevents timer quantization jitter).
+    // Normal 2D web browsing: 30 FPS capture (33ms min interval halves PBO/CPU/Vulkan upload bandwidth).
+    private static final long MIN_CAPTURE_INTERVAL_FULLSCREEN_MS = 8L;
+    private static final long MIN_CAPTURE_INTERVAL_BROWSE_MS = 33L;
     private static final int TWIN_WIDTH = 320;
     private static final int TWIN_HEIGHT = 180;
 
@@ -981,7 +983,8 @@ public class QuestInAppBrowser {
                 if (_released || _eglHandler == null) return;
                 if (_framePending.compareAndSet(false, true)) {
                     long now = SystemClock.uptimeMillis();
-                    long delay = Math.max(0L, MIN_CAPTURE_INTERVAL_MS - (now - _lastCaptureMs));
+                    long minInterval = _isFullscreenVideo ? MIN_CAPTURE_INTERVAL_FULLSCREEN_MS : MIN_CAPTURE_INTERVAL_BROWSE_MS;
+                    long delay = Math.max(0L, minInterval - (now - _lastCaptureMs));
                     if (delay == 0L) {
                         _eglHandler.post(this::renderLatestFrame);
                     } else {

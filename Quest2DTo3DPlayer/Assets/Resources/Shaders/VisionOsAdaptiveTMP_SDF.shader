@@ -81,6 +81,7 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/EntityLighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             struct Attributes
@@ -101,6 +102,7 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 float2 sdfParam    : TEXCOORD1;   // x = scale, y = bias
                 float4 screenPos   : TEXCOORD2;
                 half4  mask        : TEXCOORD3;
+                half3  viewDirWS   : TEXCOORD4;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -154,10 +156,10 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
 
                 float scale = rsqrt(max(dot(pixelSize, pixelSize), 1e-8));
                 scale *= abs(IN.texcoord0.w) * _GradientScale * (_Sharpness + 1.0);
+                float3 viewDirWS = normalize(_WorldSpaceCameraPos.xyz - worldPos);
                 if (UNITY_MATRIX_P[3][3] == 0.0)
                 {
                     float3 normalWS = TransformObjectToWorldNormal(IN.normalOS);
-                    float3 viewDirWS = normalize(_WorldSpaceCameraPos.xyz - worldPos);
                     scale = lerp(abs(scale) * (1.0 - _PerspectiveFilter), scale, abs(dot(normalWS, viewDirWS)));
                 }
 
@@ -181,6 +183,7 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 OUT.screenPos = ComputeScreenPos(vPosition);
                 OUT.mask = half4((half2)(vert.xy * 2.0 - clampedRect.xy - clampedRect.zw),
                                  (half2)(0.25 / (0.25 * (float2)maskSoftness + pixelSize.xy)));
+                OUT.viewDirWS = (half3)viewDirWS;
                 return OUT;
             }
 
@@ -196,24 +199,32 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 half3 finalRgb = IN.faceColor.rgb;
 
                 // Automatically switch white/light text to crisp black over high-white-contrast areas
-                // (e.g., bright sunlit sky, white clouds, sun glare) using URP's 1/4-res _CameraOpaqueTexture.
+                // (e.g., bright sunlit sky, white clouds, sun glare).
+                // Uses _CameraOpaqueTexture on PC/Editor, or zero-GMEM blurred unity_SpecCube0 on Quest Android.
+                half3 sceneBg;
                 if (_VisionOsHasOpaqueTex > 0.5)
                 {
                     float2 screenUV = clamp(IN.screenPos.xy / max(IN.screenPos.w, 1e-5), 0.002, 0.998);
-                    half3 sceneBg = (half3)SampleSceneColor(screenUV);
-                    half bgLum = dot(sceneBg, half3(0.2126h, 0.7152h, 0.0722h));
-                    half perceptualLum = sqrt(max(bgLum, 0.0h));
-
-                    half textLum = dot(finalRgb, half3(0.2126h, 0.7152h, 0.0722h));
-                    half textSat = max(finalRgb.r, max(finalRgb.g, finalRgb.b)) - min(finalRgb.r, min(finalRgb.g, finalRgb.b));
-                    half isLightText = smoothstep(0.55h, 0.75h, textLum);
-
-                    half highWhiteBg = smoothstep((half)_AdaptiveBgThreshold.x, (half)_AdaptiveBgThreshold.y, perceptualLum);
-
-                    // Pure white/silver text turns crisp black; pale cyan/gold accents turn deep dark ink
-                    half3 darkTarget = lerp((half3)_DarkInkColor.rgb, finalRgb * 0.14h, saturate(textSat * 1.25h));
-                    finalRgb = lerp(finalRgb, darkTarget, highWhiteBg * isLightText);
+                    sceneBg = (half3)SampleSceneColor(screenUV);
                 }
+                else
+                {
+                    half4 encodedEnv = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, (float3)(-normalize(IN.viewDirWS)), 5.0);
+                    sceneBg = max((half3)DecodeHDREnvironment(encodedEnv, unity_SpecCube0_HDR), half3(0.0h, 0.0h, 0.0h));
+                }
+
+                half bgLum = dot(sceneBg, half3(0.2126h, 0.7152h, 0.0722h));
+                half perceptualLum = sqrt(max(bgLum, 0.0h));
+
+                half textLum = dot(finalRgb, half3(0.2126h, 0.7152h, 0.0722h));
+                half textSat = max(finalRgb.r, max(finalRgb.g, finalRgb.b)) - min(finalRgb.r, min(finalRgb.g, finalRgb.b));
+                half isLightText = smoothstep(0.55h, 0.75h, textLum);
+
+                half highWhiteBg = smoothstep((half)_AdaptiveBgThreshold.x, (half)_AdaptiveBgThreshold.y, perceptualLum);
+
+                // Pure white/silver text turns crisp black; pale cyan/gold accents turn deep dark ink
+                half3 darkTarget = lerp((half3)_DarkInkColor.rgb, finalRgb * 0.14h, saturate(textSat * 1.25h));
+                finalRgb = lerp(finalRgb, darkTarget, highWhiteBg * isLightText);
 
                 half finalAlpha = IN.faceColor.a * sdfAlpha;
 

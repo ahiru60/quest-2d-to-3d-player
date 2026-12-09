@@ -57,6 +57,7 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
             #pragma multi_compile_instancing
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/EntityLighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             struct Attributes
@@ -76,6 +77,7 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 half4 viewData : TEXCOORD2;        // xy = viewTangent, zw = dynLightDir
                 half4 cinemaAndExtra : TEXCOORD3;  // xy = cinema tangent dir, z = base NdotV, w = invAspect
                 half2 upYAndFaceY : TEXCOORD4;     // x = upWS.y, y = faceN.y (for artifact-free hemisphere env sheen)
+                half3 viewDirWS : TEXCOORD5;       // world-space pixel-to-camera dir for zero-GMEM cubemap frosted backdrop
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -135,6 +137,7 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 half invAspect = (half)(_ScreenParams.y / max(_ScreenParams.x, 1.0));
                 OUT.cinemaAndExtra = half4(screenTangent, (half)saturate(ndvSigned), invAspect);
                 OUT.upYAndFaceY = half2((half)upWS.y, (half)faceN.y);
+                OUT.viewDirWS = (half3)viewDirWS;
 
                 OUT.uv = IN.uv;
                 OUT.color = (half4)(IN.color * _Color);
@@ -214,26 +217,41 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 float2 refractedUv = clamp(screenUV + aspectOffset, 0.002, 0.998);
 
                 half3 refractedBg;
-                if (_RefractParams.z > 0.0005)
+                half bgLum;
+                half hasOpaque = (half)_VisionOsHasOpaqueTex;
+                half hasValidBackdrop;
+
+                if (_VisionOsHasOpaqueTex > 0.5)
                 {
-                    // Tight overlap-guaranteed blur radius on 1/4-res _4xBox prevents any ghosting/doubling
-                    half blurScale = min((half)_RefractParams.z, 0.0030h) * lerp(1.15h, 0.55h, rimSteepness);
-                    float2 blurStep = float2((float)(blurScale * invAspect), (float)blurScale);
-                    float2 dispShift = aspectOffset * (float)((half)_RefractParams.w * 0.42h * rimSteepness);
-                    half dispWeight = saturate(rimSteepness * (half)_RefractParams.w * 1.25h);
-                    refractedBg = SampleBlurredRefractedGlass3(refractedUv, blurStep, dispShift, dispWeight);
+                    if (_RefractParams.z > 0.0005)
+                    {
+                        // Tight overlap-guaranteed blur radius on 1/4-res _4xBox prevents any ghosting/doubling
+                        half blurScale = min((half)_RefractParams.z, 0.0030h) * lerp(1.15h, 0.55h, rimSteepness);
+                        float2 blurStep = float2((float)(blurScale * invAspect), (float)blurScale);
+                        float2 dispShift = aspectOffset * (float)((half)_RefractParams.w * 0.42h * rimSteepness);
+                        half dispWeight = saturate(rimSteepness * (half)_RefractParams.w * 1.25h);
+                        refractedBg = SampleBlurredRefractedGlass3(refractedUv, blurStep, dispShift, dispWeight);
+                    }
+                    else
+                    {
+                        refractedBg = (half3)SampleSceneColor(refractedUv);
+                    }
+
+                    bgLum = dot(refractedBg, half3(0.2126h, 0.7152h, 0.0722h));
+                    hasValidBackdrop = saturate(hasOpaque + step(0.002h, bgLum))
+                                     * step(0.0005h, bgLum + 0.0001h * hasOpaque);
                 }
                 else
                 {
-                    refractedBg = (half3)SampleSceneColor(refractedUv);
+                    // Zero-GMEM-flush Quest path: sample already-bound blurred environment cubemap (unity_SpecCube0)
+                    // with zero CopyColorPass / MSAA resolve, while hardware alpha blending reveals the live scene in-tile.
+                    half3 lookThroughDir = normalize(-IN.viewDirWS + half3(refractOffset.x * 2.4h, refractOffset.y * 2.4h, 0.0h));
+                    float envBlurMip = _RefractParams.z > 0.0005 ? 5.2 : 4.2;
+                    half4 encodedEnv = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, (float3)lookThroughDir, envBlurMip);
+                    refractedBg = clamp((half3)DecodeHDREnvironment(encodedEnv, unity_SpecCube0_HDR), half3(0.0h, 0.0h, 0.0h), half3(1.15h, 1.15h, 1.15h));
+                    bgLum = dot(refractedBg, half3(0.2126h, 0.7152h, 0.0722h));
+                    hasValidBackdrop = step(0.002h, bgLum);
                 }
-
-                half bgLum = dot(refractedBg, half3(0.2126h, 0.7152h, 0.0722h));
-
-                // Detect whether _CameraOpaqueTexture contains live scene data (never render solid grey if empty)
-                half hasOpaque = (half)_VisionOsHasOpaqueTex;
-                half hasValidBackdrop = saturate(hasOpaque + step(0.002h, bgLum))
-                                      * step(0.0005h, bgLum + 0.0001h * hasOpaque);
 
                 // 3. Airy Translucent visionOS Glass Body (original light, clear frosted look)
                 half topCatch = (half)IN.uv.y;
@@ -302,10 +320,12 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 half3 finalRgb = lerp(glassBody, dynamicEdgeColor * 0.96h, saturate(rimStrength * 0.84h));
                 finalRgb = min(finalRgb, half3(0.96h, 0.97h, 0.99h));
 
-                // Airy glass translucency (original clear alpha profile)
+                // Airy glass translucency (original clear alpha on opaque-tex path; translucent in-tile blend on zero-GMEM Quest path)
                 half groupFade = saturate(IN.color.a * 4.0h);
                 half fallbackAlpha = saturate(IN.color.a * 0.82h + rimStrength * 0.58h * groupFade + innerBevel * 0.16h * groupFade);
-                half backdropAlpha = saturate(lerp(0.66h, 0.82h, saturate(rimSteepness * 0.75h + colorSat * 0.60h)) * groupFade + rimStrength * 0.32h * groupFade);
+                half liveBackdropAlpha = saturate(lerp(0.66h, 0.82h, saturate(rimSteepness * 0.75h + colorSat * 0.60h)) * groupFade + rimStrength * 0.32h * groupFade);
+                half cubemapBackdropAlpha = saturate(lerp(0.50h, 0.72h, saturate(IN.color.a * 0.70h + rimSteepness * 0.55h + colorSat * 0.50h)) * groupFade + rimStrength * 0.42h * groupFade);
+                half backdropAlpha = lerp(cubemapBackdropAlpha, liveBackdropAlpha, hasOpaque);
                 half finalAlpha = lerp(fallbackAlpha, backdropAlpha, hasValidBackdrop) * shapeMask;
 
                 return half4(finalRgb, finalAlpha);

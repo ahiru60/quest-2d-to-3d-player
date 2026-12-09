@@ -430,8 +430,6 @@ namespace Quest2DTo3D
             _targetAutoDepthStrength = depthStrength;
 
             CreateOrResizeVideoRT(defaultWidth, defaultHeight);
-            if (enableLookaheadPrebuffer)
-                CreatePrebakeResources();
 
             // Cap Android Media3 PBO capture to 720p (3.68 MB vs 8.29 MB at 1080p -> 2.25x less copy/upload bandwidth)
             // while OpenXR Composition Layer hardware SuperSampling keeps the curved theater screen crisp.
@@ -811,6 +809,12 @@ namespace Quest2DTo3D
 
             ApplyFoveatedRenderingLevel();
             UpdateSpaceWarpState(IsBeachEnvironmentActive());
+
+            // On Quest Android with Native LiteRT GPU active, bypass the muted second prebake decoder:
+            // UniversalMedia3VideoPlayer already runs zero-readback paired LiteRT depth overlapped with PBOs,
+            // saving a 2nd MediaCodec decoder, 2nd EGL context, and two AsyncGPUReadback round-trips.
+            if ((enableLookaheadPrebuffer && !ShouldBypassPrebufferForNativeLiteRT()) || enableWebLookaheadPrebuffer)
+                CreatePrebakeResources();
 
             // Always reset the screen to its clean default position, scale, distance, and curvature on app start
             ResetScreenOnAppStart();
@@ -1342,7 +1346,19 @@ namespace Quest2DTo3D
             }
         }
 
-        private bool IsPrebufferActive => enableLookaheadPrebuffer && !_isDemoMode && !_isBrowserMode && !_prebakeFailed && !IsDepthBypassed;
+        private bool ShouldBypassPrebufferForNativeLiteRT()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return _depthEstimator != null && _depthEstimator.IsUsingNativeLiteRT;
+#else
+            return false;
+#endif
+        }
+
+        private bool IsPrebufferActive =>
+            enableLookaheadPrebuffer &&
+            !ShouldBypassPrebufferForNativeLiteRT() &&
+            !_isDemoMode && !_isBrowserMode && !_prebakeFailed && !IsDepthBypassed;
 
         private bool IsBrowserCacheWriteActive =>
             _isBrowserMode && !IsDepthBypassed &&

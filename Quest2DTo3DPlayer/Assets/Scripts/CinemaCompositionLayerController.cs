@@ -173,10 +173,11 @@ namespace Quest2DTo3D
         {
 #if XR_COMPOSITION_LAYERS
             // Allocate fixed-size stereo eye RTs ONCE and never destroy/resize them while OpenXR layers are active.
-            // On Quest Android, 1600x900 cuts StereoViewSynthesis fillrate by ~30% while hardware SuperSampling keeps it crisp!
+            // On Quest Android, 1280x720 matches the 720p Media3/Browser capture cap 1:1 (cutting StereoViewSynthesis
+            // fillrate & OpenXR swapchain mipgen by ~36% vs 1600x900) while hardware SuperSampling keeps it crisp!
 #if UNITY_ANDROID && !UNITY_EDITOR
-            int eyeW = Mathf.Min(maxEyeTextureWidth, 1600);
-            int eyeH = Mathf.Min(maxEyeTextureHeight, 900);
+            int eyeW = Mathf.Min(maxEyeTextureWidth, 1280);
+            int eyeH = Mathf.Min(maxEyeTextureHeight, 720);
 #else
             int eyeW = maxEyeTextureWidth;
             int eyeH = maxEyeTextureHeight;
@@ -290,7 +291,11 @@ namespace Quest2DTo3D
             texExt.sourceTexture = TexturesExtension.SourceTextureEnum.LocalTexture;
             texExt.CropToAspect = false;
             texExt.IsDynamic = true;
-            texExt.MipMapMode = TexturesExtension.MipMapModeEnum.AutoGenerate;
+            // When Quest hardware SuperSampling (XR_FB_composition_layer_settings) is available, the compositor
+            // handles anti-aliased filtering in hardware — skip AutoGenerate to save 2 swapchain mipmap passes/frame.
+            texExt.MipMapMode = QuestCompositionLayerSettingsFeature.IsExtensionAvailable
+                ? TexturesExtension.MipMapModeEnum.None
+                : TexturesExtension.MipMapModeEnum.AutoGenerate;
             texExt.TargetEye = targetEye;
             // OpenXR single-eye layers (Left / Right) always read their texture from LeftTexture
             texExt.LeftTexture = eyeTexture;

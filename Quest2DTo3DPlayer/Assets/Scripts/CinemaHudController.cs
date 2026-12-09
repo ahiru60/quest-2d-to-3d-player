@@ -588,7 +588,22 @@ namespace Quest2DTo3D
                     _hudCanvas.enabled = shouldRender;
             }
 
-            // Smart GPU Saver: always sync URP's 1/4-res _CameraOpaqueTexture on frame 1 and toggle Off when all glass UI hides!
+            // Smart GPU Saver:
+            // - On Quest Android (Adreno tile-based GPU), NEVER enable _CameraOpaqueTexture because CopyColorPass
+            //   forces a mid-frame 4x MSAA resolve + GMEM-to-DRAM store/reload at 1.40x stereo resolution.
+            //   Instead, VisionOsGlassUI & VisionOsAdaptiveTMP_SDF use the zero-GMEM blurred unity_SpecCube0 path!
+            // - On PC / Editor (immediate-mode GPU), toggle _CameraOpaqueTexture on only while glass UI is visible.
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (!_lastOpaqueTexRequested.HasValue || _lastOpaqueTexRequested.Value)
+            {
+                _lastOpaqueTexRequested = false;
+                if (_mainCamUrpData == null && Camera.main != null)
+                    _mainCamUrpData = Camera.main.GetUniversalAdditionalCameraData();
+                if (_mainCamUrpData != null)
+                    _mainCamUrpData.requiresColorOption = CameraOverrideOption.Off;
+                Shader.SetGlobalFloat(HasOpaqueTexShaderId, 0f);
+            }
+#else
             if (_screenCornerGrips == null)
                 _screenCornerGrips = FindAnyObjectByType<ScreenCornerGrips>();
             bool needsGlassBackdrop = _hudVisibilityAlpha > 0.005f ||
@@ -603,6 +618,7 @@ namespace Quest2DTo3D
                     _mainCamUrpData.requiresColorOption = needsGlassBackdrop ? CameraOverrideOption.On : CameraOverrideOption.Off;
                 Shader.SetGlobalFloat(HasOpaqueTexShaderId, needsGlassBackdrop ? 1f : 0f);
             }
+#endif
 
             // Keep upper Horizon OS menu strictly upright/perpendicular (0° pitch)
             // even if the lower play hub tilts upward near a floor surface
