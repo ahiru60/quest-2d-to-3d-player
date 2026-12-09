@@ -1142,6 +1142,8 @@ namespace Quest2DTo3D
             if (!_isBeachActive && _activeLoungeBindings != null)
             {
                 _activeLoungeBindings.RefreshReflectionProbe(sunElevationDegrees, timeSliced);
+                if (Application.isPlaying)
+                    VisionOsGlassBackdropProvider.EnsureInstance()?.RequestEnvironmentRefresh(timeSliced);
                 return;
             }
             if (skyboxReflectionProbe != null)
@@ -1155,6 +1157,8 @@ namespace Quest2DTo3D
                 skyboxReflectionProbe.intensity = sunElevationDegrees < -12f ? 0.25f : (sunElevationDegrees < -6f ? 0.58f : 1.05f);
                 skyboxReflectionProbe.RenderProbe();
             }
+            if (Application.isPlaying)
+                VisionOsGlassBackdropProvider.EnsureInstance()?.RequestEnvironmentRefresh(timeSliced);
         }
 
         private void ApplyOceanPalette(

@@ -588,11 +588,23 @@ namespace Quest2DTo3D
                     _hudCanvas.enabled = shouldRender;
             }
 
-            // Smart GPU Saver:
+            // Smart GPU Saver + Zero-GMEM Dual-Ray Liquid Glass Backdrop:
+            // - Always track glass UI visibility so VisionOsGlassBackdropProvider sleeps at 0.00 ms when HUD auto-hides.
             // - On Quest Android (Adreno tile-based GPU), NEVER enable _CameraOpaqueTexture because CopyColorPass
             //   forces a mid-frame 4x MSAA resolve + GMEM-to-DRAM store/reload at 1.40x stereo resolution.
-            //   Instead, VisionOsGlassUI & VisionOsAdaptiveTMP_SDF use the zero-GMEM blurred unity_SpecCube0 path!
-            // - On PC / Editor (immediate-mode GPU), toggle _CameraOpaqueTexture on only while glass UI is visible.
+            //   Instead, VisionOsGlassUI & VisionOsAdaptiveTMP_SDF use our Zero-GMEM Dual-Ray Backdrop
+            //   (360° HDR environment cubemap + analytical ray-traced live cinema screen texture)!
+            // - On PC / Editor, toggle _CameraOpaqueTexture on only while glass UI is visible (unless Quest preview is enabled).
+            if (_screenCornerGrips == null)
+                _screenCornerGrips = FindAnyObjectByType<ScreenCornerGrips>();
+            bool needsGlassBackdrop = _hudVisibilityAlpha > 0.005f ||
+                                      (_browserHud != null && (_browserHud.IsKeyboardOpen || _browserHud.IsBookmarksMenuOpen)) ||
+                                      (_screenCornerGrips != null && _screenCornerGrips.IsVisible);
+
+            var glassBackdrop = VisionOsGlassBackdropProvider.EnsureInstance();
+            if (glassBackdrop != null)
+                glassBackdrop.SetGlassUiVisible(needsGlassBackdrop);
+
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (!_lastOpaqueTexRequested.HasValue || _lastOpaqueTexRequested.Value)
             {
@@ -604,19 +616,15 @@ namespace Quest2DTo3D
                 Shader.SetGlobalFloat(HasOpaqueTexShaderId, 0f);
             }
 #else
-            if (_screenCornerGrips == null)
-                _screenCornerGrips = FindAnyObjectByType<ScreenCornerGrips>();
-            bool needsGlassBackdrop = _hudVisibilityAlpha > 0.005f ||
-                                      (_browserHud != null && (_browserHud.IsKeyboardOpen || _browserHud.IsBookmarksMenuOpen)) ||
-                                      (_screenCornerGrips != null && _screenCornerGrips.IsVisible);
-            if (!_lastOpaqueTexRequested.HasValue || needsGlassBackdrop != _lastOpaqueTexRequested.Value)
+            bool requestOpaqueTex = needsGlassBackdrop && (glassBackdrop == null || !glassBackdrop.PreviewQuestDualRayInEditor);
+            if (!_lastOpaqueTexRequested.HasValue || requestOpaqueTex != _lastOpaqueTexRequested.Value)
             {
-                _lastOpaqueTexRequested = needsGlassBackdrop;
+                _lastOpaqueTexRequested = requestOpaqueTex;
                 if (_mainCamUrpData == null && Camera.main != null)
                     _mainCamUrpData = Camera.main.GetUniversalAdditionalCameraData();
                 if (_mainCamUrpData != null)
-                    _mainCamUrpData.requiresColorOption = needsGlassBackdrop ? CameraOverrideOption.On : CameraOverrideOption.Off;
-                Shader.SetGlobalFloat(HasOpaqueTexShaderId, needsGlassBackdrop ? 1f : 0f);
+                    _mainCamUrpData.requiresColorOption = requestOpaqueTex ? CameraOverrideOption.On : CameraOverrideOption.Off;
+                Shader.SetGlobalFloat(HasOpaqueTexShaderId, requestOpaqueTex ? 1f : 0f);
             }
 #endif
 

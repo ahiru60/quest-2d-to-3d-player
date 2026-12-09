@@ -170,7 +170,7 @@ namespace Quest2DTo3D
             float refractThickness = 0.18f,
             float bevelSlope = 1.55f,
             float blurRadius = 0.0038f,
-            float dispersion = 0.28f,
+            float dispersion = 0.10f,
             float ior = 1.48f,
             float envReflect = 0.28f,
             float vibrancy = 1.06f,
@@ -204,7 +204,7 @@ namespace Quest2DTo3D
             float refractThickness = 0.18f,
             float bevelSlope = 1.55f,
             float blurRadius = 0.0038f,
-            float dispersion = 0.28f,
+            float dispersion = 0.10f,
             float ior = 1.48f,
             float envReflect = 0.28f,
             float vibrancy = 1.06f,
@@ -247,20 +247,22 @@ namespace Quest2DTo3D
                 return cached;
 
             bool isLargePanel = width >= 360f && height >= 80f;
-            // Tiny/thin widgets (slider tracks, handles, toggle thumbs, small badges) use the 1-tap shader fast-path
-            // because URP's _4xBox _CameraOpaqueTexture is already 4x4 pre-blurred in hardware!
+            // Tiny/thin widgets (slider tracks, handles, toggle thumbs, small badges) use the single-tap center fast-path
             bool isTinyWidget = Mathf.Min(width, height) <= 28f;
             Material mat = CreateMaterial(
                 shader, width, height, cornerRadius, borderPx,
-                rimIntensity, sheenIntensity, frostAmount, innerGlow,
-                refractThickness: isTinyWidget ? 0.08f : (isLargePanel ? 0.17f : 0.13f),
-                bevelSlope: isLargePanel ? 1.50f : 1.35f,
-                blurRadius: isTinyWidget ? 0.0f : (isLargePanel ? 0.0028f : 0.0022f),
-                dispersion: isTinyWidget ? 0.0f : (isLargePanel ? 0.24f : 0.18f),
-                ior: 1.48f,
-                envReflect: isLargePanel ? 0.24f : 0.20f,
-                vibrancy: 1.06f,
-                backdropBlend: isLargePanel ? 0.72f : 0.66f,
+                rimIntensity: Mathf.Max(rimIntensity, 0.72f),
+                sheenIntensity: Mathf.Max(sheenIntensity, 0.15f),
+                frostAmount: frostAmount,
+                innerGlow: Mathf.Max(innerGlow, isTinyWidget ? 0.10f : 0.15f),
+                refractThickness: isTinyWidget ? 0.10f : (isLargePanel ? 0.24f : 0.18f),
+                bevelSlope: isLargePanel ? 1.72f : 1.52f,
+                blurRadius: isTinyWidget ? 0.0f : (isLargePanel ? 0.0032f : 0.0024f),
+                dispersion: isTinyWidget ? 0.03f : (isLargePanel ? 0.11f : 0.08f),
+                ior: 1.50f,
+                envReflect: isLargePanel ? 0.30f : 0.24f,
+                vibrancy: 1.08f,
+                backdropBlend: isLargePanel ? 0.80f : 0.72f,
                 rimColor: rc);
 
             if (mat != null)

@@ -40,6 +40,14 @@ namespace Quest2DTo3D
         [SerializeField] private float pointerDotMinScale = 0.010f;
         [SerializeField] private float pointerDotMaxScale = 1.25f;
 
+        [Header("Pointer Auto-Hide (idle controller)")]
+        [SerializeField] private bool autoHidePointerWhenIdle = true;
+        [SerializeField] private float pointerIdleHideDelaySeconds = 4.0f;
+        [SerializeField] private float pointerFadeOutDuration = 0.5f;
+        [SerializeField] private float pointerFadeInDuration = 0.08f;
+        [SerializeField] private float pointerWakeMoveMeters = 0.012f;
+        [SerializeField] private float pointerWakeRotateDegrees = 2.5f;
+
         private static readonly InputFeatureUsage<Vector3> PointerPositionUsage = new InputFeatureUsage<Vector3>("PointerPosition");
         private static readonly InputFeatureUsage<Quaternion> PointerRotationUsage = new InputFeatureUsage<Quaternion>("PointerRotation");
 
@@ -142,6 +150,13 @@ namespace Quest2DTo3D
             public bool GrabbedWithGrip;
             public bool IsBrowserPointerDown;
             public Vector2 LastBrowserUv;
+            public bool HasActivityAnchor;
+            public Vector3 ActivityAnchorPos;
+            public Quaternion ActivityAnchorRot;
+            public float IdleTime;
+            public float PointerAlpha = 1f;
+            public Material DotMaterial;
+            public Color DotBaseColor = Color.white;
 #if ENABLE_INPUT_SYSTEM
             public readonly CachedInputControls PhysicalCache = new CachedInputControls();
             public readonly CachedInputControls HandCache = new CachedInputControls();
@@ -274,7 +289,9 @@ namespace Quest2DTo3D
                 Root = go.transform,
                 Line = line,
                 Dot = dot,
-                HandOriginDot = originDot
+                HandOriginDot = originDot,
+                DotMaterial = dotMr.sharedMaterial,
+                DotBaseColor = Color.white
             };
 
             return hand;
@@ -285,6 +302,8 @@ namespace Quest2DTo3D
             UpdateHeadPose();
             UpdateHand(_leftHand);
             UpdateHand(_rightHand);
+            ApplyPointerVisibility(_leftHand);
+            ApplyPointerVisibility(_rightHand);
 #if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
             UpdateEditorMouseFallback();
 #endif
@@ -662,8 +681,11 @@ namespace Quest2DTo3D
                 if (hand.HandOriginDot != null) hand.HandOriginDot.SetActive(false);
                 hand.HasSmoothedPose = false;
                 hand.UsingHandTracking = false;
+                hand.HasActivityAnchor = false;
                 return;
             }
+
+            UpdatePointerActivity(hand, localPos, localRot, triggerDown || gripDown || secondaryDown || pinchStrength > 0.2f, thumbstick);
 
             // Cleanly reset all latched button/grab/hover state whenever switching between Hand Tracking and Touch Controller!
             if (isHandTracking != hand.UsingHandTracking)
@@ -1105,6 +1127,84 @@ namespace Quest2DTo3D
 
             if (hand.Line != null)
                 hand.Line.endWidth = Mathf.Clamp(viewDist * 0.0022f, 0.0018f, 0.045f);
+        }
+
+        private void UpdatePointerActivity(ControllerHand hand, Vector3 localPos, Quaternion localRot, bool anyButton, Vector2 thumbstick)
+        {
+            bool active = anyButton || thumbstick.sqrMagnitude > 0.02f ||
+                          hand.GrabbedHud != null || hand.GrabbedScreen != null ||
+                          hand.ActiveCornerGrip != null || hand.ActiveSlider != null || hand.IsBrowserPointerDown;
+
+            if (!hand.HasActivityAnchor)
+            {
+                hand.HasActivityAnchor = true;
+                hand.ActivityAnchorPos = localPos;
+                hand.ActivityAnchorRot = localRot;
+                active = true;
+            }
+            else if (Vector3.Distance(localPos, hand.ActivityAnchorPos) > pointerWakeMoveMeters ||
+                     Quaternion.Angle(localRot, hand.ActivityAnchorRot) > pointerWakeRotateDegrees)
+            {
+                active = true;
+            }
+
+            if (active)
+            {
+                hand.ActivityAnchorPos = localPos;
+                hand.ActivityAnchorRot = localRot;
+                hand.IdleTime = 0f;
+            }
+            else
+            {
+                hand.IdleTime += Time.unscaledDeltaTime;
+            }
+        }
+
+        private void ApplyPointerVisibility(ControllerHand hand)
+        {
+            if (hand == null || hand.Line == null)
+                return;
+
+            float dt = Time.unscaledDeltaTime;
+            bool shouldShow = !autoHidePointerWhenIdle || hand.IdleTime < pointerIdleHideDelaySeconds;
+            if (shouldShow)
+                hand.PointerAlpha = Mathf.MoveTowards(hand.PointerAlpha, 1f, pointerFadeInDuration > 0.001f ? dt / pointerFadeInDuration : 1f);
+            else
+                hand.PointerAlpha = Mathf.MoveTowards(hand.PointerAlpha, 0f, pointerFadeOutDuration > 0.001f ? dt / pointerFadeOutDuration : 1f);
+
+            float a = hand.PointerAlpha;
+            bool visible = a > 0.005f;
+
+            if (hand.Line.enabled)
+            {
+                if (!visible)
+                {
+                    hand.Line.enabled = false;
+                }
+                else
+                {
+                    Color s = hand.Line.startColor;
+                    s.a *= a;
+                    hand.Line.startColor = s;
+                    hand.Line.endColor = new Color(s.r, s.g, s.b, 0.35f * a);
+                }
+            }
+
+            if (hand.Dot != null && hand.Dot.activeSelf)
+            {
+                if (!visible)
+                    hand.Dot.SetActive(false);
+                else if (hand.DotMaterial != null)
+                {
+                    Color c = hand.DotBaseColor;
+                    c.a *= a;
+                    hand.DotMaterial.color = c;
+                    if (hand.DotMaterial.HasProperty("_BaseColor")) hand.DotMaterial.SetColor("_BaseColor", c);
+                }
+            }
+
+            if (!visible && hand.HandOriginDot != null && hand.HandOriginDot.activeSelf)
+                hand.HandOriginDot.SetActive(false);
         }
 
         private void NotifyHudPointerActive()

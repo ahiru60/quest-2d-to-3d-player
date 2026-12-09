@@ -37,10 +37,10 @@ Material:
     - _StencilWriteMask: 255
     m_Colors:
     - _Color: {r: 1, g: 1, b: 1, a: 1}
-    - _GlassOptics: {r: 1.48, g: 0.12, b: 1.05, a: 0.82}
-    - _GlassParams: {r: 0.45, g: 0.06, b: 0.006, a: 0.05}
+    - _GlassOptics: {r: 1.48, g: 0.22, b: 1.06, a: 0.8}
+    - _GlassParams: {r: 0.6, g: 0.11, b: 0.006, a: 0.12}
     - _RectParams: {r: 1116, g: 40, b: 20, a: 1.25}
-    - _RefractParams: {r: 0.14, g: 1.35, b: 0.004, a: 0.15}
-    - _RimColor: {r: 0.86, g: 0.92, b: 1, a: 1}
+    - _RefractParams: {r: 0.18, g: 1.48, b: 0.0028, a: 0.08}
+    - _RimColor: {r: 0.92, g: 0.96, b: 1, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

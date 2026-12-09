@@ -4,6 +4,8 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
     {
         _FaceColor          ("Face Color", Color) = (1,1,1,1)
         _FaceDilate         ("Face Dilate", Range(-1,1)) = 0
+        _OutlineWidth       ("Outline Thickness", Range(0, 1)) = 0
+        _OutlineSoftness    ("Outline Softness", Range(0, 1)) = 0
 
         _WeightNormal       ("Weight Normal", Float) = 0
         _WeightBold         ("Weight Bold", Float) = 0.5
@@ -103,11 +105,26 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 float4 screenPos   : TEXCOORD2;
                 half4  mask        : TEXCOORD3;
                 half3  viewDirWS   : TEXCOORD4;
+                float3 worldPos    : TEXCOORD5;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
+
+            TEXTURECUBE(_VisionOsEnvCube);
+            SAMPLER(sampler_VisionOsEnvCube);
+            float4 _VisionOsEnvCube_HDR;
+            float4 _VisionOsEnvOrigin;
+            float  _VisionOsHasEnvCube;
+
+            TEXTURE2D(_VisionOsScreenTex);
+            SAMPLER(sampler_VisionOsScreenTex);
+            float4 _VisionOsScreenCenter;
+            float4 _VisionOsScreenRight;
+            float4 _VisionOsScreenUp;
+            float4 _VisionOsScreenNormal;
+            float4 _VisionOsScreenParams;
 
             float _UIMaskSoftnessX;
             float _UIMaskSoftnessY;
@@ -184,6 +201,7 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 OUT.mask = half4((half2)(vert.xy * 2.0 - clampedRect.xy - clampedRect.zw),
                                  (half2)(0.25 / (0.25 * (float2)maskSoftness + pixelSize.xy)));
                 OUT.viewDirWS = (half3)viewDirWS;
+                OUT.worldPos = worldPos;
                 return OUT;
             }
 
@@ -199,9 +217,9 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 half3 finalRgb = IN.faceColor.rgb;
 
                 // Automatically switch white/light text to crisp black over high-white-contrast areas
-                // (e.g., bright sunlit sky, white clouds, sun glare).
-                // Uses _CameraOpaqueTexture on PC/Editor, or zero-GMEM blurred unity_SpecCube0 on Quest Android.
-                half3 sceneBg;
+                // (e.g., bright sunlit sky, white clouds, sun glare, or bright cinema video frames).
+                // Uses _CameraOpaqueTexture on PC/Editor, or zero-GMEM Dual-Ray (_VisionOsScreenTex + _VisionOsEnvCube) on Quest!
+                half3 sceneBg = half3(0.0h, 0.0h, 0.0h);
                 if (_VisionOsHasOpaqueTex > 0.5)
                 {
                     float2 screenUV = clamp(IN.screenPos.xy / max(IN.screenPos.w, 1e-5), 0.002, 0.998);
@@ -209,8 +227,45 @@ Shader "Quest2DTo3D/VisionOsAdaptiveTMP_SDF"
                 }
                 else
                 {
-                    half4 encodedEnv = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, (float3)(-normalize(IN.viewDirWS)), 5.0);
-                    sceneBg = max((half3)DecodeHDREnvironment(encodedEnv, unity_SpecCube0_HDR), half3(0.0h, 0.0h, 0.0h));
+                    float3 rayDir = -normalize((float3)IN.viewDirWS);
+                    bool hitScreen = false;
+                    if (_VisionOsScreenParams.x > 0.5)
+                    {
+                        float3 scNormal = _VisionOsScreenNormal.xyz;
+                        float denom = dot(rayDir, scNormal);
+                        if (denom < -0.05)
+                        {
+                            float t = dot(_VisionOsScreenCenter.xyz - IN.worldPos, scNormal) / denom;
+                            if (t > 0.01)
+                            {
+                                float3 rel = (IN.worldPos + rayDir * t) - _VisionOsScreenCenter.xyz;
+                                float lx = dot(rel, _VisionOsScreenRight.xyz) / _VisionOsScreenCenter.w;
+                                float ly = dot(rel, _VisionOsScreenUp.xyz) / _VisionOsScreenRight.w;
+                                if (abs(lx) <= 1.0 && abs(ly) <= 1.0)
+                                {
+                                    float2 uvS = float2(0.5 + 0.5 * lx, 0.5 + 0.5 * ly);
+                                    sceneBg = (half3)SAMPLE_TEXTURE2D_LOD(_VisionOsScreenTex, sampler_VisionOsScreenTex, uvS, 2.0).rgb;
+                                    hitScreen = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!hitScreen)
+                    {
+                        if (_VisionOsHasEnvCube > 0.5)
+                        {
+                            // Sharp local mip (0.8) + post-exposure compensation so bright sunlit clouds
+                            // reliably trigger crisp dark-ink contrast matching the post-processed camera view
+                            half4 encodedEnv = SAMPLE_TEXTURECUBE_LOD(_VisionOsEnvCube, sampler_VisionOsEnvCube, rayDir, 0.8);
+                            sceneBg = max((half3)DecodeHDREnvironment(encodedEnv, _VisionOsEnvCube_HDR), half3(0.0h, 0.0h, 0.0h)) * 1.38h;
+                        }
+                        else
+                        {
+                            half4 encodedEnv = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, rayDir, 2.5);
+                            sceneBg = max((half3)DecodeHDREnvironment(encodedEnv, unity_SpecCube0_HDR), half3(0.0h, 0.0h, 0.0h)) * 1.25h;
+                        }
+                    }
                 }
 
                 half bgLum = dot(sceneBg, half3(0.2126h, 0.7152h, 0.0722h));
