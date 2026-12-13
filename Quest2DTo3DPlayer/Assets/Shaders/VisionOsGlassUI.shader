@@ -423,9 +423,9 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                     //   B) 360-degree HDR Parallax Environment Cubemap with hardware GGX frost & 3D RGB Cauchy dispersion
                     bool isFrosted = _RefractParams.z > 0.0005;
                     // Polished optical bevel (sharp low mip -> visible world/movie bending & RGB dispersion!)
-                    // transitioning smoothly to silky frosted glass center (higher GGX mip!)
-                    float centerEnvMip = isFrosted ? lerp(2.2, 3.6, saturate(_RefractParams.z * 260.0)) : 1.4;
-                    float envMip = lerp(centerEnvMip, 0.55, saturate((float)rimSteepness * 1.15 + (float)outerLip * 0.35));
+                    // transitioning smoothly to silky frosted glass center (recognizable silhouettes, not flat mud)
+                    float centerEnvMip = isFrosted ? lerp(1.35, 2.25, saturate(_RefractParams.z * 260.0)) : 0.75;
+                    float envMip = lerp(centerEnvMip, 0.15, saturate((float)rimSteepness * 1.25 + (float)outerLip * 0.40));
 
                     float centerScreenMip = isFrosted ? lerp(1.6, 2.7, saturate(_RefractParams.z * 260.0)) : 0.8;
                     float screenMip = lerp(centerScreenMip, 0.35, saturate((float)rimSteepness * 1.20 + (float)outerLip * 0.35));
@@ -437,20 +437,27 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                     half3 envCol = half3(0.0h, 0.0h, 0.0h);
                     if (screenHitMask < 0.998h)
                     {
-                        // Subtle spatial parallax offset relative to cubemap capture origin
-                        half3 parallaxShift = (half3)((IN.worldPos - _VisionOsEnvOrigin.xyz) * 0.055 * _VisionOsHasEnvCube);
+                        // Spatial parallax offset + amplified bevel angular refraction for infinite-distance cubemap
+                        half3 parallaxShift = (half3)((IN.worldPos - _VisionOsEnvOrigin.xyz) * 0.085 * _VisionOsHasEnvCube);
+                        half envRefractGain = lerp(1.15h, 1.85h, rimSteepness);
+                        half3 envDeflect = deflectVec * envRefractGain;
+                        half3 envRayG = SafeNormalize3(incidentWS + envDeflect + parallaxShift, incidentWS);
+
                         if (rimSteepness > 0.03h && _RefractParams.w > 0.01)
                         {
                             // True 3D RGB Cauchy Chromatic Aberration on curved bevel & rounded corners (L1-cached cubemap)
-                            half rEnv = SampleEnvBackdrop(normalize(rayDirR + parallaxShift), envMip).r;
-                            half gEnv = SampleEnvBackdrop(normalize(rayDirG + parallaxShift), envMip).g;
-                            half bEnv = SampleEnvBackdrop(normalize(rayDirB + parallaxShift), envMip).b;
+                            half envChroma = min(chromaStrength * 1.35h, 0.24h);
+                            half3 envRayR = SafeNormalize3(incidentWS + envDeflect * (1.0h - envChroma) + parallaxShift, envRayG);
+                            half3 envRayB = SafeNormalize3(incidentWS + envDeflect * (1.0h + envChroma) + parallaxShift, envRayG);
+                            half rEnv = SampleEnvBackdrop(envRayR, envMip).r;
+                            half gEnv = SampleEnvBackdrop(envRayG, envMip).g;
+                            half bEnv = SampleEnvBackdrop(envRayB, envMip).b;
                             envCol = half3(rEnv, gEnv, bEnv);
                         }
                         else
                         {
                             // Single hardware-prefiltered GGX cubemap fetch in flat center
-                            envCol = SampleEnvBackdrop(normalize(rayDirG + parallaxShift), envMip);
+                            envCol = SampleEnvBackdrop(envRayG, envMip);
                         }
                     }
 
@@ -582,9 +589,9 @@ Shader "Quest2DTo3D/VisionOsGlassUI"
                 half fallbackAlpha = saturate(IN.color.a * 0.84h + rimStrength * 0.58h * groupFade + innerBevel * 0.18h * groupFade);
                 half liveBackdropAlpha = saturate(lerp(0.72h, 0.92h, saturate(rimSteepness * 0.85h + colorSat * 0.55h)) * groupFade + rimStrength * 0.30h * groupFade);
                 // On Zero-GMEM Dual-Ray path:
-                //   - Over the 3D environment: 0.78 center -> 0.96 curved optical bevel (vivid distortion, zero ghosting)
-                //   - Over the LIVE Cinema Screen: 0.98..1.00 (blocks un-refracted OpenXR Underlay so 100% pure refracted movie shows!)
-                half envDualRayAlpha = saturate(lerp(0.76h, 0.96h, saturate(rimSteepness * 0.92h + colorSat * 0.45h)) * groupFade + rimStrength * 0.34h * groupFade);
+                //   - Over the 3D environment: 0.955 center -> 0.992 curved optical bevel (blocks sharp un-blurred scene bleed-through!)
+                //   - Over the LIVE Cinema Screen: 0.985..1.00 (blocks un-refracted OpenXR Underlay so 100% pure refracted movie shows!)
+                half envDualRayAlpha = saturate(lerp(0.955h, 0.992h, saturate(rimSteepness * 0.85h + colorSat * 0.35h)) * groupFade + rimStrength * 0.20h * groupFade);
                 half screenDualRayAlpha = saturate(0.985h * groupFade);
                 half dualRayAlpha = lerp(envDualRayAlpha, screenDualRayAlpha, screenHitMask);
 

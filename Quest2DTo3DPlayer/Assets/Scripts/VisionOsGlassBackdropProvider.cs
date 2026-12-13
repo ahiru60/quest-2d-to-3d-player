@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace Quest2DTo3D
 {
@@ -28,9 +29,11 @@ namespace Quest2DTo3D
         public static VisionOsGlassBackdropProvider Instance { get; private set; }
 
         [Header("Environment Cubemap (Zero Per-Frame Cost)")]
-        [SerializeField] private int cubemapResolution = 256;
-        [SerializeField] private float probeNearClip = 0.55f;
+        [SerializeField] private int cubemapResolution = 512;
+        [SerializeField] private float probeNearClip = 0.35f;
         [SerializeField] private float probeFarClip = 12000f;
+        [SerializeField] private float recenterRefreshDistance = 0.35f;
+        [SerializeField] private float recenterRefreshCooldown = 0.75f;
 
         [Header("Live Cinema Screen Refraction Backdrop")]
         [SerializeField] private int screenBackdropWidth = 256;
@@ -68,6 +71,8 @@ namespace Quest2DTo3D
         private bool _hasPublishedEnvCube;
         private int _pendingProbeRefreshId = -1;
         private float _nextProbeReadyCheckTime;
+        private Vector3 _lastCaptureOrigin = new Vector3(float.NaN, 0f, 0f);
+        private float _lastAutoRefreshTime = -10f;
 
         private CurvedCinemaScreen _screen;
         private MeshRenderer _screenRenderer;
@@ -181,6 +186,12 @@ namespace Quest2DTo3D
             if (Camera.main != null)
                 captureOrigin = Camera.main.transform.position;
             _envProbe.transform.position = captureOrigin;
+            _lastCaptureOrigin = captureOrigin;
+
+            bool useHdr = !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp) || urp.supportsHDR;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            useHdr = false;
+#endif
 
             QualitySettings.realtimeReflectionProbes = true;
             _envProbe.mode = ReflectionProbeMode.Realtime;
@@ -189,10 +200,10 @@ namespace Quest2DTo3D
                 ? ReflectionProbeTimeSlicingMode.IndividualFaces
                 : ReflectionProbeTimeSlicingMode.NoTimeSlicing;
             _envProbe.resolution = Mathf.ClosestPowerOfTwo(Mathf.Clamp(cubemapResolution, 128, 512));
-            _envProbe.hdr = true;
+            _envProbe.hdr = useHdr;
             _envProbe.boxProjection = false;
             _envProbe.clearFlags = ReflectionProbeClearFlags.Skybox;
-            _envProbe.nearClipPlane = Mathf.Max(0.25f, probeNearClip);
+            _envProbe.nearClipPlane = Mathf.Max(0.20f, probeNearClip);
             _envProbe.farClipPlane = Mathf.Max(500f, probeFarClip);
             // Zero shadow-map passes during probe face renders (~3x faster time-sliced captures on Quest)
             _envProbe.shadowDistance = 0f;
@@ -201,7 +212,15 @@ namespace Quest2DTo3D
 
             _pendingProbeRefreshId = _envProbe.RenderProbe();
             _nextProbeReadyCheckTime = Time.unscaledTime;
-            PublishEnvCubeUniforms();
+            if (_envProbe.IsFinishedRendering(_pendingProbeRefreshId))
+            {
+                _pendingProbeRefreshId = -1;
+                PublishEnvCubeUniforms();
+            }
+            else if (!_hasPublishedEnvCube && _envProbe.texture != null)
+            {
+                PublishEnvCubeUniforms();
+            }
         }
 
         private void LateUpdate()
@@ -226,6 +245,19 @@ namespace Quest2DTo3D
 
             if (!_isGlassUiVisible)
                 return;
+
+            // Automatically re-center the 360° environment probe when the viewer moves, reclines, or rotates seats
+            if (_pendingProbeRefreshId < 0 && Camera.main != null &&
+                Time.unscaledTime - _lastAutoRefreshTime >= Mathf.Max(0.25f, recenterRefreshCooldown))
+            {
+                Vector3 camPos = Camera.main.transform.position;
+                float moveThreshold = Mathf.Max(0.15f, recenterRefreshDistance);
+                if (float.IsNaN(_lastCaptureOrigin.x) || (camPos - _lastCaptureOrigin).sqrMagnitude >= moveThreshold * moveThreshold)
+                {
+                    _lastAutoRefreshTime = Time.unscaledTime;
+                    RequestEnvironmentRefresh(timeSliced: true);
+                }
+            }
 
             if (_screen == null)
                 ResolveSceneReferences();
@@ -265,8 +297,12 @@ namespace Quest2DTo3D
             _envProbe.mode = ReflectionProbeMode.Realtime;
             _envProbe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
             _envProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+            bool useHdr = !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp) || urp.supportsHDR;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            useHdr = false;
+#endif
             _envProbe.resolution = Mathf.ClosestPowerOfTwo(Mathf.Clamp(cubemapResolution, 128, 512));
-            _envProbe.hdr = true;
+            _envProbe.hdr = useHdr;
             _envProbe.shadowDistance = 0f;
             _envProbe.cullingMask = ~((1 << UiLayer) | (1 << GlassProbeExcludedLayer));
         }
